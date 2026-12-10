@@ -41,7 +41,7 @@
     "@fastify/rate-limit": "^10.3.0",
     "@fastify/schedule": "^6.0.0",
     "@fastify/sensible": "^6.0.3",
-    "@fastify/static": "^10.1.8",
+    "@fastify/static": "^11.0.0",
     "@fastify/swagger": "^9.5.2",
     "@fastify/swagger-ui": "^6.1.2",
     "@opentelemetry/api": "1.10.0",
