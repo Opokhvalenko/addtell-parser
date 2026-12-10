@@ -3,9 +3,11 @@ import fp from "fastify-plugin";
 export default fp(
   async (fastify) => {
     const env = fastify.config?.NODE_ENV ?? "development";
-    const isProd = env === "production";
+    // Every query with its data only while developing: in tests (and CI) that output buries the
+    // results, and a large write prints its whole payload
+    const isDev = env === "development";
     const prisma = new PrismaClient({
-      log: isProd ? ["warn", "error"] : ["query", "info", "warn", "error"],
+      log: isDev ? ["query", "info", "warn", "error"] : ["warn", "error"],
     });
     try {
       await prisma.$connect();

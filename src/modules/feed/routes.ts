@@ -1,8 +1,9 @@
+import type { FeedItem } from "@prisma/client";
 import type { FastifyPluginAsync } from "fastify";
 
 import { normalizeError } from "../../utils/errors.js";
 import { UpstreamError } from "../../utils/safe-fetch.js";
-import { getOrParseFeedService } from "./feedService.js";
+import { getOrParseFeed } from "./feedService.js";
 import articleRoutes from "./routes.article.js";
 import {
   type FeedItemResponse,
@@ -13,24 +14,18 @@ import {
 } from "./schemas.js";
 import { allowedFeedUrls } from "./sources.js";
 
-function toStr(x: unknown): string {
-  if (typeof x === "string") return x;
-  if (x == null) return "";
-  return String(x);
-}
-
-function normalizeItem(i: unknown): FeedItemResponse {
-  const o = (i ?? {}) as Record<string, unknown>;
+/** API shape of a stored item: ISO 8601 dates (`String(date)` gave "Sun Oct 05 2025 ..."). */
+export function toFeedItemResponse(item: FeedItem): FeedItemResponse {
   const out: FeedItemResponse = {
-    id: toStr(o.id),
-    feedId: toStr(o.feedId),
-    title: toStr(o.title),
-    link: toStr(o.link),
-    pubDate: toStr(o.pubDate),
-    createdAt: toStr(o.createdAt),
+    id: item.id,
+    feedId: item.feedId,
+    title: item.title ?? "",
+    link: item.link,
+    createdAt: item.createdAt.toISOString(),
   };
-  if (typeof o.guid === "string") out.guid = o.guid;
-  if (typeof o.content === "string") out.content = o.content;
+  if (item.pubDate) out.pubDate = item.pubDate.toISOString();
+  if (item.guid) out.guid = item.guid;
+  if (item.content) out.content = item.content;
   return out;
 }
 
@@ -45,38 +40,22 @@ const feedRoutes: FastifyPluginAsync = async (app) => {
       schema: { querystring: FeedQuerySchema, response: { 200: FeedResponseSchema } },
     },
     async (req, _reply) => {
-      app.log.info({ query: req.query }, "GET /feed: incoming");
-
-      const cfgUrl = app.config.DEFAULT_FEED_URL;
-      const requested = typeof req.query.url === "string" ? req.query.url : undefined;
+      const requested = req.query.url;
       if (requested && !allowedFeeds.has(requested)) {
         throw app.httpErrors.badRequest("Feed URL is not in the list of configured sources");
       }
-      const url = requested ?? cfgUrl;
+      const url = requested ?? app.config.DEFAULT_FEED_URL;
       if (!url) {
         throw new Error("DEFAULT_FEED_URL is not set");
       }
 
-      const force = req.query.force === "1";
-
       try {
-        const data = await getOrParseFeedService(app, url, force);
+        const feed = await getOrParseFeed(app, url);
+        // Stored items now; a stale feed is refreshed in the background for the next reader
+        app.feedRefresher.refreshIfStale(feed.updatedAt);
 
-        let title: string | undefined;
-        if (data && typeof (data as { title?: unknown }).title === "string") {
-          title = (data as { title?: string }).title;
-        }
-
-        let rawItems: unknown[] = [];
-        if (data && Array.isArray((data as { items?: unknown }).items)) {
-          rawItems = (data as { items?: unknown[] }).items as unknown[];
-        }
-
-        const items = rawItems.map(normalizeItem);
-        const body: FeedResponse = { url, items };
-        if (title) body.title = title;
-
-        app.log.info({ url, items: items.length }, "GET /feed: ok");
+        const body: FeedResponse = { url, items: feed.items.map(toFeedItemResponse) };
+        if (feed.title) body.title = feed.title;
         return body;
       } catch (e: unknown) {
         const err = normalizeError(e);

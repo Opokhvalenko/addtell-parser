@@ -4,7 +4,6 @@ import { Type } from "@sinclair/typebox";
 export const FeedQuerySchema = Type.Object(
   {
     url: Type.Optional(Type.String({ format: "uri" })),
-    force: Type.Optional(Type.Literal("1")),
   },
   { additionalProperties: false },
 );
@@ -18,8 +17,9 @@ export const FeedItemSchema = Type.Object(
     link: Type.String(),
     guid: Type.Optional(Type.String()),
     content: Type.Optional(Type.String()),
-    pubDate: Type.String(),
-    createdAt: Type.String(),
+    // ISO 8601; absent when the source gave no (valid) date
+    pubDate: Type.Optional(Type.String({ format: "date-time" })),
+    createdAt: Type.String({ format: "date-time" }),
   },
   { additionalProperties: false },
 );

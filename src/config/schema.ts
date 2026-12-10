@@ -54,6 +54,13 @@ export const EnvSchema = {
     CRON_TZ: { type: "string", default: "UTC" },
     FEEDS_URL: { type: "string" },
     FEEDS_SOURCES: { type: "string" },
+    // Items kept per feed after each refresh (older ones are deleted)
+    FEEDS_KEEP_PER_FEED: { type: "integer", minimum: 10, maximum: 1000, default: 100 },
+    // A read of a feed older than this starts a background refresh (the free host sleeps, so
+    // cron alone leaves the feed stale for the visitor who wakes it)
+    FEEDS_STALE_MINUTES: { type: "integer", minimum: 1, maximum: 1440, default: 30 },
+    // Items in one `GET /api/feed` response, newest first
+    FEED_RESPONSE_LIMIT: { type: "integer", minimum: 1, maximum: 200, default: 50 },
     FREQUENCY_WINDOW_HOURS: { type: "integer", default: 24 },
     RATE_LIMIT_MAX: { type: "integer", minimum: 1 },
     RATE_LIMIT_WINDOW: { type: "string" },
