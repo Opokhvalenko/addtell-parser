@@ -95,6 +95,11 @@ model LineItem {
   frequencyPerDay Int?
   active          Boolean  @default(true)
   createdAt       DateTime @default(now())
+
+  // The bid query: active line items of the served owners for one ad type
+  @@index([ownerId, active, adType])
+  // Creative cleanup: is this creative still used by any line item
+  @@index([creativeId])
 }
 
 model Impression {

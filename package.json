@@ -16,6 +16,7 @@
     "prisma:generate": "prisma generate",
     "prisma:push": "prisma db push",
     "prisma:format": "prisma format",
+    "seed:demo-ads": "tsx --env-file-if-exists=.env scripts/seed-demo-ads.ts",
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "fmt": "biome format .",

@@ -160,7 +160,7 @@ describe("creative routes", () => {
 
   test("the form route parses multipart (no 415) and stores a real image under a server name", async () => {
     const form = multipart(
-      { name: "Image ad", sizes: "300x250" },
+      { name: "Image ad", sizes: "300x250", adType: "banner" },
       { name: "../../evil.png", type: "image/png", bytes: PNG_1X1 },
     );
     const res = await app.inject({
@@ -173,6 +173,32 @@ describe("creative routes", () => {
     const creative = await app.prisma.creative.findFirst();
     assert.match(creative?.filename ?? "", /^[0-9a-f-]{36}\.png$/);
     await rm(join(UPLOADS, creative?.filename ?? "missing"), { force: true });
+  });
+
+  test("deleting an image ad removes the uploaded file too", async () => {
+    const form = multipart(
+      { name: "Image ad", sizes: "300x250", adType: "banner" },
+      { name: "ad.png", type: "image/png", bytes: PNG_1X1 },
+    );
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/ads/lineitems",
+      headers: { ...form.headers, cookie: alice },
+      payload: form.payload,
+    });
+    assert.equal(created.statusCode, 201);
+    const filename = (await app.prisma.creative.findFirst())?.filename ?? "missing";
+    assert.ok((await readdir(UPLOADS)).includes(filename), "file stored");
+
+    const { id } = created.json() as { id: string };
+    const deleted = await app.inject({
+      method: "DELETE",
+      url: `/api/adserver/line-items/${id}`,
+      headers: { cookie: alice },
+    });
+    assert.equal(deleted.statusCode, 204);
+    assert.ok(!(await readdir(UPLOADS)).includes(filename), "file removed");
+    assert.equal(await app.prisma.creative.count(), 0);
   });
 
   test("HTML disguised as an image (name and MIME say PNG) is rejected", async () => {

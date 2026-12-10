@@ -3,7 +3,7 @@
   "formatter": { "enabled": true, "indentStyle": "space", "indentWidth": 2, "lineWidth": 100 },
   "linter": {
     "enabled": true,
-    "includes": ["src/**", "prisma/**", "tests/**"],
+    "includes": ["src/**", "prisma/**", "tests/**", "scripts/**"],
     "rules": {
       "recommended": true,
       "style": { "useNodejsImportProtocol": "off", "useImportType": "warn" },

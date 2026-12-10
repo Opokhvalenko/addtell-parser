@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { writeFile } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
 import { imageSize } from "image-size";
 import DOMPurify from "isomorphic-dompurify";
 import { ensureUploadsDir } from "../../utils/uploads.js";
+import { makeRoomForCreative } from "./service/quota.js";
 
 /**
  * Ad creatives come from any registered user and end up on other people's pages, so:
@@ -98,20 +99,29 @@ export async function resolveCreative(app: FastifyInstance, input: CreativeInput
   if (input.image) {
     const image = detectImage(input.image);
     if (!image) throw app.httpErrors.badRequest("Creative must be a PNG, JPEG, GIF or WebP image");
+    // Before the file is written: a refused upload must not leave a file behind
+    await makeRoomForCreative(app, input.ownerId);
     const filename = `${randomUUID()}${image.ext}`;
-    await writeFile(join(await ensureUploadsDir(app), filename), input.image);
-    const created = await app.prisma.creative.create({
-      data: {
-        ownerId: input.ownerId,
-        filename,
-        url: `/uploads/creatives/${filename}`,
-        mime: image.mime,
-        width: image.width,
-        height: image.height,
-      },
-      select: { id: true },
-    });
-    return created.id;
+    const path = join(await ensureUploadsDir(app), filename);
+    await writeFile(path, input.image);
+    try {
+      const created = await app.prisma.creative.create({
+        data: {
+          ownerId: input.ownerId,
+          filename,
+          url: `/uploads/creatives/${filename}`,
+          mime: image.mime,
+          width: image.width,
+          height: image.height,
+        },
+        select: { id: true },
+      });
+      return created.id;
+    } catch (error) {
+      // No row points at the file: nothing could ever delete it later
+      await rm(path, { force: true });
+      throw error;
+    }
   }
 
   if (input.html !== undefined) {
@@ -120,6 +130,7 @@ export async function resolveCreative(app: FastifyInstance, input: CreativeInput
     }
     const html = sanitizeCreativeHtml(input.html);
     if (!html) throw app.httpErrors.badRequest("HTML has no allowed content");
+    await makeRoomForCreative(app, input.ownerId);
     const created = await app.prisma.creative.create({
       data: {
         ownerId: input.ownerId,

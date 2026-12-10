@@ -1,26 +1,27 @@
 import type { Multipart, MultipartFile } from "@fastify/multipart";
-import type { Static } from "@sinclair/typebox";
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
-import { resolveCreative } from "./creative.js";
 import { impressionRepo } from "./repo/impressionRepo.js";
-import { LineItemBody } from "./schemas.js";
-import { type CreateArgs, createLineItem } from "./service/create.js";
+import {
+  type LineItemBody,
+  LineItemParams,
+  LineItemPatchBody,
+  lineItemBodySchema,
+  OwnLineItem,
+  OwnLineItemList,
+  SIZE_PATTERN,
+} from "./schemas.js";
+import { createLineItem } from "./service/create.js";
+import { deleteOwnLineItem, listOwnLineItems, setLineItemActive } from "./service/manage.js";
 import { pickLineItem } from "./service/pick.js";
 import type { BidQuery, SizeKey } from "./types.js";
 import { parseSizeKey } from "./util/size.js";
-import {
-  ensureSizesArray,
-  normalizeGeo,
-  parseSizesList,
-  validateCpm,
-  validateFrequency,
-} from "./utils/validate.js";
+import { assertMatches, formNumber, normalizeGeo, parseSizesList } from "./utils/validate.js";
 
 const BidQuerySchema = {
   type: "object",
   required: ["size"],
   properties: {
-    size: { type: "string", pattern: "^[0-9]+x[0-9]+$" },
+    size: { type: "string", pattern: SIZE_PATTERN },
     geo: { type: "string", minLength: 2, maxLength: 8 },
     type: { type: "string" },
     floorCpm: { type: "number", minimum: 0 },
@@ -30,7 +31,8 @@ const BidQuerySchema = {
 
 type ReqWithUid = FastifyRequest & { uid?: string };
 const ANONYMOUS_UID = "anon";
-type LineItemBodyType = Static<typeof LineItemBody>;
+const CREATE_WINDOW = "1 minute";
+const NOT_FOUND = "Line item not found";
 
 const AD_TYPES = ["banner", "video", "native"] as const;
 type AdType = (typeof AD_TYPES)[number];
@@ -44,15 +46,33 @@ function parseAdType(v: unknown): AdType {
   return isAdType(s) ? s : "banner";
 }
 
-function parseNumberMaybe(x: string | undefined): number | undefined {
-  if (x == null) return undefined;
-  const t = x.trim();
-  if (t === "") return undefined;
-  const n = Number(t);
-  return Number.isNaN(n) ? undefined : n;
+/** The form's text fields as a line item body; the schema then checks it like a JSON body. */
+function formToBody(fields: Record<string, string | undefined>): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    name: fields.name ?? "",
+    sizes: parseSizesList(fields.sizes ?? ""),
+    adType: fields.adType?.trim().toLowerCase() ?? "",
+    geo: normalizeGeo(fields.geo),
+  };
+  const optional = {
+    minCpm: formNumber(fields.minCpm),
+    maxCpm: formNumber(fields.maxCpm),
+    frequencyPerDay: formNumber(fields.frequencyPerDay),
+    creativeId: fields.creativeId?.trim() || undefined,
+    html: fields.html?.trim() || undefined,
+  };
+  for (const [key, value] of Object.entries(optional)) {
+    if (value !== undefined) body[key] = value;
+  }
+  return body;
 }
 
 const routes: FastifyPluginAsync = async (app) => {
+  const lineItemBody = lineItemBodySchema(app.config.MAX_LINE_ITEM_CPM);
+  // Creations write to the database (and to disk for images): a lower limit than reads
+  const createLimit = { max: app.config.AD_CREATE_RATE_LIMIT_MAX, timeWindow: CREATE_WINDOW };
+  const ownerOf = (req: FastifyRequest) => (req.user as { id: string }).id;
+
   app.get(
     "/bid",
     {
@@ -65,6 +85,9 @@ const routes: FastifyPluginAsync = async (app) => {
       // Only the server-signed cookie: an id from the query would let a client spend
       // (or reset) someone else's frequency cap
       const uid = (req as ReqWithUid).uid ?? ANONYMOUS_UID;
+      // Optional on this public route: a signed-in owner also gets their own line items.
+      // An expired or missing session is simply a guest
+      const viewerId = (await app.verifyAccess(req)) ? ownerOf(req) : undefined;
 
       const lineItem = await pickLineItem(app, {
         size: getSizeKey(q.size),
@@ -72,6 +95,7 @@ const routes: FastifyPluginAsync = async (app) => {
         type: parseAdType(q.type),
         uid,
         floorCpm: getFloor(q.floorCpm),
+        viewerId,
       });
       if (!lineItem) return reply.code(204).send();
 
@@ -91,45 +115,46 @@ const routes: FastifyPluginAsync = async (app) => {
     },
   );
 
-  app.post<{ Body: LineItemBodyType }>(
+  app.get(
     "/adserver/line-items",
-    { schema: { body: LineItemBody } },
+    { schema: { response: { 200: OwnLineItemList } } },
+    async (req) => ({ items: await listOwnLineItems(app, ownerOf(req)) }),
+  );
+
+  app.patch<{ Params: LineItemParams; Body: LineItemPatchBody }>(
+    "/adserver/line-items/:id",
+    { schema: { params: LineItemParams, body: LineItemPatchBody, response: { 200: OwnLineItem } } },
+    async (req) => {
+      const item = await setLineItemActive(app, ownerOf(req), req.params.id, req.body.active);
+      // Same answer for "does not exist" and "belongs to someone else"
+      if (!item) throw app.httpErrors.notFound(NOT_FOUND);
+      return item;
+    },
+  );
+
+  app.delete<{ Params: LineItemParams }>(
+    "/adserver/line-items/:id",
+    { schema: { params: LineItemParams } },
     async (req, reply) => {
-      const ownerId = (req.user as { id: string }).id;
-      const b = req.body;
+      if (!(await deleteOwnLineItem(app, ownerOf(req), req.params.id))) {
+        throw app.httpErrors.notFound(NOT_FOUND);
+      }
+      return reply.code(204).send();
+    },
+  );
 
-      const sizes = ensureSizesArray(b.sizes);
-      validateCpm(b.minCpm, b.maxCpm);
-      validateFrequency(b.frequencyPerDay);
-
-      const creativeId = await resolveCreative(app, {
-        ownerId,
-        creativeId: b.creativeId,
-        html: b.html,
-        size: firstSize(sizes),
-      });
-
-      const payload: CreateArgs = {
-        ownerId,
-        name: b.name,
-        sizes,
-        adType: b.adType,
-        geo: normalizeGeo(b.geo),
-        creativeId,
-      };
-      if (typeof b.minCpm === "number") payload.minCpm = b.minCpm;
-      if (typeof b.maxCpm === "number") payload.maxCpm = b.maxCpm;
-      if (typeof b.frequencyPerDay === "number") payload.frequencyPerDay = b.frequencyPerDay;
-
-      const li = await createLineItem(app, payload);
-      return reply.code(201).send({ id: li.id });
+  app.post<{ Body: LineItemBody }>(
+    "/adserver/line-items",
+    { schema: { body: lineItemBody }, config: { rateLimit: createLimit } },
+    async (req, reply) => {
+      const { id } = await createLineItem(app, ownerOf(req), req.body);
+      return reply.code(201).send({ id });
     },
   );
 
   // Form submit from the "Create ad" page (multipart: optional image file)
-  app.post("/ads/lineitems", async (req, reply) => {
+  app.post("/ads/lineitems", { config: { rateLimit: createLimit } }, async (req, reply) => {
     if (!req.isMultipart()) throw app.httpErrors.badRequest("multipart/form-data required");
-    const ownerId = (req.user as { id: string }).id;
 
     const fields: Record<string, string | undefined> = {};
     let image: Buffer | null = null;
@@ -143,47 +168,16 @@ const routes: FastifyPluginAsync = async (app) => {
       }
     }
 
-    const name = fields.name?.trim() || "";
-    const rawSizes = fields.sizes?.trim() || "";
-    if (!name || !rawSizes) throw app.httpErrors.badRequest("name and sizes are required");
-
-    const sizes = parseSizesList(rawSizes);
-    const min = parseNumberMaybe(fields.minCpm);
-    const max = parseNumberMaybe(fields.maxCpm);
-    const freq = parseNumberMaybe(fields.frequencyPerDay);
-    validateCpm(min, max);
-    validateFrequency(freq);
-
-    const html = fields.html?.trim() || undefined;
-    const creativeId = await resolveCreative(app, {
-      ownerId,
-      creativeId: fields.creativeId?.trim() || undefined,
+    // Same rules as the JSON route: no unknown ad type turned into a banner, same bounds
+    const body = formToBody(fields);
+    assertMatches(lineItemBody, body);
+    const { id } = await createLineItem(app, ownerOf(req), {
+      ...body,
       image: image && image.length > 0 ? image : null,
-      html,
-      size: firstSize(sizes),
     });
-
-    const payload: CreateArgs = {
-      ownerId,
-      name,
-      sizes,
-      adType: parseAdType(fields.adType),
-      geo: normalizeGeo(fields.geo),
-      creativeId,
-    };
-    if (typeof min === "number") payload.minCpm = min;
-    if (typeof max === "number") payload.maxCpm = max;
-    if (typeof freq === "number") payload.frequencyPerDay = freq;
-
-    const { id } = await createLineItem(app, payload);
     return reply.code(201).send({ id });
   });
 };
-
-function firstSize(sizes: string[]): { w: number; h: number } {
-  const [w = 0, h = 0] = (sizes[0] ?? "").split("x").map(Number);
-  return { w, h };
-}
 
 function getGeo(queryGeo: unknown): string | undefined {
   if (queryGeo !== undefined && queryGeo !== null) {
@@ -202,7 +196,7 @@ function getFloor(queryFloor: unknown): number | undefined {
 
 function getSizeKey(querySize: unknown): SizeKey {
   if (querySize && typeof querySize === "string") {
-    return querySize as SizeKey;
+    return querySize.toLowerCase() as SizeKey;
   }
   return "300x250";
 }

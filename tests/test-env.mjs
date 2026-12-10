@@ -18,6 +18,8 @@ const TEST_DEFAULTS = {
   OTEL_SDK_DISABLED: "true",
   // Suites register many users from one address; the limit itself has its own test
   AUTH_RATE_LIMIT_MAX: "1000",
+  REGISTER_PER_IP_DAILY_MAX: "1000",
+  AD_CREATE_RATE_LIMIT_MAX: "1000",
 };
 
 for (const [key, value] of Object.entries(TEST_DEFAULTS)) {

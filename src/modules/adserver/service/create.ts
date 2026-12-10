@@ -1,38 +1,74 @@
 import type { FastifyInstance } from "fastify";
-export type CreateArgs = {
-  ownerId: string;
-  name: string;
-  sizes: string[];
-  adType: "banner" | "video" | "native";
-  geo?: string[];
-  minCpm?: number;
-  maxCpm?: number;
-  frequencyPerDay?: number;
-  creativeId: string;
-  clickUrl?: string;
-  html?: string;
-};
-export async function createLineItem(app: FastifyInstance, args: CreateArgs) {
-  const min = typeof args.minCpm === "number" ? args.minCpm : null;
-  const max = typeof args.maxCpm === "number" ? args.maxCpm : null;
-  if (min !== null && max !== null && max < min) {
-    throw app.httpErrors.badRequest("cpmMax must be >= cpmMin");
-  }
-  const sizes = args.sizes.map((s) => String(s).trim().toLowerCase());
-  const geo = (args.geo ?? []).map((s) => s.trim().toUpperCase()).filter(Boolean);
-  return app.prisma.lineItem.create({
-    data: {
-      ownerId: args.ownerId,
-      name: args.name,
-      sizes,
-      adType: args.adType,
-      geo,
-      minCpm: min,
-      maxCpm: max,
-      frequencyPerDay: typeof args.frequencyPerDay === "number" ? args.frequencyPerDay : null,
-      creativeId: args.creativeId,
-      active: true,
-    },
-    select: { id: true },
+import { resolveCreative } from "../creative.js";
+import type { LineItemBody } from "../schemas.js";
+import { normalizeGeo, normalizeSizes, validateCpm } from "../utils/validate.js";
+import { deleteCreativeIfUnused } from "./manage.js";
+import { makeRoomForLineItem } from "./quota.js";
+
+/** A schema-checked line item body, from JSON or from the form, plus the form's optional image. */
+export type NewLineItem = LineItemBody & { image?: Buffer | null };
+
+/** Width and height of the first size, used as the size of an HTML creative. */
+function firstSize(sizes: readonly string[]): { w: number; h: number } {
+  const [w = 0, h = 0] = (sizes[0] ?? "").split("x").map(Number);
+  return { w, h };
+}
+
+export async function createLineItem(
+  app: FastifyInstance,
+  ownerId: string,
+  input: NewLineItem,
+): Promise<{ id: string }> {
+  validateCpm(input.minCpm, input.maxCpm);
+  const sizes = normalizeSizes(input.sizes);
+
+  // Ids are stored in lower case; "AB12…" must compare equal to the stored "ab12…" below
+  const reusedCreativeId = input.creativeId?.toLowerCase();
+
+  // The line item cap first: a refused line item must not leave a new creative behind.
+  // For the shared demo account this may prune old ads before the creative is checked; anyone
+  // can delete demo ads anyway, so a failing request costs nothing new
+  await makeRoomForLineItem(app, ownerId, reusedCreativeId);
+  const creativeId = await resolveCreative(app, {
+    ownerId,
+    creativeId: reusedCreativeId,
+    image: input.image ?? null,
+    html: input.html,
+    size: firstSize(sizes),
   });
+
+  try {
+    return await app.prisma.lineItem.create({
+      data: lineItemData(ownerId, input, sizes, creativeId),
+      select: { id: true },
+    });
+  } catch (error) {
+    // A creative made for this request would otherwise count against the cap with no ad to delete
+    if (creativeId !== reusedCreativeId) await removeNewCreative(app, ownerId, creativeId);
+    throw error;
+  }
+}
+
+/** Cleanup after a failed create; its own failure is logged so the original error is reported. */
+async function removeNewCreative(app: FastifyInstance, ownerId: string, creativeId: string) {
+  try {
+    await deleteCreativeIfUnused(app, ownerId, creativeId);
+  } catch (err) {
+    app.log.warn({ err, creativeId }, "adserver: creative left after a failed line item create");
+  }
+}
+
+function lineItemData(ownerId: string, input: NewLineItem, sizes: string[], creativeId: string) {
+  return {
+    ownerId,
+    name: input.name.trim(),
+    sizes,
+    adType: input.adType,
+    geo: normalizeGeo(input.geo),
+    minCpm: input.minCpm ?? null,
+    maxCpm: input.maxCpm ?? null,
+    frequencyPerDay: input.frequencyPerDay ?? null,
+    creativeId,
+    active: true,
+  };
 }

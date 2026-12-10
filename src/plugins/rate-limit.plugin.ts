@@ -52,6 +52,27 @@ export function loginPerEmailLimit(app: FastifyInstance, emailOf: (req: FastifyR
   };
 }
 
+const REGISTER_WINDOW = "1 day";
+
+/**
+ * New accounts per client address per day. Registration is open (no email check) and every
+ * account may store ads up to its own cap, so the number of accounts is what bounds the
+ * database. Kept in memory like the other limits: a restart resets it.
+ */
+export function registerPerIpLimit(app: FastifyInstance) {
+  const check = app.createRateLimit({
+    max: app.config.REGISTER_PER_IP_DAILY_MAX,
+    timeWindow: REGISTER_WINDOW,
+    keyGenerator: (req) => `register-ip:${req.ip}`,
+  });
+  return async (req: FastifyRequest, reply: FastifyReply) => {
+    const result = await check(req);
+    if (result.isAllowed || !result.isExceeded) return;
+    reply.header("retry-after", result.ttlInSeconds);
+    throw app.httpErrors.tooManyRequests("Too many new accounts from this address today");
+  };
+}
+
 export default fp(async (app) => {
   const cfg = app.config as typeof app.config & {
     RATE_LIMIT_MAX?: number;

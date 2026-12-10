@@ -1,39 +1,56 @@
+import type { Static, TSchema } from "@sinclair/typebox";
+import { Value } from "@sinclair/typebox/value";
+
 /** A client mistake: the error handler answers 400 with this message. */
 function badRequest(message: string): Error {
   return Object.assign(new Error(message), { statusCode: 400 });
 }
 
-export const SIZE_RE = /^\d+x\d+$/i;
-export const SIZE_LIST_RE = /^\s*\d+x\d+(?:\s*,\s*\d+x\d+)*\s*$/i;
+/** The form's comma-separated sizes field; 10 sizes of "99999x99999" fit well within it. */
+const MAX_SIZES_FIELD_LENGTH = 200;
+
+/** "300x250, 728X90" → ["300x250", "728x90"]; each value is checked by the line item schema. */
 export function parseSizesList(input: string): string[] {
-  if (!SIZE_LIST_RE.test(String(input || ""))) {
-    throw badRequest("sizes must look like 300x250,300x600");
+  if (input.length > MAX_SIZES_FIELD_LENGTH) {
+    throw badRequest(`sizes must be at most ${MAX_SIZES_FIELD_LENGTH} characters`);
   }
-  return String(input)
-    .split(",")
-    .map((s) => s.trim().toLowerCase())
-    .filter((s) => SIZE_RE.test(s));
+  return normalizeSizes(input.split(","));
 }
-export function ensureSizesArray(arr: string[]): string[] {
-  const res = (arr || []).map((s) => s.trim().toLowerCase()).filter(Boolean);
-  if (res.length === 0 || !res.every((s) => SIZE_RE.test(s))) {
-    throw badRequest("sizes must look like 300x250,300x600");
-  }
-  return res;
+
+/** Trimmed, lower case, without blanks and repeats. */
+export function normalizeSizes(sizes: readonly string[]): string[] {
+  return [...new Set(sizes.map((s) => s.trim().toLowerCase()).filter(Boolean))];
 }
-export function normalizeGeo(list: string[] | string | undefined): string[] {
-  const raw = typeof list === "string" ? list.split(",") : Array.isArray(list) ? list : [];
+
+export function normalizeGeo(list: readonly string[] | string | undefined): string[] {
+  const raw = typeof list === "string" ? list.split(",") : (list ?? []);
   return raw.map((s) => s.trim().toUpperCase()).filter(Boolean);
 }
-export function validateCpm(min?: number, max?: number) {
-  if (typeof min === "number" && min < 0) throw badRequest("minCpm must be ≥ 0");
-  if (typeof max === "number" && max < 0) throw badRequest("maxCpm must be ≥ 0");
+
+export function validateCpm(min?: number, max?: number): void {
   if (typeof min === "number" && typeof max === "number" && max < min) {
     throw badRequest("maxCpm must be ≥ minCpm");
   }
 }
-export function validateFrequency(n?: number) {
-  if (typeof n === "number" && (!Number.isFinite(n) || n < 0)) {
-    throw badRequest("frequencyPerDay must be ≥ 0");
-  }
+
+/**
+ * A number field of the form: empty means "not set"; text that is not a number stays text, so
+ * the schema rejects it instead of the field being silently dropped.
+ */
+export function formNumber(value: string | undefined): number | string | undefined {
+  const text = value?.trim() ?? "";
+  if (text === "") return undefined;
+  const n = Number(text);
+  return Number.isNaN(n) ? text : n;
+}
+
+/** Checks a value built by hand (the multipart form) against a TypeBox schema; 400 on the first error. */
+export function assertMatches<T extends TSchema>(
+  schema: T,
+  value: unknown,
+): asserts value is Static<T> {
+  const error = Value.Errors(schema, value).First();
+  if (!error) return;
+  const field = error.path.replace(/^\//, "").replace(/\//g, ".");
+  throw badRequest(field ? `${field}: ${error.message}` : error.message);
 }

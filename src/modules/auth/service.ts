@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { hash, verify } from "argon2";
 import type { FastifyInstance } from "fastify";
+import { reservedEmails } from "../../config/accounts.js";
 import type { SessionUser } from "./session.js";
 
 export class EmailTakenError extends Error {
@@ -59,6 +60,8 @@ export async function registerUser(
   email: string,
   password: string,
 ): Promise<SessionUser> {
+  // Same answer as a taken email: the reserved list is not revealed
+  if (reservedEmails(app.config).has(normalizeEmail(email))) throw new EmailTakenError();
   if (await findUserByEmail(app, email)) throw new EmailTakenError();
 
   try {
@@ -98,7 +101,7 @@ const DEMO_SESSIONS_KEPT = 100;
  * account created for the demo belongs there: whoever opens the site can act as it.
  */
 export async function findDemoUser(app: FastifyInstance): Promise<SessionUser | null> {
-  const email = (app.config as { DEMO_ACCOUNT_EMAIL?: string }).DEMO_ACCOUNT_EMAIL;
+  const email = app.config.DEMO_ACCOUNT_EMAIL;
   if (!email) return null;
   const user = await findUserByEmail(app, email);
   return user ? { id: user.id, email: user.email } : null;
