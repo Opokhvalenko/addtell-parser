@@ -1,0 +1,30 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      # Listed first, so it wins: the OpenTelemetry packages are 0.x and pinned to each other,
+      # and a "minor" bump of one alone breaks the others
+      opentelemetry:
+        patterns: ["@opentelemetry/*"]
+      # One PR for all other minor and patch bumps; majors come one by one
+      minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+
+  # The node base image in the Dockerfile. A new Node major is a deliberate move: Dockerfile,
+  # ci.yml node-version, engines and @types/node change together, so it is not proposed here
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]

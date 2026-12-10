@@ -4,6 +4,9 @@
   "description": "AdServer (Fastify v5, SSR+Shadow DOM, Prisma)",
   "main": "dist/index.js",
   "type": "module",
+  "engines": {
+    "node": ">=22.15.0"
+  },
   "scripts": {
     "dev": "tsx watch --clear-screen=false src/index.ts | pino-pretty",
     "start": "node dist/index.js",
@@ -20,7 +23,8 @@
     "prepare": "husky",
     "tw:embed": "tailwindcss -c tailwind.config.js -i ./src/ssr/embed.css -o ./public/assets/tw-embed.css --minify",
     "build": "tsc -p tsconfig.json && npm run tw:embed",
-    "prepush:checks": "npm run lint && npm run prisma:generate && npm run build",
+    "typecheck": "tsc -p tsconfig.test.json",
+    "prepush:checks": "npm run lint && npm run prisma:generate && npm run typecheck && npm run build",
     "test": "tsx --import ./tests/test-env.mjs --test --test-concurrency=1 --test-timeout=20000 'tests/**/*.test.ts'",
     "test:coverage": "tsx --import ./tests/test-env.mjs --test --experimental-test-coverage --test-concurrency=1 --test-timeout=20000 'tests/**/*.test.ts'",
     "test:watch": "tsx --import ./tests/test-env.mjs --test --test-concurrency=1 --watch 'tests/**/*.test.ts'",
@@ -40,13 +44,12 @@
     "@fastify/static": "^10.1.8",
     "@fastify/swagger": "^9.5.2",
     "@fastify/swagger-ui": "^6.1.2",
-    "@opentelemetry/api": "1.9.0",
-    "@opentelemetry/api-logs": "0.205.0",
-    "@opentelemetry/auto-instrumentations-node": "^0.53.0",
-    "@opentelemetry/resources": "2.1.0",
-    "@opentelemetry/sdk-node": "0.203.0",
-    "@opentelemetry/semantic-conventions": "1.37.0",
-    "@prisma/client": "^6.16.3",
+    "@opentelemetry/api": "1.10.0",
+    "@opentelemetry/auto-instrumentations-node": "^0.84.1",
+    "@opentelemetry/resources": "3.1.2",
+    "@opentelemetry/sdk-node": "0.302.0",
+    "@opentelemetry/semantic-conventions": "1.45.0",
+    "@prisma/client": "^6.19.3",
     "@sinclair/typebox": "^0.33.9",
     "ajv-formats": "^3.0.1",
     "argon2": "^0.44.0",
@@ -65,7 +68,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.2.4",
-    "@tailwindcss/cli": "^4.1.14",
+    "@tailwindcss/cli": "^4.3.5",
     "@tailwindcss/forms": "^0.5.10",
     "@tailwindcss/typography": "^0.5.19",
     "@types/bcryptjs": "^2.4.6",
@@ -76,10 +79,14 @@
     "husky": "^9.1.7",
     "lint-staged": "^16.1.6",
     "pino-pretty": "^13.1.1",
-    "prisma": "^6.16.3",
-    "tailwindcss": "^4.1.14",
+    "prisma": "^6.19.3",
+    "tailwindcss": "^4.3.5",
     "tsx": "^4.20.6",
     "typescript": "^5.9.3"
+  },
+  "overrides": {
+    "effect": "^3.22.6",
+    "deepmerge-ts": "^8.0.2"
   },
   "lint-staged": {
     "*.{ts,tsx,js,jsx,json,md,yml,yaml}": [

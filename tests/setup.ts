@@ -50,6 +50,30 @@ export async function createTestAppWithSources(sources: string[]): Promise<Fasti
   }
 }
 
+/**
+ * Replaces one method of a Prisma delegate (e.g. `app.prisma.lineItem`, "findMany") for a test
+ * and returns the function that puts the original back. Delegates are proxies, which
+ * node:test's `mock.method` cannot wrap. The stub returns a plain Promise where Prisma types a
+ * PrismaPromise: the routes only await it (never batch it in `$transaction`), so it is set
+ * through `Reflect.set` instead of a type cast.
+ */
+export function stubQuery<T extends object>(
+  delegate: T,
+  method: keyof T & string,
+  impl: () => Promise<unknown>,
+): () => void {
+  const original: unknown = delegate[method];
+  if (typeof original !== "function") throw new Error(`stubQuery: ${method} is not a query method`);
+  // A proxy can refuse the write; the test would then hit the real database and fail unclearly
+  if (!Reflect.set(delegate, method, impl)) throw new Error(`stubQuery: cannot replace ${method}`);
+  return () => {
+    // The same function object goes back, so the delegate behaves exactly as before
+    if (!Reflect.set(delegate, method, original)) {
+      throw new Error(`stubQuery: cannot restore ${method}`);
+    }
+  };
+}
+
 export async function closeTestApp(app: FastifyInstance): Promise<void> {
   if (app) {
     await app.close();

@@ -1,6 +1,6 @@
 import assert from "node:assert";
 import { test } from "node:test";
-import { closeTestApp, createTestApp } from "./setup";
+import { closeTestApp, createTestApp } from "./setup.js";
 
 test("Integration - Complete user flow", async () => {
   const app = await createTestApp();

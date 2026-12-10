@@ -1,0 +1,13 @@
+{
+  // Type-checks the tests: they run through tsx, which strips types without checking them
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "noEmit": true,
+    "declaration": false,
+    "declarationMap": false,
+    "sourceMap": false,
+    "allowImportingTsExtensions": true
+  },
+  "include": ["src", "prisma", "types/**/*.d.ts", "tests"]
+}
