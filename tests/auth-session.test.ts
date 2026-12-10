@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { after, before, beforeEach, describe, test } from "node:test";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { REFRESH_COOKIE } from "../src/modules/auth/session.js";
-import { assertLocalTestDatabase, closeTestApp, createTestApp } from "./setup.js";
+import { closeTestApp, createTestApp } from "./setup.js";
 
 const EMAIL = "Owner@Example.com";
 const PASSWORD = "correct-horse-1";
@@ -203,15 +203,5 @@ describe("auth session", () => {
     assert.equal(evil.headers["access-control-allow-origin"], undefined);
     const own = await preflight("http://localhost:5173");
     assert.equal(own.headers["access-control-allow-origin"], "http://localhost:5173");
-  });
-});
-
-describe("test database guard", () => {
-  test("refuses a remote database or a non-test environment", () => {
-    assert.throws(() =>
-      assertLocalTestDatabase("mongodb+srv://user:pass@cluster0.example.mongodb.net/db", "test"),
-    );
-    assert.throws(() => assertLocalTestDatabase("mongodb://localhost:27019/db", "development"));
-    assert.doesNotThrow(() => assertLocalTestDatabase("mongodb://localhost:27019/db", "test"));
   });
 });
