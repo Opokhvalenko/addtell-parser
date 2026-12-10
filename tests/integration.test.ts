@@ -89,10 +89,13 @@ test("Integration - Complete user flow", async () => {
     assert.strictEqual(statsResponse.statusCode, 200);
     assert.deepStrictEqual(statsResponse.json(), [{ event: "pageLoad", count: 1 }]);
 
-    // 7. The own ad server answers a bid request with the line item created above
+    // 7. A new account's ad is a preview for its owner: guests get nothing, the owner gets it
+    const guestBid = await app.inject({ method: "GET", url: "/api/bid?size=300x250&geo=US" });
+    assert.strictEqual(guestBid.statusCode, 204);
     const bidResponse = await app.inject({
       method: "GET",
       url: "/api/bid?size=300x250&geo=US",
+      headers: { cookie: `token=${loginToken}` },
     });
     assert.strictEqual(bidResponse.statusCode, 200);
     const bid = bidResponse.json() as { lineItemId: string; adm: string };

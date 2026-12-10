@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../src/app.js";
+import { hashPassword } from "../src/modules/auth/service.js";
 import { assertLocalTestDatabase } from "./db-guard.js";
 
 export async function createTestApp(): Promise<FastifyInstance> {
@@ -38,16 +39,23 @@ export const MINUTE_MS = 60_000;
 export const HOUR_MS = 60 * MINUTE_MS;
 export const DAY_MS = 24 * HOUR_MS;
 
-/** A test app whose `FEEDS_SOURCES` is `sources`; the environment is restored even when boot fails. */
-export async function createTestAppWithSources(sources: string[]): Promise<FastifyInstance> {
-  const previous = process.env.FEEDS_SOURCES;
-  process.env.FEEDS_SOURCES = sources.join(",");
+/** A test app booted with extra environment values; the environment is restored even when boot fails. */
+export async function createTestAppWithEnv(env: Record<string, string>): Promise<FastifyInstance> {
+  const previous = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, env);
   try {
     return await createTestApp();
   } finally {
-    if (previous === undefined) delete process.env.FEEDS_SOURCES;
-    else process.env.FEEDS_SOURCES = previous;
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   }
+}
+
+/** A test app whose `FEEDS_SOURCES` is `sources`. */
+export function createTestAppWithSources(sources: string[]): Promise<FastifyInstance> {
+  return createTestAppWithEnv({ FEEDS_SOURCES: sources.join(",") });
 }
 
 /**
@@ -72,6 +80,34 @@ export function stubQuery<T extends object>(
       throw new Error(`stubQuery: cannot restore ${method}`);
     }
   };
+}
+
+/**
+ * Creates an account directly in the database. Open registration refuses operator and demo
+ * emails, so tests (like the seed script) create those accounts this way.
+ */
+export async function createAccount(
+  app: FastifyInstance,
+  email: string,
+  password: string,
+): Promise<void> {
+  await app.prisma.user.create({ data: { email, passwordHash: await hashPassword(password) } });
+}
+
+const TEST_PASSWORD = "password-123";
+
+/** Signs into a database-created account (made on first use) and returns its session cookie. */
+export async function signInAs(app: FastifyInstance, email: string): Promise<string> {
+  if (!(await app.prisma.user.findUnique({ where: { email } }))) {
+    await createAccount(app, email, TEST_PASSWORD);
+  }
+  const res = await app.inject({
+    method: "POST",
+    url: "/api/auth/login",
+    payload: { email, password: TEST_PASSWORD },
+  });
+  if (res.statusCode !== 200) throw new Error(`signInAs ${email}: ${res.statusCode}`);
+  return `token=${res.cookies.find((c) => c.name === "token")?.value ?? ""}`;
 }
 
 export async function closeTestApp(app: FastifyInstance): Promise<void> {

@@ -1,5 +1,9 @@
 import type { FastifyPluginAsync } from "fastify";
-import { authRateLimit, loginPerEmailLimit } from "../../plugins/rate-limit.plugin.js";
+import {
+  authRateLimit,
+  loginPerEmailLimit,
+  registerPerIpLimit,
+} from "../../plugins/rate-limit.plugin.js";
 import {
   DemoBodySchema,
   type LoginBody,
@@ -34,6 +38,7 @@ const routes: FastifyPluginAsync = async (app) => {
   const perEmailLimit = loginPerEmailLimit(app, (req) =>
     normalizeEmail((req.body as LoginBody).email),
   );
+  const registerLimit = registerPerIpLimit(app);
 
   const readRefreshCookie = (raw: string | undefined): string | undefined => {
     if (!raw) return undefined;
@@ -45,6 +50,7 @@ const routes: FastifyPluginAsync = async (app) => {
     "/register",
     {
       config: { public: true, rateLimit: authLimit },
+      preHandler: registerLimit,
       schema: { body: RegisterBodySchema, response: { 201: SessionUserSchema } },
     },
     async (req, reply) => {

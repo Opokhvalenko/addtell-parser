@@ -72,6 +72,18 @@ export const EnvSchema = {
     // The shared demo account `POST /api/auth/demo` signs into without a password. Unset or
     // empty: no demo (an empty value left in the host's settings must not stop the server)
     DEMO_ACCOUNT_EMAIL: { type: "string", anyOf: [{ format: "email" }, { maxLength: 0 }] },
+
+    // Ads of these accounts (comma-separated emails) are served to every visitor; any other
+    // line item is shown only to its owner. Empty: guests get no ads from the own server
+    PUBLIC_AD_OWNER_EMAILS: { type: "string", default: "" },
+    // Highest CPM a line item may declare: the own server ranks by the declared price
+    MAX_LINE_ITEM_CPM: { type: "number", exclusiveMinimum: 0, maximum: 10000, default: 100 },
+    MAX_LINE_ITEMS_PER_USER: { type: "integer", minimum: 1, maximum: 1000, default: 20 },
+    MAX_CREATIVES_PER_USER: { type: "integer", minimum: 1, maximum: 1000, default: 20 },
+    // Line item creations per client address per minute
+    AD_CREATE_RATE_LIMIT_MAX: { type: "integer", minimum: 1, default: 10 },
+    // Registrations per client address per day (kept in memory: a restart resets the count)
+    REGISTER_PER_IP_DAILY_MAX: { type: "integer", minimum: 1, default: 20 },
   },
   required: ["DATABASE_URL", "JWT_SECRET", "COOKIE_SECRET"],
   additionalProperties: false,

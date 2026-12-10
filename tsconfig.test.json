@@ -9,5 +9,5 @@
     "sourceMap": false,
     "allowImportingTsExtensions": true
   },
-  "include": ["src", "prisma", "types/**/*.d.ts", "tests"]
+  "include": ["src", "prisma", "types/**/*.d.ts", "tests", "scripts"]
 }

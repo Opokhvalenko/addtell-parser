@@ -222,12 +222,6 @@
             <div class="li-section-title">Creative</div>
 
             <div>
-              <label class="block text-sm font-medium mb-2">Click-through URL (optional)</label>
-              <input name="clickUrl" type="url" placeholder="https://example.com" class="mt-1 w-full" />
-              <div class="err" data-err="clickUrl"></div>
-            </div>
-
-            <div>
               <div class="flex items-center justify-between mb-2">
                 <label class="block text-sm font-medium">Inline HTML creative (optional)</label>
                 <button type="button" id="previewHtmlBtn" class="btn-ghost text-sm">Preview</button>
@@ -397,13 +391,12 @@
           const bad = !Number.isNaN(min) && !Number.isNaN(max) && max > 0 && max < min;
           err('maxCpm', bad ? 'Max CPM must be ≥ Min CPM' : '');
         }
-        if (t.name === 'clickUrl') err('clickUrl','');
         resize();
       });
 
       form.addEventListener('submit', async (ev) => {
         ev.preventDefault();
-        ['name','sizes','maxCpm','clickUrl','creative','html'].forEach(n=>err(n,''));
+        ['name','sizes','maxCpm','creative','html'].forEach(n=>err(n,''));
         msg.textContent = '';
         submitBtn.disabled = true;
         try {
@@ -415,7 +408,6 @@
           fd.set('name', nameVal); fd.set('sizes', sizesVal);
 
           const htmlVal  = (form.elements.namedItem('html')?.value || '').trim();
-          const clickVal = (form.elements.namedItem('clickUrl')?.value || '').trim();
           const hasFile  = fileInput && fileInput.files && fileInput.files[0];
 
           if (!htmlVal && !hasFile) { err('creative','Provide HTML or upload a file.'); submitBtn.disabled=false; return; }
@@ -425,7 +417,6 @@
             }
             fd.set('html', htmlVal);
           }
-          if (clickVal && !/^https?:\/\//i.test(clickVal)) { err('clickUrl','URL must start with http/https'); submitBtn.disabled=false; return; }
 
           const geoEl = form.elements.namedItem('geo');
           if (geoEl && geoEl.value != null) {
@@ -442,7 +433,8 @@
             msg.textContent = (data && (data.message || data.error)) || raw || 'Failed to create line item';
           } else {
             const id = data?.id ?? (() => { try { return JSON.parse(raw).id; } catch { return null; } })();
-            msg.innerHTML = id ? `Created! ID: <code>${id}</code>` : 'Line item created. Thank you!';
+            // Text only: nothing from the response is parsed as HTML
+            msg.textContent = id ? `Created! ID: ${id}` : 'Line item created. Thank you!';
             form.reset();
             if (previewImg.src && previewImg.src.startsWith('blob:')) { try { URL.revokeObjectURL(previewImg.src); } catch {} }
             previewImg.src = ''; previewBox.classList.add('hidden');

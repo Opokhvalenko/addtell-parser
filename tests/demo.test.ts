@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import type { FastifyInstance } from "fastify";
-import { closeTestApp, createTestApp } from "./setup.js";
+import { closeTestApp, createAccount, createTestApp } from "./setup.js";
 
 const DEMO_EMAIL = "demo@example.com";
 const DEMO_SESSIONS_KEPT = 100;
@@ -84,12 +84,8 @@ describe("demo sign-in: POST /api/auth/demo", () => {
       await resetUsers(app);
     });
 
-    const createDemoAccount = () =>
-      app.inject({
-        method: "POST",
-        url: "/api/auth/register",
-        payload: { email: DEMO_EMAIL, password: "private-demo-password" },
-      });
+    // Open registration refuses the demo email; the operator creates the account directly
+    const createDemoAccount = () => createAccount(app, DEMO_EMAIL, "private-demo-password");
 
     test("the account does not exist yet: 404", async () => {
       assert.equal((await demoLogin(app)).statusCode, 404);

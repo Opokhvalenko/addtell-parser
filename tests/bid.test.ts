@@ -1,19 +1,13 @@
 import { strict as assert } from "node:assert";
 import { after, before, beforeEach, describe, test } from "node:test";
 import type { FastifyInstance } from "fastify";
-import { closeTestApp, createTestApp } from "./setup.js";
+import { closeTestApp, createTestAppWithEnv, signInAs } from "./setup.js";
 
 let app: FastifyInstance;
 let owner = "";
 
-async function signIn(email: string): Promise<string> {
-  const res = await app.inject({
-    method: "POST",
-    url: "/api/auth/register",
-    payload: { email, password: "password-123" },
-  });
-  return `token=${res.cookies.find((c) => c.name === "token")?.value ?? ""}`;
-}
+/** The operator account cannot be registered through the API; it is created in the database. */
+const signIn = (email: string) => signInAs(app, email);
 
 const createLineItem = (body: Record<string, unknown>) =>
   app.inject({
@@ -38,7 +32,8 @@ const uidCookie = (res: Awaited<ReturnType<typeof bid>>) => {
 
 describe("own ad server: GET /api/bid", () => {
   before(async () => {
-    app = await createTestApp();
+    // The owner is the operator here: these tests are about serving, not about who may see an ad
+    app = await createTestAppWithEnv({ PUBLIC_AD_OWNER_EMAILS: "owner@example.com" });
   });
   after(async () => {
     await closeTestApp(app);

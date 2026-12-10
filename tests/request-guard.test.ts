@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { after, before, describe, test } from "node:test";
 import type { FastifyInstance } from "fastify";
-import { closeTestApp, createTestApp, stubQuery } from "./setup.js";
+import { closeTestApp, createTestApp, createTestAppWithEnv, stubQuery } from "./setup.js";
 
 /** A request that hangs is the bug this guards against; anything slower than this is a failure. */
 const FAST_RESPONSE_MS = 1000;
@@ -27,7 +27,8 @@ async function timed(url: string, method: "GET" | "POST" = "GET") {
 
 describe("request guard", () => {
   before(async () => {
-    app = await createTestApp();
+    // With an operator configured, every bid reads the database (the operator's account)
+    app = await createTestAppWithEnv({ PUBLIC_AD_OWNER_EMAILS: "operator@example.com" });
   });
   after(async () => {
     await closeTestApp(app);
@@ -195,7 +196,7 @@ describe("request guard", () => {
     const restore: Array<() => void> = [];
     try {
       restore.push(stubQuery(app.prisma.user, "findFirst", fail));
-      restore.push(stubQuery(app.prisma.lineItem, "findMany", fail));
+      restore.push(stubQuery(app.prisma.user, "findMany", fail));
       for (const [method, url, payload] of [
         ["POST", "/api/auth/login", { email: "a@example.com", password: "password-123" }],
         ["GET", "/api/bid?size=300x250&type=banner", undefined],
@@ -210,7 +211,7 @@ describe("request guard", () => {
   });
 
   test("something thrown that is not an error object is still a generic 500", async () => {
-    const restore = stubQuery(app.prisma.lineItem, "findMany", () => Promise.reject("raw string"));
+    const restore = stubQuery(app.prisma.user, "findMany", () => Promise.reject("raw string"));
     try {
       const res = await app.inject({ method: "GET", url: "/api/bid?size=300x250&type=banner" });
       assert.equal(res.statusCode, 500);

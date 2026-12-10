@@ -5,6 +5,7 @@ import fp from "fastify-plugin";
 import type { AjvLike } from "../plugins/ajv-formats.plugin.js";
 import { ajvFormatsPlugin } from "../plugins/ajv-formats.plugin.js";
 
+import { assertDemoIsNotOperator } from "./accounts.js";
 import type { Config } from "./schema.js";
 import { EnvSchema } from "./schema.js";
 
@@ -17,6 +18,7 @@ declare module "fastify" {
 const configPlugin: FastifyPluginAsync = async (app) => {
   if (app.hasDecorator("config")) {
     app.log.warn("config already decorated, skipping @fastify/env");
+    assertDemoIsNotOperator(app.config);
     return;
   }
 
@@ -36,6 +38,7 @@ const configPlugin: FastifyPluginAsync = async (app) => {
       },
     },
   });
+  assertDemoIsNotOperator(app.config);
 };
 
 export default fp(configPlugin, { name: "config-plugin" });
