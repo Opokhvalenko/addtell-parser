@@ -34,6 +34,20 @@ export async function createTestApp(): Promise<FastifyInstance> {
   return app;
 }
 
+export const MINUTE_MS = 60_000;
+
+/** A test app whose `FEEDS_SOURCES` is `sources`; the environment is restored even when boot fails. */
+export async function createTestAppWithSources(sources: string[]): Promise<FastifyInstance> {
+  const previous = process.env.FEEDS_SOURCES;
+  process.env.FEEDS_SOURCES = sources.join(",");
+  try {
+    return await createTestApp();
+  } finally {
+    if (previous === undefined) delete process.env.FEEDS_SOURCES;
+    else process.env.FEEDS_SOURCES = previous;
+  }
+}
+
 export async function closeTestApp(app: FastifyInstance): Promise<void> {
   if (app) {
     await app.close();

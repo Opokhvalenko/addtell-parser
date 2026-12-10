@@ -57,6 +57,8 @@ model FeedItem {
 
   @@unique([feedId, link])
   @@index([feedId])
+  // Newest-first reads and the keep-N prune of one feed
+  @@index([feedId, pubDate])
 }
 
 model Creative {

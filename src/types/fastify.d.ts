@@ -4,6 +4,7 @@ import type { ClickHouseClient } from "@clickhouse/client";
 import type { Registry, Counter } from "prom-client";
 import type { Config } from "../config/schema";
 import type { createReporter } from "../modules/analytics/service";
+import type { FeedRefresher } from "../modules/feed/feedRefresh.js";
 
 declare module "fastify" {
   interface FastifyInstance {
@@ -15,6 +16,7 @@ declare module "fastify" {
       ingestCounter: Counter<string>;
     };
     prisma: PrismaClient;
+    feedRefresher: FeedRefresher;
 
     authenticate: (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
 
