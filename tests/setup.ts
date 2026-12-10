@@ -1,28 +1,19 @@
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../src/app.js";
-
-const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
-
-/** Tests wipe collections, so they must never touch a shared or production database. */
-export function assertLocalTestDatabase(
-  databaseUrl: string | undefined,
-  nodeEnv: string | undefined,
-) {
-  const host = databaseUrl ? new URL(databaseUrl).hostname : "";
-  if (nodeEnv !== "test" || !LOCAL_HOSTS.has(host)) {
-    throw new Error(
-      `Refusing to run tests: NODE_ENV must be "test" and DATABASE_URL must point to localhost (got NODE_ENV=${nodeEnv}, host=${host || "none"})`,
-    );
-  }
-}
+import { assertLocalTestDatabase } from "./db-guard.js";
 
 export async function createTestApp(): Promise<FastifyInstance> {
+  // Before boot: Prisma and onReady hooks connect as soon as the app is built
+  assertLocalTestDatabase(process.env.DATABASE_URL, process.env.NODE_ENV);
+
   const app = await buildApp({
     logger: { level: "silent" },
   });
 
   await app.ready();
 
+  // Again on the values the app loaded. The app has connected by now, so this only protects
+  // the wipe below; the check before buildApp() is the one that keeps it off remote hosts.
   try {
     assertLocalTestDatabase(app.config.DATABASE_URL, app.config.NODE_ENV);
   } catch (error) {
