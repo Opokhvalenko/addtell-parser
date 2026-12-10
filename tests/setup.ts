@@ -35,6 +35,8 @@ export async function createTestApp(): Promise<FastifyInstance> {
 }
 
 export const MINUTE_MS = 60_000;
+export const HOUR_MS = 60 * MINUTE_MS;
+export const DAY_MS = 24 * HOUR_MS;
 
 /** A test app whose `FEEDS_SOURCES` is `sources`; the environment is restored even when boot fails. */
 export async function createTestAppWithSources(sources: string[]): Promise<FastifyInstance> {

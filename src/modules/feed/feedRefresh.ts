@@ -49,7 +49,7 @@ export function createFeedRefresher(
   function syncOnce(url: string): Promise<void> {
     const current = syncing.get(url);
     if (current) return current;
-    const started = syncFeed(app, url, parse).finally(() => {
+    const started = syncFeed(app, url, parse, new Date(now())).finally(() => {
       syncing.delete(url);
     });
     syncing.set(url, started);
