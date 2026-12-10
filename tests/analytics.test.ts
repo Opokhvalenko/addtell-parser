@@ -5,7 +5,7 @@ import { MAX_EVENTS_PER_REQUEST, MAX_STATS_RANGE_DAYS } from "../src/modules/ana
 import { createReporter, toRow } from "../src/modules/analytics/service.js";
 import type { AnalyticsStore } from "../src/modules/analytics/store.js";
 import { ensureTtlIndex } from "../src/utils/mongo-ttl.js";
-import { closeTestApp, createTestApp } from "./setup.js";
+import { closeTestApp, createTestApp, stubQuery } from "./setup.js";
 
 const RETENTION_SECONDS = 30 * 86_400;
 const FREQUENCY_WINDOW_SECONDS = 24 * 3600;
@@ -304,15 +304,15 @@ describe("analytics", () => {
 
     test("a store failure is a generic 500 without internal details", async () => {
       const cookie = await signIn("fail@example.com");
-      const original = app.prisma.analyticsEvent.aggregateRaw;
-      app.prisma.analyticsEvent.aggregateRaw = () =>
-        Promise.reject(new Error("getaddrinfo ENOTFOUND analytics.internal"));
+      const restore = stubQuery(app.prisma.analyticsEvent, "aggregateRaw", () =>
+        Promise.reject(new Error("getaddrinfo ENOTFOUND analytics.internal")),
+      );
       try {
         const res = await stats(`from=${today()}&to=${today()}`, cookie);
         assert.equal(res.statusCode, 500);
         assert.deepEqual(res.json(), { error: "Internal Server Error", statusCode: 500 });
       } finally {
-        app.prisma.analyticsEvent.aggregateRaw = original;
+        restore();
       }
     });
   });

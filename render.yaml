@@ -3,7 +3,9 @@ services:
     name: addtell-backend
     env: docker
     dockerfilePath: Dockerfile
-    autoDeploy: true
+    # Deploy a push to main only after its GitHub checks pass (same as the dashboard setting;
+    # a Blueprint sync with `autoDeploy: true` would reset it to "on every commit")
+    autoDeployTrigger: checksPass
 
     envVarGroups:
       - addtell-backend-prod  

@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { after, before, describe, test } from "node:test";
 import type { FastifyInstance } from "fastify";
-import { closeTestApp, createTestApp } from "./setup.js";
+import { closeTestApp, createTestApp, stubQuery } from "./setup.js";
 
 /** A request that hangs is the bug this guards against; anything slower than this is a failure. */
 const FAST_RESPONSE_MS = 1000;
@@ -15,15 +15,6 @@ const DIRECT_CLIENT_IP = "93.184.216.34";
 const TEST_AUTH_LIMIT = 3;
 
 let app: FastifyInstance;
-
-/** Replaces one method for the duration of a test; returns the undo. */
-function stub<T extends object, K extends keyof T>(target: T, key: K, impl: T[K]) {
-  const original = target[key];
-  target[key] = impl;
-  return () => {
-    target[key] = original;
-  };
-}
 
 async function timed(url: string, method: "GET" | "POST" = "GET") {
   const startedAt = Date.now();
@@ -200,12 +191,11 @@ describe("request guard", () => {
     // Fastify's default one, which sends `message` and `code` to the client
     const secret = "getaddrinfo ENOTFOUND db.internal.example";
     const fail = () => Promise.reject(new Error(secret));
-    // Prisma delegates are proxies, which node:test's mock.method cannot wrap
-    const restore = [
-      stub(app.prisma.user, "findFirst", fail),
-      stub(app.prisma.lineItem, "findMany", fail),
-    ];
+    // Collected inside try: if the second stub throws, the first one is still undone
+    const restore: Array<() => void> = [];
     try {
+      restore.push(stubQuery(app.prisma.user, "findFirst", fail));
+      restore.push(stubQuery(app.prisma.lineItem, "findMany", fail));
       for (const [method, url, payload] of [
         ["POST", "/api/auth/login", { email: "a@example.com", password: "password-123" }],
         ["GET", "/api/bid?size=300x250&type=banner", undefined],
@@ -220,7 +210,7 @@ describe("request guard", () => {
   });
 
   test("something thrown that is not an error object is still a generic 500", async () => {
-    const restore = stub(app.prisma.lineItem, "findMany", () => Promise.reject("raw string"));
+    const restore = stubQuery(app.prisma.lineItem, "findMany", () => Promise.reject("raw string"));
     try {
       const res = await app.inject({ method: "GET", url: "/api/bid?size=300x250&type=banner" });
       assert.equal(res.statusCode, 500);

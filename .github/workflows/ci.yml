@@ -5,9 +5,13 @@ on:
     branches: [ "main" ]
   push:
     branches: [ "main" ]
+  # Weekly run on main: new advisories against unchanged dependencies show up without a push
+  schedule:
+    - cron: "0 6 * * 1"
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # The event is part of the key: the weekly run on main must not cancel a push run (or the reverse)
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -16,6 +20,7 @@ permissions:
 jobs:
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -34,7 +39,10 @@ jobs:
 
       # The new commits of this PR or push. Runs as the runner's user: as root, git in the
       # container refuses the checkout ("dubious ownership") and silently scans 0 commits.
+      # Skipped on the weekly run: it has no commit range, so it would rescan the whole history
+      # (including a password already rotated) instead of new commits
       - name: Secret scan (gitleaks)
+        if: github.event_name != 'schedule'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
@@ -42,14 +50,15 @@ jobs:
           docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/repo" zricethezav/gitleaks:v8.28.0 \
             git /repo --no-banner --redact --log-opts="$RANGE"
 
-      - name: Dependency vulnerabilities (production deps, critical)
-        run: npm audit --omit=dev --audit-level=critical
+      - name: Dependency vulnerabilities (production deps, high and critical)
+        run: npm audit --omit=dev --audit-level=high
 
       - name: Biome check
         run: npm run lint
 
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs: [lint]
     env:
       # Local, throwaway database: tests/setup.ts refuses anything that is not localhost
@@ -83,11 +92,28 @@ jobs:
       - name: Install deps
         run: npm ci
 
-      - name: Generate Prisma client
+      - name: Generate Prisma client (the type check needs its types)
         run: npx prisma generate
+
+      # src and tests: tsx runs the tests without checking their types
+      - name: Type check (src + tests)
+        run: npm run typecheck
 
       - name: Tests
         run: npm test
 
       - name: TypeScript build
         run: npm run build
+
+  # The image Render builds: a broken Dockerfile or a dependency move that breaks
+  # `prisma generate` / `npm prune` fails here, not on deploy
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: [lint]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build image (no push)
+        run: docker build --tag adtell-backend:ci .

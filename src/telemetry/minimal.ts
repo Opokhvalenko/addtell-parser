@@ -1,5 +1,5 @@
-import { metrics, trace } from "@opentelemetry/api";
-import { logs, SeverityNumber } from "@opentelemetry/api-logs";
+// The logs API lives in @opentelemetry/api since 1.10 (the separate api-logs package is retired)
+import { logs, metrics, SeverityNumber, trace } from "@opentelemetry/api";
 import { getNodeAutoInstrumentations } from "@opentelemetry/auto-instrumentations-node";
 import { defaultResource, resourceFromAttributes } from "@opentelemetry/resources";
 import { NodeSDK } from "@opentelemetry/sdk-node";
@@ -72,8 +72,9 @@ export function initializeTelemetry(): void {
     getNodeAutoInstrumentations({
       // A span per file read or write is noise, not insight, for this service
       "@opentelemetry/instrumentation-fs": { enabled: false },
+      // No fastify entry: the package dropped it (deprecated upstream); plugins/otel.plugin.ts
+      // already opens one span per request with the route
       "@opentelemetry/instrumentation-http": { enabled: true },
-      "@opentelemetry/instrumentation-fastify": { enabled: true },
       "@opentelemetry/instrumentation-mongodb": { enabled: true },
       "@opentelemetry/instrumentation-pino": { enabled: true },
     }),
