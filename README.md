@@ -4,7 +4,7 @@ Backend service for a news platform with programmatic ad serving, real-time anal
 
 ## Demo
 
-[API Docs (Swagger)](https://addtell-backend.onrender.com/docs)
+[API Docs (Swagger)](https://adtell-api.onrender.com/docs)
 
 ## Tech Stack
 
