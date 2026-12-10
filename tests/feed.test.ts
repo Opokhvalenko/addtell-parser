@@ -1,7 +1,33 @@
 import { strict as assert } from "node:assert";
 import { after, before, beforeEach, describe, test } from "node:test";
-import type { FastifyInstance } from "fastify";
-import { closeTestApp, createTestApp, createTestAppWithSources, MINUTE_MS } from "./setup.js";
+import Fastify, { type FastifyInstance } from "fastify";
+import configPlugin from "../src/config/index.js";
+import { freshCutoff, readStoredFeed } from "../src/modules/feed/feedService.js";
+import {
+  closeTestApp,
+  createTestApp,
+  createTestAppWithSources,
+  DAY_MS,
+  HOUR_MS,
+  MINUTE_MS,
+} from "./setup.js";
+
+/** `FEEDS_MAX_AGE_DAYS` as the config loads it from `value` (unset when undefined). */
+async function loadMaxAgeDays(value: string | undefined): Promise<number> {
+  const previous = process.env.FEEDS_MAX_AGE_DAYS;
+  if (value === undefined) delete process.env.FEEDS_MAX_AGE_DAYS;
+  else process.env.FEEDS_MAX_AGE_DAYS = value;
+  const bare = Fastify({ logger: false });
+  try {
+    await bare.register(configPlugin);
+    await bare.ready();
+    return bare.config.FEEDS_MAX_AGE_DAYS;
+  } finally {
+    await bare.close();
+    if (previous === undefined) delete process.env.FEEDS_MAX_AGE_DAYS;
+    else process.env.FEEDS_MAX_AGE_DAYS = previous;
+  }
+}
 
 // No network in these tests: a stored feed is served from the database. Fetching itself is
 // covered by tests/safe-fetch.test.ts against a local server.
@@ -64,7 +90,7 @@ describe("Feed module", () => {
     const url = app.config.DEFAULT_FEED_URL;
     assert.ok(url);
     const feed = await app.prisma.feed.create({ data: { url, title: "Новини" } });
-    const base = Date.UTC(2026, 11, 1, 12, 0, 0);
+    const base = Date.now() - DAY_MS / 2; // recent: inside FEEDS_MAX_AGE_DAYS
     const limit = app.config.FEED_RESPONSE_LIMIT;
     const total = limit + 5; // more than one response holds
     const newestIndex = total - 1;
@@ -111,13 +137,9 @@ describe("Feed module", () => {
     await app.prisma.feedItem.create({
       data: { feedId: feed.id, link: "https://example.com/undated", title: "No date" },
     });
+    const pubDate = new Date(Date.now() - HOUR_MS);
     await app.prisma.feedItem.create({
-      data: {
-        feedId: feed.id,
-        link: "https://example.com/dated",
-        title: "Dated",
-        pubDate: new Date("2026-12-09T08:00:00Z"),
-      },
+      data: { feedId: feed.id, link: "https://example.com/dated", title: "Dated", pubDate },
     });
 
     const response = await app.inject({ method: "GET", url: "/api/feed" });
@@ -127,8 +149,97 @@ describe("Feed module", () => {
       items.map((i) => i.title),
       ["Dated", "No date"],
     );
-    assert.equal(items[0]?.pubDate, "2026-12-09T08:00:00.000Z");
+    assert.equal(items[0]?.pubDate, pubDate.toISOString());
     assert.equal(items[1] && "pubDate" in items[1], false);
+  });
+
+  test("GET /api/feed leaves out news older than FEEDS_MAX_AGE_DAYS, dated or not", async () => {
+    const url = app.config.DEFAULT_FEED_URL;
+    assert.ok(url);
+    const maxAgeMs = app.config.FEEDS_MAX_AGE_DAYS * DAY_MS;
+    const expired = new Date(Date.now() - maxAgeMs - DAY_MS);
+    const fresh = new Date(Date.now() - maxAgeMs / 2);
+    // What production holds right after deploy: old rows no refresh has deleted yet
+    const feed = await app.prisma.feed.create({ data: { url, title: "Hacker News" } });
+    await app.prisma.feedItem.createMany({
+      data: [
+        { feedId: feed.id, link: "https://example.com/1", title: "Old", pubDate: expired },
+        { feedId: feed.id, link: "https://example.com/2", title: "Fresh", pubDate: fresh },
+        // Undated items age from when they were stored, whether `pubDate` is unset or null
+        { feedId: feed.id, link: "https://example.com/3", title: "Old unset", createdAt: expired },
+        { feedId: feed.id, link: "https://example.com/4", title: "New unset" },
+        {
+          feedId: feed.id,
+          link: "https://example.com/5",
+          title: "Old null",
+          pubDate: null,
+          createdAt: expired,
+        },
+        { feedId: feed.id, link: "https://example.com/6", title: "New null", pubDate: null },
+      ],
+    });
+
+    const response = await app.inject({ method: "GET", url: "/api/feed" });
+
+    assert.equal(response.statusCode, 200);
+    const titles = (response.json() as { items: Array<{ title: string }> }).items.map(
+      (i) => i.title,
+    );
+    // Undated items share their order by `createdAt` and `id`; only the set matters here
+    assert.equal(titles[0], "Fresh");
+    assert.deepEqual(titles.slice(1).sort(), ["New null", "New unset"]);
+  });
+
+  test("GET /api/feed on a synced feed whose news all expired answers an empty list, no sync", async (t) => {
+    const url = app.config.DEFAULT_FEED_URL;
+    assert.ok(url);
+    const expired = new Date(Date.now() - (app.config.FEEDS_MAX_AGE_DAYS + 1) * DAY_MS);
+    const feed = await app.prisma.feed.create({ data: { url, title: "Hacker News" } });
+    await app.prisma.feedItem.create({
+      data: { feedId: feed.id, link: "https://example.com/old", title: "Old", pubDate: expired },
+    });
+    const syncOnce = t.mock.method(app.feedRefresher, "syncOnce");
+
+    const response = await app.inject({ method: "GET", url: "/api/feed" });
+
+    assert.equal(response.statusCode, 200);
+    assert.deepEqual((response.json() as { items: unknown[] }).items, []);
+    // A synced feed is served as it is, even with no news left: no fetch inside the request
+    assert.equal(syncOnce.mock.callCount(), 0);
+  });
+
+  test("an item exactly FEEDS_MAX_AGE_DAYS old is still served; a millisecond older is not", async () => {
+    const url = app.config.DEFAULT_FEED_URL;
+    assert.ok(url);
+    const now = new Date(Date.UTC(2026, 11, 10, 12, 0, 0));
+    const cutoff = freshCutoff(now, app.config.FEEDS_MAX_AGE_DAYS);
+    assert.equal(now.getTime() - cutoff.getTime(), app.config.FEEDS_MAX_AGE_DAYS * DAY_MS);
+    const justBefore = new Date(cutoff.getTime() - 1);
+    const feed = await app.prisma.feed.create({ data: { url } });
+    await app.prisma.feedItem.createMany({
+      data: [
+        { feedId: feed.id, link: "https://example.com/at", pubDate: cutoff },
+        { feedId: feed.id, link: "https://example.com/before", pubDate: justBefore },
+        { feedId: feed.id, link: "https://example.com/undated-at", createdAt: cutoff },
+        { feedId: feed.id, link: "https://example.com/undated-before", createdAt: justBefore },
+      ],
+    });
+
+    const stored = await readStoredFeed(app, url, now);
+
+    assert.deepEqual(
+      stored?.items.map((i) => i.link),
+      ["https://example.com/at", "https://example.com/undated-at"],
+    );
+  });
+
+  test("FEEDS_MAX_AGE_DAYS defaults to 3 and accepts only whole days from 1 to 365", async () => {
+    assert.equal(await loadMaxAgeDays(undefined), 3);
+    assert.equal(await loadMaxAgeDays("1"), 1);
+    assert.equal(await loadMaxAgeDays("365"), 365);
+    for (const bad of ["0", "366", "-1", "1.5", "week"]) {
+      await assert.rejects(loadMaxAgeDays(bad), /FEEDS_MAX_AGE_DAYS/, bad);
+    }
   });
 
   test("GET /api/feed on a stale feed answers with stored items and asks for one background refresh", async () => {

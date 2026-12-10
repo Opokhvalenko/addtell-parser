@@ -56,6 +56,8 @@ export const EnvSchema = {
     FEEDS_SOURCES: { type: "string" },
     // Items kept per feed after each refresh (older ones are deleted)
     FEEDS_KEEP_PER_FEED: { type: "integer", minimum: 10, maximum: 1000, default: 100 },
+    // News older than this is neither served nor kept: hidden on read, deleted on refresh
+    FEEDS_MAX_AGE_DAYS: { type: "integer", minimum: 1, maximum: 365, default: 3 },
     // A read of a feed older than this starts a background refresh (the free host sleeps, so
     // cron alone leaves the feed stale for the visitor who wakes it)
     FEEDS_STALE_MINUTES: { type: "integer", minimum: 1, maximum: 1440, default: 30 },

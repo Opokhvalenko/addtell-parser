@@ -8,12 +8,20 @@ import {
   type FeedParser,
   NEVER_SYNCED,
   type ParsedFeed,
+  readStoredFeed,
   toItemData,
 } from "../src/modules/feed/feedService.js";
 import { allowedFeedUrls } from "../src/modules/feed/sources.js";
 import schedulePlugin from "../src/plugins/schedule.plugin.js";
 import { UpstreamError } from "../src/utils/safe-fetch.js";
-import { closeTestApp, createTestApp, createTestAppWithSources, MINUTE_MS } from "./setup.js";
+import {
+  closeTestApp,
+  createTestApp,
+  createTestAppWithSources,
+  DAY_MS,
+  HOUR_MS,
+  MINUTE_MS,
+} from "./setup.js";
 
 /** Runs `fn` with `refresher` in place of the app's own; restored afterwards. */
 async function withAppRefresher<T>(refresher: FeedRefresher, fn: () => Promise<T>): Promise<T> {
@@ -57,6 +65,11 @@ function notFound(): Error {
   return Object.assign(new Error("upstream 404"), { statusCode: 404 });
 }
 
+/** An hour ago: well inside `FEEDS_MAX_AGE_DAYS`, so the item is served and kept. */
+function recent(): Date {
+  return new Date(Date.now() - HOUR_MS);
+}
+
 function items(prefix: string, count: number, from: Date) {
   return Array.from({ length: count }, (_, n) => ({
     link: `https://example.com/${prefix}/${n}`,
@@ -89,14 +102,22 @@ describe("Feed refresh", () => {
       where: { id: created.id },
       data: { updatedAt: new Date(Date.UTC(2025, 9, 5)) },
     });
+    // Older than the new items but not expired: only the keep-N prune removes them
+    const olderBase = Date.now() - DAY_MS / 2;
+    // One second apart: even `keep` = 1000 (the config maximum) stays older than the new items
+    const stepMs = 1000;
+    assert.ok(
+      olderBase + (keep + 50) * stepMs < recent().getTime(),
+      "keep too large for this test",
+    );
     await app.prisma.feedItem.createMany({
       data: Array.from({ length: keep + 50 }, (_, n) => ({
         feedId: feed.id,
         link: `https://example.com/old/${n}`,
-        pubDate: new Date(Date.UTC(2025, 9, 5) + n * MINUTE_MS),
+        pubDate: new Date(olderBase + n * stepMs),
       })),
     });
-    const fresh = items("new", 10, new Date(Date.UTC(2026, 11, 10)));
+    const fresh = items("new", 10, recent());
     const { parse } = fakeParser(() => ({ title: "Hacker News", items: fresh }));
 
     const results = await createFeedRefresher(app, { parse }).refreshAll();
@@ -132,7 +153,8 @@ describe("Feed refresh", () => {
       ...many,
     ];
 
-    const kept = toItemData({ items: input }, keep);
+    const noCutoff = new Date(0); // this test is about `keep`; the age cutoff has its own test
+    const kept = toItemData({ items: input }, keep, noCutoff);
 
     assert.deepEqual(
       kept.map((i) => i.link),
@@ -142,9 +164,134 @@ describe("Feed refresh", () => {
         .map((i) => i.link),
     );
     assert.deepEqual(
-      toItemData({ items: [undated, ...many.slice(0, 2)] }, keep).map((i) => i.link),
+      toItemData({ items: [undated, ...many.slice(0, 2)] }, keep, noCutoff).map((i) => i.link),
       [many[1]?.link, many[0]?.link, undated.link],
     );
+  });
+
+  test("an item dated before the cutoff is not written; one exactly at it and an undated one are", () => {
+    const cutoff = new Date(Date.UTC(2026, 11, 10, 12, 0, 0));
+    const at = (ms: number) => new Date(cutoff.getTime() + ms).toUTCString();
+    const kept = toItemData(
+      {
+        items: [
+          { link: "https://example.com/before", pubDate: at(-1000) }, // RFC 822: whole seconds
+          { link: "https://example.com/at", pubDate: at(0) },
+          { link: "https://example.com/after", pubDate: at(1000) },
+          { link: "https://example.com/undated" },
+        ],
+      },
+      10,
+      cutoff,
+    );
+    assert.deepEqual(
+      kept.map((i) => i.link),
+      ["https://example.com/after", "https://example.com/at", "https://example.com/undated"],
+    );
+  });
+
+  test("a refresh deletes stored news older than FEEDS_MAX_AGE_DAYS and does not store old news", async (t) => {
+    const url = app.config.DEFAULT_FEED_URL;
+    assert.ok(url);
+    const now = Date.now();
+    const maxAgeMs = app.config.FEEDS_MAX_AGE_DAYS * DAY_MS;
+    const expired = new Date(now - maxAgeMs - DAY_MS);
+    const kept = new Date(now - maxAgeMs / 2);
+    const feed = await app.prisma.feed.create({ data: { url } });
+    await app.prisma.feedItem.createMany({
+      data: [
+        { feedId: feed.id, link: "https://example.com/expired", pubDate: expired },
+        { feedId: feed.id, link: "https://example.com/kept", pubDate: kept },
+        // Undated items age from when they were stored. A refresh writes `pubDate: null`;
+        // a row created without the field has none at all: MongoDB tells the two apart
+        { feedId: feed.id, link: "https://example.com/unset-expired", createdAt: expired },
+        { feedId: feed.id, link: "https://example.com/unset-kept", createdAt: kept },
+        {
+          feedId: feed.id,
+          link: "https://example.com/null-expired",
+          pubDate: null,
+          createdAt: expired,
+        },
+        { feedId: feed.id, link: "https://example.com/null-kept", pubDate: null, createdAt: kept },
+      ],
+    });
+    // Another feed's old items are not this refresh's business
+    const other = await app.prisma.feed.create({ data: { url: "https://other.example/rss" } });
+    await app.prisma.feedItem.create({
+      data: { feedId: other.id, link: "https://example.com/other", pubDate: expired },
+    });
+    const { parse } = fakeParser(() => ({
+      items: [
+        { link: "https://example.com/new", pubDate: new Date(now - HOUR_MS).toUTCString() },
+        { link: "https://example.com/new-undated" }, // written now with `pubDate: null`: kept
+        { link: "https://example.com/old-in-source", pubDate: expired.toUTCString() },
+      ],
+    }));
+    const info = t.mock.method(app.log, "info");
+
+    await createFeedRefresher(app, { parse, now: () => now }).syncOnce(url);
+
+    const left = await app.prisma.feedItem.findMany({ where: { feedId: feed.id } });
+    assert.deepEqual(left.map((i) => i.link).sort(), [
+      "https://example.com/kept",
+      "https://example.com/new",
+      "https://example.com/new-undated",
+      "https://example.com/null-kept",
+      "https://example.com/unset-kept",
+    ]);
+    assert.equal(await app.prisma.feedItem.count({ where: { feedId: other.id } }), 1);
+    const synced = info.mock.calls.find((call) => call.arguments[1] === "feed: synced");
+    assert.ok(synced, "the sync is logged");
+    assert.deepEqual(
+      { ...(synced.arguments[0] as object) },
+      { url, parsed: 2, failed: 0, expired: 3, pruned: 0 },
+    );
+  });
+
+  test("an expired undated item the source keeps listing is not served again as new", async () => {
+    const url = app.config.DEFAULT_FEED_URL;
+    assert.ok(url);
+    const link = "https://example.com/evergreen";
+    let listed = true;
+    const { parse } = fakeParser(() => ({ items: listed ? [{ link, title: "No date" }] : [] }));
+    // Real clock, as in production: a row stored again would get `createdAt` = now and be served
+    const refresher = createFeedRefresher(app, { parse });
+    const servedTitles = async () => (await readStoredFeed(app, url))?.items.map((i) => i.title);
+
+    await refresher.syncOnce(url);
+    assert.deepEqual(await servedTitles(), ["No date"]);
+    // First stored a day past the window ago
+    const storedAt = new Date(Date.now() - (app.config.FEEDS_MAX_AGE_DAYS + 1) * DAY_MS);
+    await app.prisma.feedItem.updateMany({ where: { link }, data: { createdAt: storedAt } });
+    const first = await app.prisma.feedItem.findFirstOrThrow({ where: { link } });
+
+    // Still listed: two refreshes must neither serve it nor store it again as new
+    await refresher.syncOnce(url);
+    await refresher.syncOnce(url);
+    assert.deepEqual(await servedTitles(), []);
+    const kept = await app.prisma.feedItem.findFirstOrThrow({ where: { link } });
+    assert.equal(kept.id, first.id);
+    assert.equal(kept.createdAt.getTime(), storedAt.getTime());
+
+    // Once the source drops it, the row goes
+    listed = false;
+    await refresher.syncOnce(url);
+    assert.equal(await app.prisma.feedItem.count({ where: { link } }), 0);
+  });
+
+  test("a source with only old news gives an empty feed, not old news", async () => {
+    const url = app.config.DEFAULT_FEED_URL;
+    assert.ok(url);
+    const tooOld = new Date(Date.now() - (app.config.FEEDS_MAX_AGE_DAYS + 1) * DAY_MS);
+    const { parse } = fakeParser(() => ({ items: items("stale", 2, tooOld) }));
+
+    const response = await withAppRefresher(createFeedRefresher(app, { parse }), () =>
+      app.inject({ method: "GET", url: "/api/feed" }),
+    );
+
+    assert.equal(response.statusCode, 200);
+    assert.deepEqual((response.json() as { items: unknown[] }).items, []);
+    assert.equal(await app.prisma.feedItem.count(), 0);
   });
 
   test("parallel first reads of one feed share one fetch", HANG_GUARD, async () => {
@@ -154,7 +301,7 @@ describe("Feed refresh", () => {
     const { opened, release } = gate();
     const { parse, calls } = fakeParser(async () => {
       await opened;
-      return { items: items("first", 3, new Date(Date.UTC(2026, 11, 10))) };
+      return { items: items("first", 3, recent()) };
     });
     const refresher = createFeedRefresher(app, { parse });
 
@@ -215,7 +362,7 @@ describe("Feed refresh", () => {
       const { opened, release } = gate();
       const { parse } = fakeParser(async () => {
         await opened;
-        return { items: items("boot", 2, new Date(Date.UTC(2026, 11, 10))) };
+        return { items: items("boot", 2, recent()) };
       });
       const refresher = createFeedRefresher(app, { parse });
       // Release the fetch only once the request has seen the empty row and joined the sync, so
@@ -254,7 +401,7 @@ describe("Feed refresh", () => {
     const { opened, release } = gate();
     const { parse } = fakeParser(async () => {
       await opened;
-      return { items: items("later", 1, new Date(Date.UTC(2026, 11, 10))) };
+      return { items: items("later", 1, recent()) };
     });
     const refresher = createFeedRefresher(app, { parse });
     const asked = gate();
@@ -290,7 +437,7 @@ describe("Feed refresh", () => {
       data: { updatedAt: new Date(Date.UTC(2025, 9, 5)) },
     });
     const { parse } = fakeParser(() => ({
-      items: items("untitled", 1, new Date(Date.UTC(2026, 11, 10))),
+      items: items("untitled", 1, recent()),
     }));
 
     await createFeedRefresher(app, { parse }).syncOnce(url);
@@ -315,7 +462,7 @@ describe("Feed refresh", () => {
     );
     assert.equal(failed.statusCode, 502); // not an empty 200 that looks like a real feed
 
-    const up = fakeParser(() => ({ items: items("retry", 1, new Date(Date.UTC(2026, 11, 10))) }));
+    const up = fakeParser(() => ({ items: items("retry", 1, recent()) }));
     const recovered = await withAppRefresher(createFeedRefresher(app, { parse: up.parse }), () =>
       app.inject({ method: "GET", url: "/api/feed" }),
     );
@@ -334,7 +481,7 @@ describe("Feed refresh", () => {
     // A real write failure, no mock: MongoDB refuses a document over its size limit
     const tooLarge = "x".repeat(MONGO_MAX_DOCUMENT_BYTES + 1);
     const { parse } = fakeParser(() => ({
-      items: items("down", 2, new Date(Date.UTC(2026, 11, 10))).map((item) => ({
+      items: items("down", 2, recent()).map((item) => ({
         ...item,
         content: tooLarge,
       })),

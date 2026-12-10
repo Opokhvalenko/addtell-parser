@@ -1,4 +1,4 @@
-import type { FeedItem, PrismaClient } from "@prisma/client";
+import type { FeedItem, Prisma, PrismaClient } from "@prisma/client";
 import type { FastifyInstance } from "fastify";
 import { normalizeError } from "../../utils/errors.js";
 import { getPrisma } from "../../utils/prisma.js";
@@ -7,6 +7,7 @@ import { parseFeed } from "./feedParser.js";
 
 const PARSE_RETRIES = 3;
 const PARSE_RETRY_MIN_TIMEOUT_MS = 700;
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
 /** What a feed parser returns; `parseFeed` (rss-parser output) fits this shape. */
 export type ParsedFeed = {
@@ -39,6 +40,29 @@ export const NEVER_SYNCED = new Date(0);
 // (one batch shares `createdAt`), so a read and a prune agree on which items are the newest.
 const NEWEST_FIRST = [{ pubDate: "desc" }, { createdAt: "desc" }, { id: "desc" }] as const;
 
+/** The oldest moment a news item may come from and still be served: `maxAgeDays` before `now`. */
+export function freshCutoff(now: Date, maxAgeDays: number): Date {
+  return new Date(now.getTime() - maxAgeDays * MS_PER_DAY);
+}
+
+/**
+ * Items dated at or after `cutoff` ("gte": still served) or before it ("lt": expired). An item
+ * without a date ages from when it was first stored (see `syncFeed`). Undated means null or, for a row created
+ * without the field, unset, and each needs its own clause: `null` does not match an unset
+ * field, and Prisma's MongoDB date comparison counts both as older than any date.
+ * Both sides are written out rather than negated, so no row can match both or neither.
+ */
+function itemsByAge(cutoff: Date, op: "gte" | "lt"): Prisma.FeedItemWhereInput {
+  const stored = { createdAt: { [op]: cutoff } };
+  return {
+    OR: [
+      { pubDate: { [op]: cutoff, not: null, isSet: true } },
+      { pubDate: null, ...stored },
+      { pubDate: { isSet: false }, ...stored },
+    ],
+  };
+}
+
 /** A date from the feed, or null when it is missing or not a date ("Invalid Date" breaks the write). */
 function toValidDate(value: string | undefined): Date | null {
   if (!value) return null;
@@ -60,34 +84,48 @@ function byNewest(a: FeedItemData, b: FeedItemData): number {
 
 /**
  * Items worth storing: with a link, once per link (the first one wins, as the stored row is
- * keyed by link), at most `keep`, newest first. A large feed (up to the 2 MB fetch limit)
- * would otherwise be written in full and then mostly pruned.
+ * keyed by link), not dated before `cutoff`, at most `keep`, newest first. A large feed (up to
+ * the 2 MB fetch limit) would otherwise be written in full and then mostly pruned.
  */
-export function toItemData(raw: ParsedFeed, keep: number): FeedItemData[] {
+export function toItemData(raw: ParsedFeed, keep: number, cutoff: Date): FeedItemData[] {
   const out: FeedItemData[] = [];
   const seen = new Set<string>();
   for (const item of raw.items ?? []) {
     if (!item.link || seen.has(item.link)) continue;
     seen.add(item.link);
+    const pubDate = toValidDate(item.pubDate);
+    if (pubDate && pubDate < cutoff) continue; // too old to serve, so not stored
     out.push({
       link: item.link,
       title: item.title ?? null,
       content: item["content:encoded"] ?? item.content ?? null,
-      pubDate: toValidDate(item.pubDate),
+      pubDate,
       guid: item.guid ?? null,
     });
   }
   return out.sort(byNewest).slice(0, keep);
 }
 
-/** The stored feed with its newest `FEED_RESPONSE_LIMIT` items, or null when it was never fetched. */
+/**
+ * The stored feed with its newest `FEED_RESPONSE_LIMIT` items not older than
+ * `FEEDS_MAX_AGE_DAYS`, or null when it was never fetched. The age filter is applied here too,
+ * so items that expired since the last refresh are never served.
+ */
 export async function readStoredFeed(
   app: FastifyInstance,
   url: string,
+  now: Date = new Date(),
 ): Promise<StoredFeed | null> {
+  const cutoff = freshCutoff(now, app.config.FEEDS_MAX_AGE_DAYS);
   const feed = await getPrisma(app).feed.findUnique({
     where: { url },
-    include: { items: { orderBy: [...NEWEST_FIRST], take: app.config.FEED_RESPONSE_LIMIT } },
+    include: {
+      items: {
+        where: itemsByAge(cutoff, "gte"),
+        orderBy: [...NEWEST_FIRST],
+        take: app.config.FEED_RESPONSE_LIMIT,
+      },
+    },
   });
   if (!feed) return null;
   return { title: feed.title, updatedAt: feed.updatedAt, items: feed.items };
@@ -113,19 +151,24 @@ export async function pruneFeed(
 }
 
 /**
- * Fetches a feed, stores its items and prunes the oldest. Bumps `Feed.updatedAt`, which is what
- * the stale check reads, only after the items are written. Throws when the source fails or no
- * item could be stored; stored items stay as they were and the feed stays stale.
+ * Fetches a feed, stores its items, deletes those older than `FEEDS_MAX_AGE_DAYS` (except undated
+ * ones the source still lists: they stay hidden by the read filter) and prunes the rest to
+ * `FEEDS_KEEP_PER_FEED`; hidden rows sort last, so the prune never drops a served item for them.
+ * Bumps `Feed.updatedAt`, which is what the stale check reads, only after the items are written
+ * and the expired ones deleted. Throws when the source fails or no item could be stored;
+ * stored items stay as they were and the feed stays stale.
  */
 export async function syncFeed(
   app: FastifyInstance,
   url: string,
   parse: FeedParser = parseFeed,
+  now: Date = new Date(),
 ): Promise<void> {
   const prisma = getPrisma(app);
   const keep = app.config.FEEDS_KEEP_PER_FEED;
+  const cutoff = freshCutoff(now, app.config.FEEDS_MAX_AGE_DAYS);
   const raw = await withRetry(() => parse(app, url), PARSE_RETRIES, PARSE_RETRY_MIN_TIMEOUT_MS);
-  const items = toItemData(raw, keep);
+  const items = toItemData(raw, keep, cutoff);
 
   // Atomic, so parallel creators get one row. The empty update leaves `updatedAt` as it is (it is
   // bumped below, after the items); a new row counts as never synced, so a failed sync is retried
@@ -162,6 +205,13 @@ export async function syncFeed(
     throw new Error(`feed: no item of ${url} could be stored`);
   }
 
+  // An expired undated item the source still lists keeps its row (hidden by its old `createdAt`):
+  // deleted, it would be stored again as new by the next refresh and served for another window
+  const listedUndated = items.filter((item) => item.pubDate === null).map((item) => item.link);
+  const { count: expired } = await prisma.feedItem.deleteMany({
+    where: { feedId: feed.id, link: { notIn: listedUndated }, ...itemsByAge(cutoff, "lt") },
+  });
+
   await prisma.feed.update({
     where: { id: feed.id },
     // Set explicitly: the stale check reads it even when nothing else changed.
@@ -170,7 +220,7 @@ export async function syncFeed(
   });
 
   const pruned = await pruneFeed(prisma, feed.id, keep);
-  app.log.info({ url, parsed: items.length, failed, pruned }, "feed: synced");
+  app.log.info({ url, parsed: items.length, failed, expired, pruned }, "feed: synced");
 }
 
 /**
