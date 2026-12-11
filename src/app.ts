@@ -11,6 +11,7 @@ import Fastify, {
 } from "fastify";
 import configPlugin from "./config/index.js";
 import { EDGE_SECRET_HEADER } from "./utils/client-ip.js";
+import { forwardedShape } from "./utils/forwarded-shape.js";
 import { isPublicAddress } from "./utils/safe-fetch.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -21,6 +22,7 @@ const DEFAULT_TRUST_PROXY_HOPS = 1;
 /**
  * Fastify's request log fields plus `clientIp`: through the site `remoteAddress` is a Vercel
  * address shared by all visitors, `clientIp` is the one rate limits count (`client-ip.ts`).
+ * `forwardedShape` shows the forwarding headers as address classes, never addresses.
  */
 function serializeRequest(request: FastifyRequest): Record<string, string | number> {
   // The type says a socket is always there; Fastify's own serializer still guards it
@@ -34,6 +36,7 @@ function serializeRequest(request: FastifyRequest): Record<string, string | numb
     remoteAddress: request.ip,
     ...(port === undefined ? {} : { remotePort: port }),
     clientIp: request.clientIp,
+    forwardedShape: forwardedShape(request),
   };
 }
 
