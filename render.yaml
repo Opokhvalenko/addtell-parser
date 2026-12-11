@@ -25,6 +25,12 @@ services:
         sync: false
       - key: COOKIE_SECRET
         sync: false
+      # Proof that a request came through the site's Vercel project: the same value as Vercel's
+      # Production EDGE_PROXY_SECRET. _PREVIOUS is set only while rotating (README)
+      - key: EDGE_PROXY_SECRET
+        sync: false
+      - key: EDGE_PROXY_SECRET_PREVIOUS
+        sync: false
       # The site's origin: CORS and cookies depend on it
       - key: APP_ORIGIN
         sync: false

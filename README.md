@@ -78,6 +78,24 @@ FRAME_ANCESTORS='self'
 
 See `.env.example` for all available options.
 
+### Client address for rate limits
+
+Requests from the site pass two proxies: Vercel (the site's `/api` rewrite) and Render's load
+balancer. Render reports the Vercel egress address, which many visitors share, so on its own it
+would put them all into one rate-limit bucket. The site's Vercel middleware adds the header
+`x-adtell-edge-secret` with `EDGE_PROXY_SECRET`; only when it matches does the API count the
+visitor address Vercel forwarded in `X-Forwarded-For` (the entry right before the one Render
+appended, and only a public address). Anything else — no or a wrong secret, a direct call to the
+API host, an odd forwarded chain — counts against the address Render reports, as before. IPv6
+visitors are counted per /64. The request log shows both: `remoteAddress` and `clientIp`. A secret
+header that is not used (no secret set here, a wrong one, an odd chain) is logged as a warning at
+most once an hour per reason, with `rejectedSinceLastWarning`: after a drift that count is large.
+
+The secret is set in two dashboards and must be equal: Render (`EDGE_PROXY_SECRET`) and Vercel
+(Production env, same name). It is never in git. To rotate without a gap: on Render, move the old
+value to `EDGE_PROXY_SECRET_PREVIOUS` and put the new one into `EDGE_PROXY_SECRET`; redeploy
+Vercel with the new value; then remove (or empty) `EDGE_PROXY_SECRET_PREVIOUS` on Render.
+
 ## API Endpoints
 
 ### Health
