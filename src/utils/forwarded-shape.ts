@@ -1,20 +1,23 @@
 /**
  * What the forwarding headers of a request look like, for the request log, with no address and
- * no header text in it. It shows how many proxy hops a real request passed (Vercel, Render's
- * load balancer, …), so the rate-limit key in `client-ip.ts` can be chosen from evidence.
+ * no header text in it. It shows which proxies a real request passed (Vercel, Cloudflare,
+ * Render) and what each wrote, the evidence behind the rate-limit key in `client-ip.ts`.
  */
 import { BlockList } from "node:net";
 import {
   type ClientIpRequest,
   canonicalIp,
   EDGE_SECRET_HEADER,
-  MAX_FORWARDED_ENTRIES,
+  VISITOR_IP_HEADER,
 } from "./client-ip.js";
 import { isPublicAddress } from "./safe-fetch.js";
 
 export interface ShapeRequest extends ClientIpRequest {
   readonly socket?: { readonly remoteAddress?: string | undefined };
 }
+
+/** More X-Forwarded-For entries than the log classifies one by one. */
+export const MAX_FORWARDED_ENTRIES = 10;
 
 type IpFamily = "ipv4" | "ipv6";
 type RangeClass = "p10" | "p172" | "p192" | "cgnat" | "lo" | "ll" | "v6p";
@@ -43,7 +46,7 @@ const WITH_PORT = /^(?:\d{1,3}(?:\.\d{1,3}){3}|\[[\da-f:.]+\]):\d{1,5}$/i;
 
 /**
  * Headers some proxies use for the client address, by their short name in the shape. Temporary:
- * they show which proxy writes what while the hop count is measured, then they go.
+ * they go once the live check of the visitor header is done.
  */
 const CLIENT_ADDRESS_HEADERS = [
   ["cf", "cf-connecting-ip"],
@@ -114,6 +117,17 @@ function chainShape(header: string | string[] | undefined, ip: string | undefine
   return { field, chain };
 }
 
+/**
+ * The class of the visitor header the site's middleware sets. Temporary, like the positions:
+ * it shows on the live check that a forged value never arrives as a public address.
+ */
+function visitorShape(value: string | string[] | undefined): string {
+  if (value === undefined) return ABSENT;
+  if (typeof value !== "string") return UNKNOWN;
+  const entry = value.trim();
+  return entryClass(entry, canonicalIp(entry));
+}
+
 function peerShape(remote: string | undefined, ip: string | undefined): string {
   if (remote === undefined) return ABSENT;
   const remoteIp = canonicalIp(remote);
@@ -142,9 +156,11 @@ function protocolShape(value: string | string[] | undefined): string {
 /**
  * The class of each X-Forwarded-For entry (`*` after the last one equal to `req.ip`; `n<count>`
  * alone when there are too many to classify), the socket peer's class (`=ip` when it is
- * `req.ip`), whether the edge secret header came, where other client-address headers sit in the
- * chain counted from the right, and three presence or allowlisted fields.
- * Example: `xff=pub,p10* peer=p10=ip edge=1 cf=- real=- true=- vercel=-2 cfray=0 vid=1 proto=https`.
+ * `req.ip`), whether the edge secret header came, the class of the visitor header, where other
+ * client-address headers sit in the chain counted from the right, and three presence or
+ * allowlisted fields.
+ * Example:
+ * `xff=pub,pub,pub,p10* peer=lo edge=1 vip=pub cf=-3 real=- true=-3 vercel=-4 cfray=1 vid=1 proto=https`.
  */
 export function forwardedShape(req: ShapeRequest): string {
   const ip = canonicalIp(req.ip);
@@ -156,6 +172,7 @@ export function forwardedShape(req: ShapeRequest): string {
     `xff=${xff}`,
     `peer=${peerShape(req.socket?.remoteAddress, ip)}`,
     `edge=${flag(req.headers[EDGE_SECRET_HEADER])}`,
+    `vip=${visitorShape(req.headers[VISITOR_IP_HEADER])}`,
     ...positions,
     `cfray=${flag(req.headers["cf-ray"])}`,
     `vid=${flag(req.headers["x-vercel-id"])}`,

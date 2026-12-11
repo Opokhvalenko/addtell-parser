@@ -4,8 +4,14 @@ import Fastify, { type FastifyInstance } from "fastify";
 import { makeLogger } from "../src/app.js";
 import { closeTestApp, createTestApp, createTestAppWithEnv, HOUR_MS, signInAs } from "./setup.js";
 
-/** Render's load balancer reaches the app from its private network. */
+/** Render's internal hop: the last X-Forwarded-For entry and `req.ip`. */
 const RENDER_PROXY_IP = "10.204.1.17";
+/** A proxy inside the Render container reaches the app over loopback. */
+const LOCAL_PEER = "127.0.0.1";
+/** The Cloudflare address Render receives requests from. */
+const CLOUDFLARE_EGRESS = "104.16.0.1";
+const VISITOR_IP_HEADER = "x-adtell-visitor-ip";
+const CF_CLIENT_HEADER = "cf-connecting-ip";
 const TEST_AUTH_LIMIT = 3;
 
 /** The site's Vercel project sends this with every request it proxies (`EDGE_PROXY_SECRET`). */
@@ -15,6 +21,8 @@ const EDGE_SECRET_HEADER = "x-adtell-edge-secret";
 /** Routable visitor addresses: documentation ranges count as internal and are never trusted. */
 const VISITOR_A = "93.184.216.40";
 const VISITOR_B = "93.184.216.41";
+/** The address Vercel puts in X-Forwarded-For before its own: never used for the key. */
+const CHAIN_VISITOR = "93.184.216.39";
 /** Last octet where a series of made-up visitor addresses starts (93.184.216.100, .101, …). */
 const FORGED_HOST_BASE = 100;
 const GENERAL_LIMIT = 60;
@@ -35,18 +43,36 @@ type LogLine = {
 let egressCounter = 0;
 const nextEgress = () => `76.76.21.${++egressCounter}`;
 
-/** Through the site: Vercel → Render's proxy (private peer) → app. */
+/**
+ * A request as Render hands it on (live log, 11.12): `<who connected to Cloudflare>, <Cloudflare
+ * egress>, <Render internal>` in X-Forwarded-For, the first of them in `cf-connecting-ip`.
+ */
+function throughRender(
+  client: string,
+  extra: Record<string, string> = {},
+): { remoteAddress: string; headers: Record<string, string> } {
+  return {
+    remoteAddress: LOCAL_PEER,
+    headers: {
+      "x-forwarded-for": `${client}, ${CLOUDFLARE_EGRESS}, ${RENDER_PROXY_IP}`,
+      [CF_CLIENT_HEADER]: client,
+      ...extra,
+    },
+  };
+}
+
+/** Through the site: Vercel connects to Cloudflare; its middleware adds visitor and secret. */
 function throughSite({ visitor, egress, secret }: EdgeHeaders): {
   remoteAddress: string;
   headers: Record<string, string>;
 } {
-  return {
-    remoteAddress: RENDER_PROXY_IP,
-    headers: {
-      "x-forwarded-for": `${visitor}, ${egress}`,
-      ...(secret === undefined ? {} : { [EDGE_SECRET_HEADER]: secret }),
-    },
-  };
+  const site = throughRender(egress, {
+    [VISITOR_IP_HEADER]: visitor,
+    ...(secret === undefined ? {} : { [EDGE_SECRET_HEADER]: secret }),
+  });
+  // Vercel's visitor entry in front of its own address, as in the live log; never the key
+  site.headers["x-forwarded-for"] = `${CHAIN_VISITOR}, ${site.headers["x-forwarded-for"]}`;
+  return site;
 }
 
 /**
@@ -140,34 +166,47 @@ describe("client address behind the site's proxy (Vercel → Render)", () => {
     }
   });
 
-  test("a direct caller without the secret is keyed on its own address, whatever it forwards", async () => {
+  test("a direct caller is keyed on its own address, whatever it forwards", async () => {
     const direct = "93.184.216.60";
-    const call = (forwardedFor: string, secret?: string) =>
-      edgeApp.inject({
+    const call = (forged: Record<string, string>) => {
+      const render = throughRender(direct);
+      return edgeApp.inject({
         method: "POST",
         url: "/api/auth/logout",
-        remoteAddress: direct,
+        remoteAddress: render.remoteAddress,
         headers: {
-          "x-forwarded-for": forwardedFor,
-          ...(secret === undefined ? {} : { [EDGE_SECRET_HEADER]: secret }),
+          ...render.headers,
+          ...forged,
+          // Entries a client sends itself end up to the left of the one Cloudflare appends
+          "x-forwarded-for": `${forged["x-forwarded-for"] ?? VISITOR_A}, ${render.headers["x-forwarded-for"]}`,
         },
       });
-    // Even a chain that ends at the caller's own address, as Render would append it
-    const first = await call(`${VISITOR_A}, ${direct}`, "a".repeat(64));
-    const second = await call(`${VISITOR_B}, ${direct}`);
+    };
+    const first = await call({
+      [EDGE_SECRET_HEADER]: "a".repeat(64),
+      [VISITOR_IP_HEADER]: VISITOR_A,
+    });
+    const second = await call({ [VISITOR_IP_HEADER]: VISITOR_B });
+    const third = await call({ "x-forwarded-for": `${VISITOR_B}, 192.0.2.1, 100.64.0.1` });
     assert.equal(Number(first.headers["x-ratelimit-remaining"]), GENERAL_LIMIT - 1);
     assert.equal(Number(second.headers["x-ratelimit-remaining"]), GENERAL_LIMIT - 2);
+    assert.equal(Number(third.headers["x-ratelimit-remaining"]), GENERAL_LIMIT - 3);
+    const other = await edgeApp.inject({
+      method: "POST",
+      url: "/api/auth/logout",
+      ...throughRender("93.184.216.61"),
+    });
+    assert.equal(Number(other.headers["x-ratelimit-remaining"]), GENERAL_LIMIT - 1, "own bucket");
 
     // Failed logins with a new forged visitor and a fake secret each time: still one quota
     const login = (i: number) =>
       edgeApp.inject({
         method: "POST",
         url: "/api/auth/login",
-        remoteAddress: direct,
-        headers: {
-          "x-forwarded-for": `93.184.216.${FORGED_HOST_BASE + i}, ${direct}`,
+        ...throughRender(direct, {
+          [VISITOR_IP_HEADER]: `93.184.216.${FORGED_HOST_BASE + i}`,
           [EDGE_SECRET_HEADER]: `${i}`.repeat(64).slice(0, 64),
-        },
+        }),
         // Its own account: the 429 below must come from the address limit, not the per-account one
         payload: { email: "direct-caller@example.com", password: "wrong-password-1" },
       });
@@ -180,15 +219,19 @@ describe("client address behind the site's proxy (Vercel → Render)", () => {
   });
 
   test("a direct IPv6 caller is keyed on its /64", async () => {
-    const remaining = async (remoteAddress: string) => {
-      const res = await edgeApp.inject({ method: "POST", url: "/api/auth/logout", remoteAddress });
+    const remaining = async (client: string) => {
+      const res = await edgeApp.inject({
+        method: "POST",
+        url: "/api/auth/logout",
+        ...throughRender(client),
+      });
       return Number(res.headers["x-ratelimit-remaining"]);
     };
     assert.equal(await remaining("2a00:1450:4001:90a::1"), GENERAL_LIMIT - 1);
     assert.equal(await remaining("2a00:1450:4001:90a::2"), GENERAL_LIMIT - 2, "same /64");
   });
 
-  test("a bad visitor entry with the right secret counts against the Vercel address, no error", async () => {
+  test("a bad visitor header with the right secret counts against the Vercel address, no error", async () => {
     const egress = nextEgress();
     const badVisitors = [
       "",
@@ -263,7 +306,19 @@ describe("client address behind the site's proxy (Vercel → Render)", () => {
     );
   });
 
-  test("a rejected secret or chain is logged at most once an hour per reason, with a count", async (t) => {
+  test("requests of the expected shapes and requests without Cloudflare log no warning", async (t) => {
+    const warn = t.mock.method(edgeApp.log, "warn");
+    // Later than any warning the tests above caused
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 2 * HOUR_MS });
+    const logout = (request: { remoteAddress: string; headers: Record<string, string> }) =>
+      edgeApp.inject({ method: "POST", url: "/api/auth/logout", ...request });
+    await logout({ remoteAddress: LOCAL_PEER, headers: {} }); // a health check
+    await logout(throughRender("93.184.216.62"));
+    await logout(throughSite({ visitor: VISITOR_A, egress: nextEgress(), secret: EDGE_SECRET }));
+    assert.equal(warn.mock.callCount(), 0);
+  });
+
+  test("a rejected header is logged at most once an hour per reason, with a count", async (t) => {
     const warn = t.mock.method(edgeApp.log, "warn");
     // Later than any warning the tests above caused
     t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 2 * HOUR_MS });
@@ -276,6 +331,17 @@ describe("client address behind the site's proxy (Vercel → Render)", () => {
     assert.equal(warnings().length, 1, "one warning for a flood");
     await generalRemaining(edgeApp, { visitor: "10.0.0.1", egress, secret: EDGE_SECRET });
     assert.equal(warnings().length, 2, "each reason has its own");
+    // Cloudflare's header with a chain of another shape (a changed proxy setup)
+    await edgeApp.inject({
+      method: "POST",
+      url: "/api/auth/logout",
+      remoteAddress: LOCAL_PEER,
+      headers: {
+        "x-forwarded-for": `${VISITOR_A}, ${RENDER_PROXY_IP}`,
+        [CF_CLIENT_HEADER]: VISITOR_A,
+      },
+    });
+    assert.equal(warnings().length, 3);
 
     t.mock.timers.tick(HOUR_MS);
     await generalRemaining(edgeApp, forged);
@@ -286,8 +352,13 @@ describe("client address behind the site's proxy (Vercel → Render)", () => {
     // A drift rejects every request from the site: the count shows it even when a forged
     // header took the first warning (the first two also count what the tests above held back;
     // keep this test last in its describe)
-    assert.deepEqual(warnings().map(reasonOf), ["edge-secret", "forwarded-chain", "edge-secret"]);
-    assert.deepEqual(warnings()[2], {
+    assert.deepEqual(warnings().map(reasonOf), [
+      "edge-secret",
+      "visitor-header",
+      "direct-shape",
+      "edge-secret",
+    ]);
+    assert.deepEqual(warnings()[3], {
       reason: "edge-secret",
       rejectedSinceLastWarning: heldBackForged,
     });
@@ -312,7 +383,7 @@ describe("client address when the edge secret is not usable", () => {
     }
   });
 
-  test("no trusted proxy hop: the forwarded chain does not end at the peer, so it is not used", async () => {
+  test("no trusted proxy hop: direct callers share the peer's bucket, site visitors do not", async () => {
     const noHops = await createTestAppWithEnv({
       EDGE_PROXY_SECRET: EDGE_SECRET,
       // Also proves an emptied previous secret (left after a rotation) does not stop the start
@@ -320,6 +391,18 @@ describe("client address when the edge secret is not usable", () => {
       TRUST_PROXY_HOPS: "0",
     });
     try {
+      // The chain no longer ends at `req.ip` (the loopback peer): Cloudflare's entry is not used
+      const direct = (client: string) =>
+        noHops.inject({ method: "POST", url: "/api/auth/logout", ...throughRender(client) });
+      assert.equal(
+        Number((await direct(VISITOR_A)).headers["x-ratelimit-remaining"]),
+        GENERAL_LIMIT - 1,
+      );
+      assert.equal(
+        Number((await direct(VISITOR_B)).headers["x-ratelimit-remaining"]),
+        GENERAL_LIMIT - 2,
+      );
+      // The visitor header does not depend on the chain
       const egress = nextEgress();
       assert.equal(
         await generalRemaining(noHops, { visitor: VISITOR_A, egress, secret: EDGE_SECRET }),
@@ -327,7 +410,7 @@ describe("client address when the edge secret is not usable", () => {
       );
       assert.equal(
         await generalRemaining(noHops, { visitor: VISITOR_B, egress, secret: EDGE_SECRET }),
-        GENERAL_LIMIT - 2,
+        GENERAL_LIMIT - 1,
       );
     } finally {
       await closeTestApp(noHops);
@@ -396,7 +479,7 @@ describe("request log", () => {
         headers: {
           [EDGE_SECRET_HEADER]: EDGE_SECRET,
           accept: "*/*",
-          // Render appends the peer it got the request from, which marks the entry with `*`
+          // The last entry equals the peer (`req.ip`), which marks it with `*`
           "x-forwarded-for": [...FORWARDED_SPELLINGS, egress].join(", "),
         },
       });
@@ -418,7 +501,7 @@ describe("request log", () => {
       assert.equal(incoming?.url, "/logs-headers");
       assert.equal(
         incoming?.forwardedShape,
-        "xff=pub,pub,pub,ll,p10,pub* peer=pub=ip edge=1 cf=- real=- true=- vercel=- cfray=0 vid=0 proto=-",
+        "xff=pub,pub,pub,ll,p10,pub* peer=pub=ip edge=1 vip=- cf=- real=- true=- vercel=- cfray=0 vid=0 proto=-",
       );
       // The "top" and "nested" lines print the headers on purpose; the request line never does.
       // Without the fields that hold addresses on purpose (and `host`, `localhost:80`), no value

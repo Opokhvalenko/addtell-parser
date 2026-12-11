@@ -70,11 +70,12 @@ export const EnvSchema = {
     AUTH_EMAIL_RATE_LIMIT_MAX: { type: "integer", minimum: 1 },
     TRUST_PROXY_HOPS: { type: "integer", minimum: 0 },
     // Proof that a request came through the site's Vercel project (`openssl rand -hex 32`, the
-    // same value as Vercel's Production env): only then is the visitor address it forwards used
-    // for rate limits. Unset: every client counts against the address the proxy reports. A set
-    // but malformed value stops the start, so a typo shows in the deploy log instead of quietly
-    // putting all visitors into one bucket. `_PREVIOUS` is accepted too while rotating; empty
-    // there means "no previous secret" (a value cleared after a rotation must not stop the start)
+    // same value as Vercel's Production env): only then is the visitor address it sends used
+    // for rate limits. Unset: site visitors share the bucket of a Vercel address; direct callers
+    // still count by their own address. A set but malformed value stops the start, so a typo
+    // shows in the deploy log instead of quietly putting all visitors into one bucket.
+    // `_PREVIOUS` is accepted too while rotating; empty there means "no previous secret" (a
+    // value cleared after a rotation must not stop the start)
     EDGE_PROXY_SECRET: { type: "string", pattern: "^[0-9a-f]{64}$" },
     EDGE_PROXY_SECRET_PREVIOUS: { type: "string", pattern: "^([0-9a-f]{64})?$" },
     // The shared demo account `POST /api/auth/demo` signs into without a password. Unset or

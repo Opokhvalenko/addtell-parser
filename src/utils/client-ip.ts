@@ -1,13 +1,19 @@
 /**
  * Which client address a request counts against for rate limits.
  *
- * Requests from the site take two proxy hops: Vercel (the site's `/api` rewrite) and Render's
- * load balancer. Render appends the address it got the request from — a Vercel egress address
- * shared by many visitors — and that is `req.ip`. Vercel puts the visitor's own address in
- * X-Forwarded-For before it, but the API host is public too, so anyone can send the same
- * header. The forwarded visitor is used only when the request also carries the secret that
- * just the site's Vercel project adds (`EDGE_PROXY_SECRET`); anything else counts against
- * `req.ip`, as before.
+ * Render hands requests on through Cloudflare and an internal hop, so `req.ip` is a private
+ * Render address that every request shares. The X-Forwarded-For chain ends with
+ * `<who connected to Cloudflare>, <Cloudflare egress>, <Render internal>` (seen in the live
+ * request log, 11.12.2026), and Cloudflare names the first of the three in `cf-connecting-ip`.
+ *
+ * - Through the site that is a Vercel egress address, shared by many visitors. The site's
+ *   middleware adds the visitor's address in its own header, next to a secret only the site's
+ *   Vercel project has (`EDGE_PROXY_SECRET`); the visitor counts only with that secret.
+ *   X-Forwarded-For is never read for the visitor: Vercel at times passes a client's own
+ *   entries on in it.
+ * - Otherwise the key is the address Cloudflare appended, when `cf-connecting-ip` names the same
+ *   one. A client can only add entries to the left of it.
+ * - Anything else counts against `req.ip`, as before.
  */
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { IncomingHttpHeaders } from "node:http";
@@ -15,9 +21,13 @@ import { isIPv4, isIPv6 } from "node:net";
 import { isPublicAddress } from "./safe-fetch.js";
 
 export const EDGE_SECRET_HEADER = "x-adtell-edge-secret";
+/** The visitor's address, set by the site's middleware together with the secret. */
+export const VISITOR_IP_HEADER = "x-adtell-visitor-ip";
+/** Set by Cloudflare; Cloudflare refuses a request that sends its own. */
+export const CF_CLIENT_HEADER = "cf-connecting-ip";
 
-/** Vercel sends two entries (visitor, egress); a longer chain is not one we produced. */
-export const MAX_FORWARDED_ENTRIES = 10;
+/** `<client>, <Cloudflare egress>, <Render internal>`: the end of every chain Render passes on. */
+const DIRECT_CHAIN_TAIL = 3;
 const IPV6_GROUPS = 8;
 const IPV6_GROUP_BITS = 16;
 /** One home or mobile line owns a whole /64: a full address would give it 2^64 keys. */
@@ -32,10 +42,15 @@ const HEX = 16;
 export type EdgeSecretDigests = readonly Buffer[];
 
 /**
- * Why a request that carried the secret header still counts against `req.ip`: no secret is
- * configured here, the secret does not match, or the forwarded chain is not the expected one.
+ * Why a request did not get the key it seemed to ask for: a secret header came but no secret is
+ * configured here or it does not match, the secret matched but the visitor header is not a
+ * public address, or Cloudflare's header came with a chain of another shape.
  */
-export type ClientIpRejection = "edge-secret-unconfigured" | "edge-secret" | "forwarded-chain";
+export type ClientIpRejection =
+  | "edge-secret-unconfigured"
+  | "edge-secret"
+  | "visitor-header"
+  | "direct-shape";
 
 export interface ResolvedClientIp {
   readonly ip: string;
@@ -120,31 +135,84 @@ export function rateLimitKey(ip: string): string {
   return `${prefix}::/${IPV6_KEY_PREFIX_BITS}`;
 }
 
-/**
- * The visitor Vercel forwarded: the entry right before the one Render appended. The chain must
- * end at `peer` (= `req.ip`, the hop Render appended); if the proxy setup ever changes, this
- * falls back instead of trusting whatever entry ends up in that place.
- */
-function forwardedVisitor(header: string | string[] | undefined, peer: string): string | undefined {
-  if (typeof header !== "string") return undefined;
-  const entries = header.split(",").map((entry) => entry.trim());
-  if (entries.length < 2 || entries.length > MAX_FORWARDED_ENTRIES) return undefined;
-  const [visitorEntry = "", lastEntry = ""] = entries.slice(-2);
-  const last = canonicalIp(lastEntry);
-  if (last === undefined || last !== canonicalIp(peer)) return undefined;
-  const visitor = canonicalIp(visitorEntry);
-  return visitor !== undefined && isPublicAddress(visitor) ? visitor : undefined;
+/** A single header value that is a public address, in canonical form. */
+function publicAddress(value: string | string[] | undefined): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const ip = canonicalIp(value.trim());
+  return ip !== undefined && isPublicAddress(ip) ? ip : undefined;
 }
 
-/** The address a request counts against, and why a sent secret header was not used. */
+/**
+ * The last `count` comma-separated entries, trimmed, or `undefined` when there are fewer. Read
+ * from the end, so entries a client put in front cost nothing however many there are.
+ */
+function lastEntries(header: string, count: number): string[] | undefined {
+  const entries: string[] = [];
+  let end = header.length;
+  while (entries.length < count) {
+    const comma = end === 0 ? -1 : header.lastIndexOf(",", end - 1);
+    entries.unshift(header.slice(comma + 1, end).trim());
+    if (comma === -1) break;
+    end = comma;
+  }
+  return entries.length === count ? entries : undefined;
+}
+
+/**
+ * The address that connected to Cloudflare, when the chain has exactly the shape Render passes
+ * on: the last entry is `req.ip` and private, the one before it public (Cloudflare's egress),
+ * and the one before that public and named by `cf-connecting-ip`.
+ */
+function directClient(req: ClientIpRequest): string | undefined {
+  const header = req.headers["x-forwarded-for"];
+  if (typeof header !== "string") return undefined;
+  const tail = lastEntries(header, DIRECT_CHAIN_TAIL);
+  if (tail === undefined) return undefined;
+  // Oldest first: an empty or missing entry fails its check below as `undefined`
+  const [client, cloudflare, internal] = tail.map(canonicalIp);
+  const peer = canonicalIp(req.ip);
+  if (internal === undefined || internal !== peer || isPublicAddress(internal)) return undefined;
+  if (cloudflare === undefined || !isPublicAddress(cloudflare)) return undefined;
+  const named = publicAddress(req.headers[CF_CLIENT_HEADER]);
+  return named !== undefined && named === client ? named : undefined;
+}
+
+/** Why a request carrying the secret header may not name its visitor, if it may not. */
+function secretRejection(
+  secret: string | string[],
+  digests: EdgeSecretDigests,
+): ClientIpRejection | undefined {
+  if (digests.length === 0) return "edge-secret-unconfigured";
+  return matchesEdgeSecret(secret, digests) ? undefined : "edge-secret";
+}
+
+/**
+ * The address a request counts against, tried in order: the visitor the site's middleware
+ * named (only with the secret), the address Cloudflare appended, `req.ip`. Each step that did
+ * not apply although its header came is reported, the first one only.
+ */
 export function resolveClientIp(
   req: ClientIpRequest,
   digests: EdgeSecretDigests,
 ): ResolvedClientIp {
+  let rejected: ClientIpRejection | undefined;
   const secret = req.headers[EDGE_SECRET_HEADER];
-  if (secret === undefined) return { ip: req.ip };
-  if (digests.length === 0) return { ip: req.ip, rejected: "edge-secret-unconfigured" };
-  if (!matchesEdgeSecret(secret, digests)) return { ip: req.ip, rejected: "edge-secret" };
-  const visitor = forwardedVisitor(req.headers["x-forwarded-for"], req.ip);
-  return visitor === undefined ? { ip: req.ip, rejected: "forwarded-chain" } : { ip: visitor };
+  if (secret !== undefined) {
+    rejected = secretRejection(secret, digests);
+    if (rejected === undefined) {
+      const visitor = publicAddress(req.headers[VISITOR_IP_HEADER]);
+      if (visitor !== undefined) return { ip: visitor };
+      rejected = "visitor-header";
+    }
+  }
+  const client = directClient(req);
+  if (
+    client === undefined &&
+    rejected === undefined &&
+    req.headers[CF_CLIENT_HEADER] !== undefined
+  ) {
+    rejected = "direct-shape";
+  }
+  const ip = client ?? req.ip;
+  return rejected === undefined ? { ip } : { ip, rejected };
 }

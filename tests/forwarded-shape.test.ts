@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { describe, test } from "node:test";
-import { EDGE_SECRET_HEADER, MAX_FORWARDED_ENTRIES } from "../src/utils/client-ip.js";
-import { forwardedShape } from "../src/utils/forwarded-shape.js";
+import { EDGE_SECRET_HEADER, VISITOR_IP_HEADER } from "../src/utils/client-ip.js";
+import { forwardedShape, MAX_FORWARDED_ENTRIES } from "../src/utils/forwarded-shape.js";
 
 /** Routable visitor addresses: documentation ranges count as internal (`res`). */
 const VISITOR_IP = "93.184.216.34";
@@ -12,7 +12,7 @@ const RENDER_HOP = "10.204.1.17";
 const EDGE_SECRET = "ab".repeat(32);
 /** Node's default limit for all request headers together. */
 const HEADER_BYTES = 16 * 1024;
-const QUIET = "cf=- real=- true=- vercel=- cfray=0 vid=0 proto=-";
+const QUIET = "vip=- cf=- real=- true=- vercel=- cfray=0 vid=0 proto=-";
 
 function shapeOf(
   headers: Record<string, string | string[]>,
@@ -81,7 +81,7 @@ describe("forwardedShape", () => {
     const huge = "[".repeat(HEADER_BYTES);
     assert.equal(
       shapeOf({ "x-forwarded-for": huge, "x-real-ip": huge }),
-      "xff=bad peer=p10=ip edge=0 cf=- real=? true=- vercel=- cfray=0 vid=0 proto=-",
+      "xff=bad peer=p10=ip edge=0 vip=- cf=- real=? true=- vercel=- cfray=0 vid=0 proto=-",
     );
   });
 
@@ -110,10 +110,11 @@ describe("forwardedShape", () => {
       "x-vercel-id": "fra1::xyz",
       "x-forwarded-proto": "https",
       [EDGE_SECRET_HEADER]: EDGE_SECRET,
+      [VISITOR_IP_HEADER]: VISITOR_IP,
     });
     assert.equal(
       shape,
-      "xff=pub,pub,p10* peer=p10=ip edge=1 cf=-3 real=-2 true=? vercel=-3 cfray=1 vid=1 proto=https",
+      "xff=pub,pub,p10* peer=p10=ip edge=1 vip=pub cf=-3 real=-2 true=? vercel=-3 cfray=1 vid=1 proto=https",
     );
   });
 
@@ -133,6 +134,20 @@ describe("forwardedShape", () => {
     );
   });
 
+  test("the visitor header by its class, never its value", () => {
+    const vip = (value: string | string[]) => shapeOf({ [VISITOR_IP_HEADER]: value }).split(" ")[3];
+    assert.equal(vip(` ${VISITOR_IP} `), "vip=pub");
+    assert.equal(vip(`::ffff:${VISITOR_IP}`), "vip=pub");
+    assert.equal(vip("192.0.2.1"), "vip=res");
+    assert.equal(vip("100.64.0.1"), "vip=cgnat");
+    assert.equal(vip("10.0.0.1"), "vip=p10");
+    assert.equal(vip(`${VISITOR_IP}:443`), "vip=port");
+    assert.equal(vip(`${VISITOR_IP}, ${VISITOR_IP}`), "vip=bad");
+    assert.equal(vip(""), "vip=empty");
+    assert.equal(vip([VISITOR_IP]), "vip=?");
+    assert.equal(vip("1".repeat(HEADER_BYTES)), "vip=bad");
+  });
+
   test("an unexpected protocol is never echoed", () => {
     assert.match(shapeOf({ "x-forwarded-proto": "javascript" }), / proto=\?$/);
     assert.match(shapeOf({ "x-forwarded-proto": "http" }), / proto=http$/);
@@ -143,6 +158,7 @@ describe("forwardedShape", () => {
       {
         "x-forwarded-for": `<script>, ${VISITOR_IP}, 2001:4860:4860::8888, ::ffff:5db8:d822, fe80::1%eth0`,
         "cf-connecting-ip": "<b>",
+        [VISITOR_IP_HEADER]: "<i>",
         "x-real-ip": VISITOR_IP,
         "x-forwarded-proto": "https\nforged=1",
       },
@@ -151,7 +167,7 @@ describe("forwardedShape", () => {
     );
     assert.equal(
       shape,
-      "xff=bad,pub,pub,pub*,ll peer=pub=ip edge=0 cf=? real=-2 true=- vercel=- cfray=0 vid=0 proto=?",
+      "xff=bad,pub,pub,pub*,ll peer=pub=ip edge=0 vip=bad cf=? real=-2 true=- vercel=- cfray=0 vid=0 proto=?",
     );
   });
 });

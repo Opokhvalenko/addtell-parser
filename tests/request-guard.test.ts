@@ -5,7 +5,10 @@ import { closeTestApp, createTestApp, createTestAppWithEnv, stubQuery } from "./
 
 /** A request that hangs is the bug this guards against; anything slower than this is a failure. */
 const FAST_RESPONSE_MS = 1000;
-/** Render appends the real client address as the last X-Forwarded-For entry. */
+/**
+ * The address a trusted private peer forwards last: `req.ip` with one trusted hop. These tests
+ * cover that fallback (no Cloudflare headers); Render's real chain is in `edge-client-ip.test.ts`.
+ */
 const CLIENT_IP = "203.0.113.7";
 const OTHER_CLIENT_IP = "203.0.113.8";
 /** Render's load balancer reaches the app from its private network. */
@@ -72,7 +75,7 @@ describe("request guard", () => {
     assert.notEqual(res.statusCode, 200);
   });
 
-  test("login is limited per real client IP, a forged X-Forwarded-For does not reset it", async () => {
+  test("login is limited per peer address, forged leading X-Forwarded-For entries do not reset it", async () => {
     // A separate app with a small limit (the shared one allows many test registrations)
     const previous = process.env.AUTH_RATE_LIMIT_MAX;
     process.env.AUTH_RATE_LIMIT_MAX = String(TEST_AUTH_LIMIT);
@@ -111,7 +114,7 @@ describe("request guard", () => {
         payload: { email: "nobody@example.com", password: "wrong-password-1" },
       });
     try {
-      // Through Render's proxy (a private address): the client is the last forwarded entry
+      // Behind a trusted private peer, without Cloudflare's headers: `req.ip` is the last entry
       for (let i = 0; i <= TEST_AUTH_LIMIT; i++) await login(RENDER_PROXY_IP, CLIENT_IP);
       assert.equal(
         (await login(RENDER_PROXY_IP, CLIENT_IP)).statusCode,
