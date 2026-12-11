@@ -11,8 +11,9 @@ import {
 declare module "fastify" {
   interface FastifyRequest {
     /**
-     * The address this request counts against for rate limits: the visitor's own address for
-     * requests the site's Vercel project forwarded, `ip` for everything else (`client-ip.ts`).
+     * The address this request counts against for rate limits: the visitor the site's
+     * middleware names (only with the edge secret), else the address Cloudflare appended, else
+     * `ip` (`client-ip.ts`).
      */
     readonly clientIp: string;
   }
@@ -94,11 +95,13 @@ export function registerPerIpLimit(app: FastifyInstance) {
   };
 }
 
-const SHARED_BUCKET = "requests from the site share one rate-limit bucket";
+const SITE_FALLBACK = "visitors of the site share the bucket of a Vercel address";
 const REJECTION_WARNINGS: Record<ClientIpRejection, string> = {
-  "edge-secret-unconfigured": `Edge secret header received but EDGE_PROXY_SECRET is not set: ${SHARED_BUCKET}`,
-  "edge-secret": `Edge secret header does not match EDGE_PROXY_SECRET: ${SHARED_BUCKET}`,
-  "forwarded-chain": `Edge secret matched but X-Forwarded-For does not end at the proxy peer: ${SHARED_BUCKET}`,
+  "edge-secret-unconfigured": `Edge secret header received but EDGE_PROXY_SECRET is not set: ${SITE_FALLBACK}`,
+  "edge-secret": `Edge secret header does not match EDGE_PROXY_SECRET: ${SITE_FALLBACK}`,
+  "visitor-header": `Edge secret matched but the visitor header is not a public address: ${SITE_FALLBACK}`,
+  "direct-shape":
+    "cf-connecting-ip came with an X-Forwarded-For chain of another shape: requests share the bucket of the proxy peer",
 };
 const MS_PER_HOUR = 3_600_000;
 /**
@@ -157,7 +160,7 @@ export default fp(async (app) => {
     max: cfg.RATE_LIMIT_MAX ?? DEFAULT_MAX,
     timeWindow: cfg.RATE_LIMIT_WINDOW ?? DEFAULT_WINDOW,
     // Route limits (`config.rateLimit`) and `createRateLimit` inherit this key. Never a raw
-    // X-Forwarded-For entry (the client writes it): `clientIp` uses one only behind the edge secret
+    // forwarded header (a client can write one): `clientIp` checks each one it uses
     keyGenerator: clientKey,
     errorResponseBuilder(_request, context) {
       return {

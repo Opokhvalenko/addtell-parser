@@ -80,16 +80,27 @@ See `.env.example` for all available options.
 
 ### Client address for rate limits
 
-Requests from the site pass two proxies: Vercel (the site's `/api` rewrite) and Render's load
-balancer. Render reports the Vercel egress address, which many visitors share, so on its own it
-would put them all into one rate-limit bucket. The site's Vercel middleware adds the header
-`x-adtell-edge-secret` with `EDGE_PROXY_SECRET`; only when it matches does the API count the
-visitor address Vercel forwarded in `X-Forwarded-For` (the entry right before the one Render
-appended, and only a public address). Anything else — no or a wrong secret, a direct call to the
-API host, an odd forwarded chain — counts against the address Render reports, as before. IPv6
-visitors are counted per /64. The request log shows both: `remoteAddress` and `clientIp`. A secret
-header that is not used (no secret set here, a wrong one, an odd chain) is logged as a warning at
-most once an hour per reason, with `rejectedSinceLastWarning`: after a drift that count is large.
+Render passes requests on through Cloudflare and an internal hop, so the peer the app sees is a
+private Render address that every request shares. The `X-Forwarded-For` chain ends with
+`<who connected to Cloudflare>, <Cloudflare egress>, <Render internal>`, measured from the live
+request log; Cloudflare names the first of the three in `cf-connecting-ip` and refuses requests
+that send their own. The key is, in this order:
+
+1. **Through the site:** the site's Vercel middleware adds `x-adtell-edge-secret`
+   (`EDGE_PROXY_SECRET`) and the visitor's address in `x-adtell-visitor-ip`. Only with a matching
+   secret, and only a public address, is that visitor the key. `X-Forwarded-For` is not read for
+   it: Vercel at times passes a client's own entries on there.
+2. **Otherwise:** the address Cloudflare appended, when the chain has exactly that shape and
+   `cf-connecting-ip` names the same address. A client can only add entries to the left of it.
+   Through the site this is a Vercel address that many visitors share.
+3. **Otherwise** (local runs, health checks, an odd chain): the peer, as before.
+
+`TRUST_PROXY_HOPS` stays 1: with 2 the peer becomes the Cloudflare egress and step 2 falls back to
+it. IPv6 addresses are counted per /64. The request log shows `remoteAddress`, `clientIp` and
+`forwardedShape` (the chain as address classes, no addresses). A header that came but was not used
+(no secret set here, a wrong one, a bad visitor header, `cf-connecting-ip` with a chain of another
+shape) is logged as a warning at most once an hour per reason, with `rejectedSinceLastWarning`:
+after a drift that count is large.
 
 The secret is set in two dashboards and must be equal: Render (`EDGE_PROXY_SECRET`) and Vercel
 (Production env, same name). It is never in git. To rotate without a gap: on Render, move the old

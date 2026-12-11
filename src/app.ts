@@ -20,8 +20,8 @@ export type AppOptions = Partial<FastifyServerOptions>;
 const DEFAULT_TRUST_PROXY_HOPS = 1;
 
 /**
- * Fastify's request log fields plus `clientIp`: through the site `remoteAddress` is a Vercel
- * address shared by all visitors, `clientIp` is the one rate limits count (`client-ip.ts`).
+ * Fastify's request log fields plus `clientIp`: `remoteAddress` is Render's internal hop, the
+ * same for every request; `clientIp` is the address rate limits count (`client-ip.ts`).
  * `forwardedShape` shows the forwarding headers as address classes, never addresses.
  */
 function serializeRequest(request: FastifyRequest): Record<string, string | number> {
@@ -68,13 +68,13 @@ export function makeLogger(usePretty: boolean) {
 }
 
 /**
- * Render's load balancer reaches the app from its private network and appends the address it
- * received the request from to X-Forwarded-For (for requests made through the site's Vercel
- * rewrite, that is Vercel's address). Only private peers are trusted, and only for `hops` hops:
- * `true` would trust every entry (clients pick their own IP and rate-limit key), and since
- * Fastify 5.12 a plain hop count trusts nobody, which puts every visitor behind the proxy into
- * one shared rate-limit bucket. The visitor behind Vercel is found in `utils/client-ip.ts`:
- * this callback sees addresses only, not the header that proves a hop is our Vercel project.
+ * Inside the Render container a local proxy reaches the app (loopback) and passes on an
+ * X-Forwarded-For that ends with `<who connected to Cloudflare>, <Cloudflare egress>,
+ * <Render internal>`. Only private peers are trusted, and only for `hops` hops: `true` would
+ * trust every entry (clients pick their own IP and rate-limit key), and since Fastify 5.12 a
+ * plain hop count trusts nobody. With the default of 1, `req.ip` is Render's internal address,
+ * the same for every request; `utils/client-ip.ts` picks the real client from Cloudflare's entry
+ * or the site's visitor header, because this callback sees addresses only, not headers.
  */
 function trustInternalProxies(hops: number) {
   return (address: string, hop: number) => hop < hops && !isPublicAddress(address);
