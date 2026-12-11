@@ -28,7 +28,7 @@ type LogLine = {
   msg?: string;
   headers?: Record<string, string>;
   request?: { headers: Record<string, string> };
-  req?: { clientIp?: string; remoteAddress?: string; url?: string };
+  req?: { clientIp?: string; remoteAddress?: string; url?: string; forwardedShape?: string };
 };
 
 /** Each scenario uses its own egress address, so its counters start fresh. */
@@ -360,6 +360,15 @@ describe("client address when the edge secret is not usable", () => {
 });
 
 describe("request log", () => {
+  /** Visitor addresses as proxies may spell them: IPv4, IPv6, hex-mapped, zone id, private. */
+  const FORWARDED_SPELLINGS = [
+    "93.184.216.42",
+    "2001:4860:4860::8888",
+    "::ffff:5db8:d82b",
+    "fe80::1%eth0",
+    "10.204.1.99",
+  ];
+
   test("names the address rate limits count and never prints the edge secret", async () => {
     const lines: string[] = [];
     // The app's logger options on a real request, with request logging on as in production
@@ -384,7 +393,12 @@ describe("request log", () => {
         method: "GET",
         url: "/logs-headers",
         remoteAddress: egress,
-        headers: { [EDGE_SECRET_HEADER]: EDGE_SECRET, accept: "*/*" },
+        headers: {
+          [EDGE_SECRET_HEADER]: EDGE_SECRET,
+          accept: "*/*",
+          // Render appends the peer it got the request from, which marks the entry with `*`
+          "x-forwarded-for": [...FORWARDED_SPELLINGS, egress].join(", "),
+        },
       });
       assert.equal(res.statusCode, 200);
 
@@ -402,6 +416,26 @@ describe("request log", () => {
       assert.equal(incoming?.clientIp, VISITOR_A);
       assert.equal(incoming?.remoteAddress, egress);
       assert.equal(incoming?.url, "/logs-headers");
+      assert.equal(
+        incoming?.forwardedShape,
+        "xff=pub,pub,pub,ll,p10,pub* peer=pub=ip edge=1 cf=- real=- true=- vercel=- cfray=0 vid=0 proto=-",
+      );
+      // The "top" and "nested" lines print the headers on purpose; the request line never does.
+      // Without the fields that hold addresses on purpose (and `host`, `localhost:80`), no value
+      // in it looks like an address, in any spelling
+      const requestLine = lines.find((line) => line.includes('"incoming request"')) ?? "";
+      const parsed: Record<string, unknown> & { req?: Record<string, unknown> } =
+        JSON.parse(requestLine);
+      const { req: fields = {}, hostname: _hostname, ...rest } = parsed;
+      const { clientIp: _clientIp, remoteAddress: _remote, host: _host, ...other } = fields;
+      const values = [...Object.values(rest), ...Object.values(other)].map(String);
+      assert.ok(values.includes(incoming?.forwardedShape ?? "missing"));
+      for (const value of values) {
+        assert.doesNotMatch(value, /\d{1,3}(?:\.\d{1,3}){3}|:/, value);
+      }
+      for (const spelling of [...FORWARDED_SPELLINGS, "93.184.216.43", "fe80::1"]) {
+        assert.ok(!requestLine.includes(spelling), `${spelling} is not in the request line`);
+      }
     } finally {
       await logged.close();
     }
