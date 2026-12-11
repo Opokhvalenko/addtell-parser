@@ -4,7 +4,7 @@ declare namespace NodeJS {
     LOG_LEVEL?: "fatal" | "error" | "warn" | "info" | "debug" | "trace" | "silent";
     PORT?: string;
     HOST?: string;
-    TRUST_PROXY?: string;
+    TRUST_PROXY_HOPS?: string;
     JWT_SECRET?: string;
     JWT_COOKIE?: string;
     APP_ORIGIN?: string;

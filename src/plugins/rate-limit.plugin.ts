@@ -1,10 +1,31 @@
 import rateLimit, { type RateLimitOptions, type RateLimitPluginOptions } from "@fastify/rate-limit";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import fp from "fastify-plugin";
+import {
+  type ClientIpRejection,
+  edgeSecretDigests,
+  rateLimitKey,
+  resolveClientIp,
+} from "../utils/client-ip.js";
+
+declare module "fastify" {
+  interface FastifyRequest {
+    /**
+     * The address this request counts against for rate limits: the visitor's own address for
+     * requests the site's Vercel project forwarded, `ip` for everything else (`client-ip.ts`).
+     */
+    readonly clientIp: string;
+  }
+}
 
 const TOO_MANY_REQUESTS = 429;
 const DEFAULT_MAX = 60;
 const DEFAULT_WINDOW = "1 minute";
+
+/** The key every per-address limit uses (IPv6 per /64). */
+function clientKey(req: FastifyRequest): string {
+  return rateLimitKey(req.clientIp);
+}
 
 const DEFAULT_AUTH_MAX = 10;
 const AUTH_WINDOW = "1 minute";
@@ -63,7 +84,7 @@ export function registerPerIpLimit(app: FastifyInstance) {
   const check = app.createRateLimit({
     max: app.config.REGISTER_PER_IP_DAILY_MAX,
     timeWindow: REGISTER_WINDOW,
-    keyGenerator: (req) => `register-ip:${req.ip}`,
+    keyGenerator: (req) => `register-ip:${clientKey(req)}`,
   });
   return async (req: FastifyRequest, reply: FastifyReply) => {
     const result = await check(req);
@@ -73,17 +94,71 @@ export function registerPerIpLimit(app: FastifyInstance) {
   };
 }
 
+const SHARED_BUCKET = "requests from the site share one rate-limit bucket";
+const REJECTION_WARNINGS: Record<ClientIpRejection, string> = {
+  "edge-secret-unconfigured": `Edge secret header received but EDGE_PROXY_SECRET is not set: ${SHARED_BUCKET}`,
+  "edge-secret": `Edge secret header does not match EDGE_PROXY_SECRET: ${SHARED_BUCKET}`,
+  "forwarded-chain": `Edge secret matched but X-Forwarded-For does not end at the proxy peer: ${SHARED_BUCKET}`,
+};
+const MS_PER_HOUR = 3_600_000;
+/**
+ * At most one warning per reason in this time, carrying how many rejections it held back. A
+ * flood of forged headers must not fill the log; a real drift (one side rotated, a changed
+ * proxy setup) rejects every request from the site, so it stands out by that count even when a
+ * forged header took the first warning.
+ */
+const REJECTION_WARNING_INTERVAL_MS = MS_PER_HOUR;
+
+type RejectionLog = { lastWarnedAt: number; heldBack: number };
+
+/** `clientIp` on every request, computed on first use and kept for that request. */
+function decorateClientIp(app: FastifyInstance): void {
+  const digests = edgeSecretDigests([
+    app.config.EDGE_PROXY_SECRET,
+    app.config.EDGE_PROXY_SECRET_PREVIOUS,
+  ]);
+  const resolved = new WeakMap<FastifyRequest, string>();
+  const rejections = new Map<ClientIpRejection, RejectionLog>();
+
+  const noteRejection = (reason: ClientIpRejection): void => {
+    const now = Date.now();
+    const log = rejections.get(reason);
+    if (log && now - log.lastWarnedAt < REJECTION_WARNING_INTERVAL_MS) {
+      log.heldBack++;
+      return;
+    }
+    app.log.warn(
+      { reason, rejectedSinceLastWarning: log?.heldBack ?? 0 },
+      REJECTION_WARNINGS[reason],
+    );
+    rejections.set(reason, { lastWarnedAt: now, heldBack: 0 });
+  };
+
+  app.decorateRequest("clientIp", {
+    getter(this: FastifyRequest): string {
+      const cached = resolved.get(this);
+      if (cached !== undefined) return cached;
+      const { ip, rejected } = resolveClientIp(this, digests);
+      if (rejected !== undefined) noteRejection(rejected);
+      resolved.set(this, ip);
+      return ip;
+    },
+  });
+}
+
 export default fp(async (app) => {
   const cfg = app.config as typeof app.config & {
     RATE_LIMIT_MAX?: number;
     RATE_LIMIT_WINDOW?: string;
   };
+  decorateClientIp(app);
 
   const options: RateLimitPluginOptions = {
     max: cfg.RATE_LIMIT_MAX ?? DEFAULT_MAX,
     timeWindow: cfg.RATE_LIMIT_WINDOW ?? DEFAULT_WINDOW,
-    // No custom keyGenerator: the default key is `req.ip`, which honours only the trusted proxy
-    // hops (`trustProxy` in app.ts). A raw X-Forwarded-For header is set by the client.
+    // Route limits (`config.rateLimit`) and `createRateLimit` inherit this key. Never a raw
+    // X-Forwarded-For entry (the client writes it): `clientIp` uses one only behind the edge secret
+    keyGenerator: clientKey,
     errorResponseBuilder(_request, context) {
       return {
         statusCode: TOO_MANY_REQUESTS,
