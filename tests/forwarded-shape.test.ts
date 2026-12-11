@@ -12,7 +12,7 @@ const RENDER_HOP = "10.204.1.17";
 const EDGE_SECRET = "ab".repeat(32);
 /** Node's default limit for all request headers together. */
 const HEADER_BYTES = 16 * 1024;
-const QUIET = "vip=- cf=- real=- true=- vercel=- cfray=0 vid=0 proto=-";
+const QUIET = "cfray=0 vid=0 proto=-";
 
 function shapeOf(
   headers: Record<string, string | string[]>,
@@ -79,10 +79,7 @@ describe("forwardedShape", () => {
 
   test("one huge entry is a class too", () => {
     const huge = "[".repeat(HEADER_BYTES);
-    assert.equal(
-      shapeOf({ "x-forwarded-for": huge, "x-real-ip": huge }),
-      "xff=bad peer=p10=ip edge=0 vip=- cf=- real=? true=- vercel=- cfray=0 vid=0 proto=-",
-    );
+    assert.equal(shapeOf({ "x-forwarded-for": huge }), `xff=bad peer=p10=ip edge=0 ${QUIET}`);
   });
 
   test("a repeated header and a missing socket", () => {
@@ -99,53 +96,34 @@ describe("forwardedShape", () => {
     assert.match(shapeOf({}, RENDER_HOP, "10.0.0.9"), / peer=p10 /);
   });
 
-  test("other client-address headers by position from the right", () => {
+  test("the edge secret and the proxy markers by presence only", () => {
     const shape = shapeOf({
       "x-forwarded-for": `${VISITOR_IP}, ${EGRESS_IP}, ${RENDER_HOP}`,
-      "cf-connecting-ip": VISITOR_IP,
-      "x-real-ip": ` ${EGRESS_IP} `,
-      "true-client-ip": "8.8.8.8",
-      "x-vercel-forwarded-for": `::ffff:${VISITOR_IP}`,
       "cf-ray": "abc",
       "x-vercel-id": "fra1::xyz",
       "x-forwarded-proto": "https",
       [EDGE_SECRET_HEADER]: EDGE_SECRET,
-      [VISITOR_IP_HEADER]: VISITOR_IP,
     });
+    assert.equal(shape, "xff=pub,pub,p10* peer=p10=ip edge=1 cfray=1 vid=1 proto=https");
+    // Each flag reads its own header
+    assert.match(shapeOf({ [EDGE_SECRET_HEADER]: EDGE_SECRET }), / edge=1 cfray=0 vid=0 proto=-$/);
+    assert.match(shapeOf({ "cf-ray": "abc" }), / edge=0 cfray=1 vid=0 proto=-$/);
+    assert.match(shapeOf({ "x-vercel-id": "fra1::xyz" }), / edge=0 cfray=0 vid=1 proto=-$/);
+  });
+
+  test("other client-address headers leave the shape as it is", () => {
+    const base = { "x-forwarded-for": `${VISITOR_IP}, ${EGRESS_IP}, ${RENDER_HOP}` };
     assert.equal(
-      shape,
-      "xff=pub,pub,p10* peer=p10=ip edge=1 vip=pub cf=-3 real=-2 true=? vercel=-3 cfray=1 vid=1 proto=https",
+      shapeOf({
+        ...base,
+        [VISITOR_IP_HEADER]: "10.0.0.1",
+        "x-real-ip": "1".repeat(HEADER_BYTES),
+        "true-client-ip": EGRESS_IP,
+        "x-vercel-forwarded-for": "8.8.8.8",
+        "cf-connecting-ip": VISITOR_IP,
+      }),
+      shapeOf(base),
     );
-  });
-
-  test("an address header with no chain to place it in", () => {
-    assert.match(shapeOf({ "cf-connecting-ip": VISITOR_IP }), / cf=x /);
-    assert.match(
-      shapeOf({ "x-forwarded-for": chainOf(MAX_FORWARDED_ENTRIES + 1), "x-real-ip": VISITOR_IP }),
-      / real=x /,
-    );
-    assert.match(
-      shapeOf({ "x-forwarded-for": VISITOR_IP, "true-client-ip": [VISITOR_IP, VISITOR_IP] }),
-      / true=\? /,
-    );
-    assert.match(
-      shapeOf({ "x-forwarded-for": [VISITOR_IP, RENDER_HOP], "x-real-ip": VISITOR_IP }),
-      /^xff=\? .* real=x /,
-    );
-  });
-
-  test("the visitor header by its class, never its value", () => {
-    const vip = (value: string | string[]) => shapeOf({ [VISITOR_IP_HEADER]: value }).split(" ")[3];
-    assert.equal(vip(` ${VISITOR_IP} `), "vip=pub");
-    assert.equal(vip(`::ffff:${VISITOR_IP}`), "vip=pub");
-    assert.equal(vip("192.0.2.1"), "vip=res");
-    assert.equal(vip("100.64.0.1"), "vip=cgnat");
-    assert.equal(vip("10.0.0.1"), "vip=p10");
-    assert.equal(vip(`${VISITOR_IP}:443`), "vip=port");
-    assert.equal(vip(`${VISITOR_IP}, ${VISITOR_IP}`), "vip=bad");
-    assert.equal(vip(""), "vip=empty");
-    assert.equal(vip([VISITOR_IP]), "vip=?");
-    assert.equal(vip("1".repeat(HEADER_BYTES)), "vip=bad");
   });
 
   test("an unexpected protocol is never echoed", () => {
@@ -165,9 +143,6 @@ describe("forwardedShape", () => {
       VISITOR_IP,
       VISITOR_IP,
     );
-    assert.equal(
-      shape,
-      "xff=bad,pub,pub,pub*,ll peer=pub=ip edge=0 vip=bad cf=? real=-2 true=- vercel=- cfray=0 vid=0 proto=?",
-    );
+    assert.equal(shape, "xff=bad,pub,pub,pub*,ll peer=pub=ip edge=0 cfray=0 vid=0 proto=?");
   });
 });

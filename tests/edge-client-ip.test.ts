@@ -501,7 +501,7 @@ describe("request log", () => {
       assert.equal(incoming?.url, "/logs-headers");
       assert.equal(
         incoming?.forwardedShape,
-        "xff=pub,pub,pub,ll,p10,pub* peer=pub=ip edge=1 vip=- cf=- real=- true=- vercel=- cfray=0 vid=0 proto=-",
+        "xff=pub,pub,pub,ll,p10,pub* peer=pub=ip edge=1 cfray=0 vid=0 proto=-",
       );
       // The "top" and "nested" lines print the headers on purpose; the request line never does.
       // Without the fields that hold addresses on purpose (and `host`, `localhost:80`), no value
