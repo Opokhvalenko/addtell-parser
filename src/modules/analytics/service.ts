@@ -1,5 +1,10 @@
 import type { FastifyInstance } from "fastify";
-import { type IncomingEvent, MAX_STATS_RANGE_DAYS, type StatsQueryString } from "./schemas.js";
+import {
+  type IncomingEvent,
+  MAX_STATS_RANGE_DAYS,
+  type StatsQueryString,
+  SUMMARY_WINDOW_DAYS,
+} from "./schemas.js";
 import {
   type AnalyticsRow,
   type AnalyticsStore,
@@ -8,7 +13,9 @@ import {
   METRIC_KEYS,
   type MetricKey,
   type StatsRequest,
+  WIN_EVENTS,
 } from "./store.js";
+import type { StatRow } from "./types.js";
 
 const DAY_MS = 86_400_000;
 const DEFAULT_STATS_LIMIT = 100;
@@ -130,5 +137,106 @@ export function parseStatsQuery(q: StatsQueryString): StatsRequest {
     groupBy: groupBy.length ? [...new Set(groupBy)] : ["day"],
     metrics: metrics.length ? [...new Set(metrics)] : ["count"],
     limit: q.limit ?? DEFAULT_STATS_LIMIT,
+  };
+}
+
+/** Site-wide totals for the public Advertise page. */
+export type AudienceSummary = {
+  /** First day of the window, `YYYY-MM-DD` (UTC). */
+  from: string;
+  /** Last day of the window (today), `YYYY-MM-DD` (UTC). */
+  to: string;
+  pageViews: number;
+  auctions: number;
+  bids: number;
+  wins: number;
+};
+
+export type SummaryWindow = { from: Date; toExclusive: Date; fromDay: string; toDay: string };
+
+/** Event names sent by the frontend (`modules/analytics.module.js`) for each counted total. */
+const SUMMARY_EVENTS = {
+  pageViews: "pageLoad",
+  auctions: "auctionInit",
+  bids: "bidResponse",
+} as const;
+
+const isoDay = (d: Date): string => d.toISOString().slice(0, 10);
+
+/** The last SUMMARY_WINDOW_DAYS calendar days in UTC, today included. */
+export function summaryWindow(now: Date): SummaryWindow {
+  const todayStart = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  const from = new Date(todayStart - (SUMMARY_WINDOW_DAYS - 1) * DAY_MS);
+  const toExclusive = new Date(todayStart + DAY_MS);
+  return { from, toExclusive, fromDay: isoDay(from), toDay: isoDay(new Date(todayStart)) };
+}
+
+/**
+ * Only the counted events are read: event names come from the public ingest route, so made-up
+ * names must not be able to push the real ones past the row limit.
+ */
+export function summaryStatsRequest(window: SummaryWindow): StatsRequest {
+  const events = [...Object.values(SUMMARY_EVENTS), ...WIN_EVENTS];
+  return {
+    from: window.from,
+    toExclusive: window.toExclusive,
+    groupBy: ["event"],
+    metrics: ["count", "wins"],
+    limit: events.length,
+    events,
+  };
+}
+
+/** A count from the store; anything else is an error (a 503), never shown as «0». */
+function countOf(value: StatRow[string] | undefined): number {
+  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return value;
+  throw new Error(`analytics: unexpected count in a stats row: ${String(value)}`);
+}
+
+export function toAudienceSummary(rows: StatRow[], window: SummaryWindow): AudienceSummary {
+  const countFor = (event: string) =>
+    rows.reduce((sum, row) => (row.event === event ? sum + countOf(row.count) : sum), 0);
+  return {
+    from: window.fromDay,
+    to: window.toDay,
+    pageViews: countFor(SUMMARY_EVENTS.pageViews),
+    auctions: countFor(SUMMARY_EVENTS.auctions),
+    bids: countFor(SUMMARY_EVENTS.bids),
+    // The store's own win definition (WIN_EVENTS), not a second one here
+    wins: rows.reduce((sum, row) => sum + countOf(row.wins), 0),
+  };
+}
+
+/**
+ * Reuses one summary for `ttlMs` and for the same UTC day. Concurrent callers share the load in
+ * flight; a failed load is not kept, so the next call tries again.
+ */
+export function createSummaryCache(
+  load: (window: SummaryWindow) => Promise<AudienceSummary>,
+  opts: { ttlMs: number; now?: () => Date },
+): () => Promise<AudienceSummary> {
+  const now = opts.now ?? (() => new Date());
+  let cached: { day: string; expiresAt: number; value: Promise<AudienceSummary> } | undefined;
+
+  return () => {
+    const at = now();
+    const window = summaryWindow(at);
+    if (cached && cached.day === window.toDay && at.getTime() < cached.expiresAt) {
+      return cached.value;
+    }
+    const value = load(window);
+    // Callers share a load in flight, but at most for the cache time (a hung query must not
+    // block the route for good); after a success the cache time starts again
+    const entry = { day: window.toDay, expiresAt: at.getTime() + opts.ttlMs, value };
+    cached = entry;
+    value.then(
+      () => {
+        entry.expiresAt = now().getTime() + opts.ttlMs;
+      },
+      () => {
+        if (cached === entry) cached = undefined;
+      },
+    );
+    return value;
   };
 }
