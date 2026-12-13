@@ -78,6 +78,8 @@ export const EnvSchema = {
     // `_PREVIOUS` is accepted too while rotating; empty there means "no previous secret" (a
     // value cleared after a rotation must not stop the start)
     EDGE_PROXY_SECRET: { type: "string", pattern: "^[0-9a-f]{64}$" },
+    // Bearer token for `GET /metrics` (Prometheus scraper). Unset or empty: no /metrics route
+    METRICS_TOKEN: { type: "string", pattern: "^([0-9a-f]{64})?$" },
     EDGE_PROXY_SECRET_PREVIOUS: { type: "string", pattern: "^([0-9a-f]{64})?$" },
     // The shared demo account `POST /api/auth/demo` signs into without a password. Unset or
     // empty: no demo (an empty value left in the host's settings must not stop the server)

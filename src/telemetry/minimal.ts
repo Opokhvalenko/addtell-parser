@@ -1,9 +1,17 @@
 // The logs API lives in @opentelemetry/api since 1.10 (the separate api-logs package is retired)
-import { logs, metrics, SeverityNumber, trace } from "@opentelemetry/api";
+import {
+  type Counter,
+  type Histogram,
+  logs,
+  type Meter,
+  metrics,
+  SeverityNumber,
+  trace,
+} from "@opentelemetry/api";
 import { getNodeAutoInstrumentations } from "@opentelemetry/auto-instrumentations-node";
 import { defaultResource, resourceFromAttributes } from "@opentelemetry/resources";
 import { NodeSDK } from "@opentelemetry/sdk-node";
-import { SemanticResourceAttributes } from "@opentelemetry/semantic-conventions";
+import { ATTR_URL_QUERY, SemanticResourceAttributes } from "@opentelemetry/semantic-conventions";
 
 let sdk: NodeSDK | null = null;
 
@@ -11,30 +19,43 @@ const SERVICE_NAME = process.env.OTEL_SERVICE_NAME ?? "adtell-backend";
 const SERVICE_VERSION = process.env.npm_package_version ?? "1.0.0";
 const ENV = process.env.NODE_ENV ?? "development";
 
-const meter = metrics.getMeter(SERVICE_NAME, SERVICE_VERSION);
-
-const requestCounter = meter.createCounter("http_requests_total", {
-  description: "Total number of HTTP requests",
-});
-const requestDuration = meter.createHistogram("http_request_duration_ms", {
-  description: "Duration of HTTP requests in milliseconds",
-});
-const dbOperationsCounter = meter.createCounter("db_operations_total", {
-  description: "Total number of database operations",
-});
-const dbOperationDuration = meter.createHistogram("db_operation_duration_ms", {
-  description: "Duration of database operations in milliseconds",
-});
-const fileOperationsCounter = meter.createCounter("file_operations_total", {
-  description: "Total number of file system operations",
-});
-const memoryUsage = meter.createUpDownCounter("memory_usage_bytes", {
-  description: "Memory usage in bytes",
-});
-
+// Logs and traces go through proxies that pick up the SDK once it starts; metrics do not:
+// instruments created before `sdk.start()` stay no-ops for good, so they are made in startMetrics
 const logger = logs.getLogger(SERVICE_NAME, SERVICE_VERSION);
 
-const MEMORY_SAMPLE_INTERVAL_MS = 10_000;
+let instruments: { requests: Counter; requestDuration: Histogram } | undefined;
+
+/** Creates the instruments on `meter`. Called once the SDK has started (tests pass their own). */
+export function startMetrics(
+  meter: Meter,
+  readMemory: () => NodeJS.MemoryUsage = () => process.memoryUsage(),
+): void {
+  instruments = {
+    requests: meter.createCounter("http_requests_total", {
+      description: "Total number of HTTP requests",
+    }),
+    requestDuration: meter.createHistogram("http_request_duration_ms", {
+      description: "Duration of HTTP requests in milliseconds",
+      unit: "ms",
+    }),
+  };
+  // A gauge is read when the metrics are collected: the current value, not a sum of samples
+  meter
+    .createObservableGauge("memory_usage_bytes", { description: "Memory usage", unit: "By" })
+    .addCallback((result) => {
+      const m = readMemory();
+      result.observe(m.heapUsed, { type: "heap_used" });
+      result.observe(m.heapTotal, { type: "heap_total" });
+      result.observe(m.rss, { type: "rss" });
+      result.observe(m.external, { type: "external" });
+    });
+}
+
+/**
+ * Leaves the query string out of the HTTP server span (`url.query`): queries may carry tokens or
+ * personal data. An attribute set to undefined is dropped when the span starts.
+ */
+export const withoutQuery = () => ({ [ATTR_URL_QUERY]: undefined });
 
 /**
  * Where telemetry goes is set with the standard variables: a collector
@@ -74,7 +95,7 @@ export function initializeTelemetry(): void {
       "@opentelemetry/instrumentation-fs": { enabled: false },
       // No fastify entry: the package dropped it (deprecated upstream); plugins/otel.plugin.ts
       // already opens one span per request with the route
-      "@opentelemetry/instrumentation-http": { enabled: true },
+      "@opentelemetry/instrumentation-http": { enabled: true, startIncomingSpanHook: withoutQuery },
       "@opentelemetry/instrumentation-mongodb": { enabled: true },
       "@opentelemetry/instrumentation-pino": { enabled: true },
     }),
@@ -90,17 +111,7 @@ export function initializeTelemetry(): void {
     attributes: { service: SERVICE_NAME, version: SERVICE_VERSION, env: ENV },
   });
 
-  startMemoryMonitoring();
-}
-
-function startMemoryMonitoring(): void {
-  setInterval(() => {
-    const m = process.memoryUsage();
-    memoryUsage.add(m.heapUsed, { type: "heap_used" });
-    memoryUsage.add(m.heapTotal, { type: "heap_total" });
-    memoryUsage.add(m.rss, { type: "rss" });
-    memoryUsage.add(m.external, { type: "external" });
-  }, MEMORY_SAMPLE_INTERVAL_MS).unref();
+  startMetrics(metrics.getMeter(SERVICE_NAME, SERVICE_VERSION));
 }
 
 export function recordRequest(
@@ -109,22 +120,9 @@ export function recordRequest(
   statusCode: number,
   durationMs: number,
 ) {
-  requestCounter.add(1, { method, path, status_code: String(statusCode) });
-  requestDuration.record(durationMs, { method, path, status_code: String(statusCode) });
-}
-
-export function recordDbOperation(
-  operation: string,
-  collection: string,
-  durationMs: number,
-  success: boolean,
-) {
-  dbOperationsCounter.add(1, { operation, collection, success: String(success) });
-  dbOperationDuration.record(durationMs, { operation, collection, success: String(success) });
-}
-
-export function recordFileOperation(operation: string, path: string, success: boolean) {
-  fileOperationsCounter.add(1, { operation, path: path.slice(0, 100), success: String(success) });
+  const attributes = { method, path, status_code: String(statusCode) };
+  instruments?.requests.add(1, attributes);
+  instruments?.requestDuration.record(durationMs, attributes);
 }
 
 export function createCustomTrace(
