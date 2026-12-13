@@ -166,7 +166,7 @@ export async function shutdownTelemetry(): Promise<void> {
   }
 }
 
-process.once("SIGTERM", () => void shutdownTelemetry());
-process.once("SIGINT", () => void shutdownTelemetry());
+// No signal handlers here: src/index.ts owns shutdown and calls shutdownTelemetry() before
+// app.close(), so each runs once
 
 initializeTelemetry();

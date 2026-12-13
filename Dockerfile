@@ -17,21 +17,7 @@ COPY src ./src
 # Output folder for the Tailwind CSS of the server-rendered pages
 RUN mkdir -p public/assets
 
-# Tailwind config for the server-rendered templates when the repository has none
-RUN [ -f tailwind.config.js ] || cat > tailwind.config.js <<'EOF'
-/** auto-generated in Docker build if missing */
-export default {
-  content: [
-    "./src/modules/adserver/ssr/templates/**/*.html",
-    "./src/ssr/**/*.{html,ts,tsx,js,jsx}",
-    "./src/**/*.{ts,tsx,js,jsx}"
-  ],
-  theme: { extend: {} },
-  plugins: [],
-};
-EOF
-
-# Build (tsc + tailwind)
+# Build (tsc + tailwind; Tailwind v4 finds its sources through `@source` in src/ssr/embed.css)
 RUN npm run build
 
 # The SSR templates are read at runtime from dist

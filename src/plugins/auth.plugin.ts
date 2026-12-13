@@ -1,9 +1,6 @@
 import fp from "fastify-plugin";
 import authRoutes from "../modules/auth/routes.js";
-import { ensureTtlIndex } from "../utils/mongo-ttl.js";
-
-/** MongoDB removes a refresh token this long after it expires (the TTL monitor runs every 60 s). */
-const EXPIRED_TOKEN_GRACE_SECONDS = 1;
+import { ensureTtlIndex, REFRESH_TOKEN_TTL } from "../utils/mongo-ttl.js";
 
 export default fp(
   async (app) => {
@@ -11,11 +8,9 @@ export default fp(
     // attempts anyone can make on an account
     await app.register(authRoutes, { prefix: "/api/auth" });
 
-    // Expired refresh tokens were only removed when the same user signed in again; accounts that
-    // never return kept theirs for good
     app.addHook("onReady", async () => {
       try {
-        await ensureTtlIndex(app, "RefreshToken", "expiresAt", EXPIRED_TOKEN_GRACE_SECONDS);
+        await ensureTtlIndex(app.prisma, REFRESH_TOKEN_TTL);
       } catch (err) {
         app.log.error({ err }, "auth: could not ensure the refresh token TTL index");
       }

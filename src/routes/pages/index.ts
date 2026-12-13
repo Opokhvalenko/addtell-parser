@@ -4,11 +4,8 @@ import "@fastify/jwt";
 
 type JwtUser = { id: string; email: string };
 
-type CfgExtra = { APP_ORIGIN?: string };
-
 const pagesRoutes: FastifyPluginAsync = async (app) => {
-  const cfg = app.config as typeof app.config & CfgExtra;
-  const CLIENT_ORIGIN = cfg.APP_ORIGIN || process.env.APP_ORIGIN || "http://localhost:5173";
+  const CLIENT_ORIGIN = app.config.APP_ORIGIN || "http://localhost:5173";
 
   const redirectToLogin = (req: FastifyRequest, reply: FastifyReply) => {
     const clean = (req.raw.url ?? req.url).split("?")[0] || "/";

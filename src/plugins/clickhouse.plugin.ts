@@ -2,9 +2,6 @@ import { type ClickHouseClient, createClient } from "@clickhouse/client";
 import type { FastifyPluginAsync } from "fastify";
 import fp from "fastify-plugin";
 
-const CONNECT_TIMEOUT_MS = Number(process.env.CLICKHOUSE_CONNECT_TIMEOUT_MS ?? 3000);
-const PING_TIMEOUT_MS = Number(process.env.CLICKHOUSE_PING_TIMEOUT_MS ?? 2000);
-
 function withTimeout<T>(p: Promise<T>, ms: number, label: string) {
   return new Promise<T>((resolve, reject) => {
     const t = setTimeout(() => reject(new Error(`${label} timeout after ${ms}ms`)), ms);
@@ -39,7 +36,7 @@ const plugin: FastifyPluginAsync = async (app) => {
 
   const clientOptions: CHOptions = {
     url,
-    request_timeout: CONNECT_TIMEOUT_MS,
+    request_timeout: app.config.CLICKHOUSE_CONNECT_TIMEOUT_MS,
   };
   if (username) clientOptions.username = username;
   if (password) clientOptions.password = password;
@@ -57,7 +54,7 @@ const plugin: FastifyPluginAsync = async (app) => {
   });
 
   try {
-    await withTimeout(client.ping(), PING_TIMEOUT_MS, "clickhouse.ping");
+    await withTimeout(client.ping(), app.config.CLICKHOUSE_PING_TIMEOUT_MS, "clickhouse.ping");
     app.log.info({ url }, "ClickHouse connected");
   } catch (err) {
     app.log.warn({ err, url }, "[clickhouse] ping failed — degraded mode");

@@ -1,5 +1,7 @@
 /* tw-embed.css (Tailwind v4) */
-@import "tailwindcss";
+/* source(none): only the @source paths below are scanned, never the rest of the repository, so
+   the local, CI and Docker builds produce the same file (CI compares it with the committed one) */
+@import "tailwindcss" source(none);
 @plugin "@tailwindcss/forms";
 @plugin "@tailwindcss/typography";
 
@@ -8,9 +10,8 @@
   &:where([data-theme='dark'], [data-theme='dark'] *)
 );
 
-@source "../**/create-lineitem.{html,htm}"
-        "../**/*create-lineitem*.{html,js,ts}"
-        "./**/*.{ts,tsx,js,jsx,html}";
+/* One path per @source: the server-rendered page (template + the code that fills it) */
+@source "../modules/adserver/ssr";
 
 @layer base {
   :host { color-scheme: light dark; }
