@@ -53,10 +53,8 @@ COPY --from=builder /app/package*.json ./
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/prisma ./prisma
-# Written at runtime (uploaded creatives, the feeds manifest): owned by the app user
+# Written at runtime (the feeds manifest): owned by the app user
 COPY --from=builder --chown=node:node /app/public ./public
-RUN mkdir -p /app/uploads/creatives && chown -R node:node /app/uploads
-VOLUME ["/app/uploads"]
 
 # Not root: a bug in the app or a dependency cannot change the image or the system
 USER node

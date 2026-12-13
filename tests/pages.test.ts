@@ -40,6 +40,25 @@ describe("server-rendered line-item form", () => {
     assert.match(head, new RegExp(`<link rel="stylesheet" href="${TAILWIND_CSS}`));
   });
 
+  test("shows the server's image size limit and checks it before sending", async () => {
+    const register = await app.inject({
+      method: "POST",
+      url: "/api/auth/register",
+      payload: { email: "limit@example.com", password: "password-123" },
+    });
+    const token = register.cookies.find((c) => c.name === "token")?.value ?? "";
+    const res = await app.inject({
+      method: "GET",
+      url: "/create-lineitem",
+      headers: { cookie: `token=${token}` },
+    });
+    assert.equal(res.statusCode, 200);
+    const limit = app.config.MAX_CREATIVE_IMAGE_BYTES;
+    assert.match(res.body, new RegExp(`up to ${Math.floor(limit / 1024)} KB`));
+    assert.match(res.body, new RegExp(`data-max-bytes="${limit}"`));
+    assert.doesNotMatch(res.body, /%%MAX_IMAGE/);
+  });
+
   test("the stylesheet it links is served", async () => {
     const res = await app.inject({ method: "GET", url: TAILWIND_CSS });
     assert.equal(res.statusCode, 200);

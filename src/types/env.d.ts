@@ -10,7 +10,6 @@ declare namespace NodeJS {
     APP_ORIGIN?: string;
     CORS_ORIGINS?: string;
     DATABASE_URL?: string;
-    UPLOADS_DIR?: string;
     DEFAULT_FEED_URL?: string;
   }
 }

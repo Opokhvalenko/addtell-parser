@@ -238,8 +238,8 @@
             </div>
 
             <div>
-              <label class="block text-sm font-medium mb-2">Creative file (PNG/JPG/GIF, optional)</label>
-              <input id="file" name="creative" type="file" accept="image/*"
+              <label class="block text-sm font-medium mb-2">Creative file (PNG, JPEG, GIF or WebP, up to %%MAX_IMAGE_KB%% KB, optional)</label>
+              <input id="file" name="creative" type="file" accept="image/png,image/jpeg,image/gif,image/webp" data-max-bytes="%%MAX_IMAGE_BYTES%%"
                      class="mt-1 w-full file:bg-gray-600 file:border-0 file:rounded file:px-3 file:py-1 file:text-white file:hover:bg-gray-500 file:transition-colors" />
               <div id="preview" class="mt-3 hidden">
                 <img alt="preview" class="max-h-40 rounded-lg border border-gray-300 dark:border-slate-600" />
@@ -361,7 +361,8 @@
 
         if (!f) { previewBox.classList.add('hidden'); return; }
         if (!f.type.startsWith('image/')) { fileInput.value=''; err('creative','File must be an image.'); return; }
-        if (f.size > 10 * 1024 * 1024) { fileInput.value=''; err('creative','File is too large (max 10MB).'); return; }
+        const maxBytes = Number(fileInput.dataset.maxBytes);
+        if (f.size > maxBytes) { fileInput.value=''; previewBox.classList.add('hidden'); err('creative',`File is too large (max ${Math.floor(maxBytes / 1024)} KB).`); return; }
 
         const url = URL.createObjectURL(f);
         previewImg.onload = () => {

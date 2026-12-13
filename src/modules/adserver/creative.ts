@@ -1,18 +1,16 @@
 import { randomUUID } from "node:crypto";
-import { rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
 import { imageSize } from "image-size";
 import DOMPurify from "isomorphic-dompurify";
-import { ensureUploadsDir } from "../../utils/uploads.js";
 import { makeRoomForCreative } from "./service/quota.js";
 
 /**
  * Ad creatives come from any registered user and end up on other people's pages, so:
  * - HTML is reduced to a small allowlist (no scripts, iframes, forms, SVG, event handlers,
  *   `javascript:`/`data:` links) and is stored only in the database, never as a file;
- * - images are identified by their bytes, not by the client's file name or MIME type, and get a
- *   server-generated file name (no path from user input ever reaches the file system);
+ * - images are identified by their bytes, not by the client's file name or MIME type, and are
+ *   stored in the database under a random key (the free host's disk is wiped on every deploy,
+ *   and no user input ever reaches the file system);
  * - an existing creative can be reused only by its owner.
  * Rendering is additionally isolated in a sandboxed iframe on the frontend.
  */
@@ -44,14 +42,33 @@ const SAFE_URI = /^(?:https?:|data:image\/(?:png|jpe?g|gif|webp);base64,)/i;
 
 export const MAX_CREATIVE_HTML_LENGTH = 20_000;
 
-const IMAGE_TYPES: Record<string, { ext: string; mime: string }> = {
-  png: { ext: ".png", mime: "image/png" },
-  jpg: { ext: ".jpg", mime: "image/jpeg" },
-  gif: { ext: ".gif", mime: "image/gif" },
-  webp: { ext: ".webp", mime: "image/webp" },
+const IMAGE_TYPES: Record<string, { mime: string }> = {
+  png: { mime: "image/png" },
+  jpg: { mime: "image/jpeg" },
+  gif: { mime: "image/gif" },
+  webp: { mime: "image/webp" },
 };
 
 const OBJECT_ID = /^[a-f0-9]{24}$/i;
+
+/** Public path of a stored image; relative, so the site reaches it through its `/api/*` rewrite. */
+export const CREATIVE_IMAGE_PATH = "/api/creative-images/";
+
+export function creativeImageUrl(key: string): string {
+  return `${CREATIVE_IMAGE_PATH}${key}`;
+}
+
+/**
+ * Whether a creative can be shown: HTML, or an image stored in the database. Image creatives
+ * from before that point at files on the old disk, which no longer exist.
+ */
+export function isServableCreative(creative: {
+  html?: string | null;
+  url?: string | null;
+}): boolean {
+  if (creative.html) return true;
+  return Boolean(creative.url?.startsWith(CREATIVE_IMAGE_PATH));
+}
 
 export function sanitizeCreativeHtml(html: string): string {
   return DOMPurify.sanitize(html, {
@@ -99,29 +116,30 @@ export async function resolveCreative(app: FastifyInstance, input: CreativeInput
   if (input.image) {
     const image = detectImage(input.image);
     if (!image) throw app.httpErrors.badRequest("Creative must be a PNG, JPEG, GIF or WebP image");
-    // Before the file is written: a refused upload must not leave a file behind
     await makeRoomForCreative(app, input.ownerId);
-    const filename = `${randomUUID()}${image.ext}`;
-    const path = join(await ensureUploadsDir(app), filename);
-    await writeFile(path, input.image);
-    try {
-      const created = await app.prisma.creative.create({
-        data: {
-          ownerId: input.ownerId,
-          filename,
-          url: `/uploads/creatives/${filename}`,
-          mime: image.mime,
-          width: image.width,
-          height: image.height,
+    const key = randomUUID();
+    // One nested write = one transaction: a creative never exists without its image
+    const created = await app.prisma.creative.create({
+      data: {
+        ownerId: input.ownerId,
+        filename: "",
+        url: creativeImageUrl(key),
+        mime: image.mime,
+        width: image.width,
+        height: image.height,
+        image: {
+          create: {
+            key,
+            mime: image.mime,
+            size: input.image.length,
+            // Prisma types Bytes as a Uint8Array over a plain ArrayBuffer (a Buffer may be pooled)
+            data: new Uint8Array(input.image),
+          },
         },
-        select: { id: true },
-      });
-      return created.id;
-    } catch (error) {
-      // No row points at the file: nothing could ever delete it later
-      await rm(path, { force: true });
-      throw error;
-    }
+      },
+      select: { id: true },
+    });
+    return created.id;
   }
 
   if (input.html !== undefined) {

@@ -47,7 +47,6 @@ services:
       NODE_ENV: ${NODE_ENV:-development}
       PORT: ${PORT:-3000}
       HOST: 0.0.0.0
-      UPLOADS_DIR: /app/uploads
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       APP_ORIGIN: ${APP_ORIGIN:?set-in-.env}
       DATABASE_URL: ${DATABASE_URL:?set-in-.env}
@@ -61,7 +60,6 @@ services:
 
     ports: ["3000:3000"]
     volumes:
-      - ./uploads:/app/uploads
       - ./public:/app/public
     user: "node"
     read_only: true

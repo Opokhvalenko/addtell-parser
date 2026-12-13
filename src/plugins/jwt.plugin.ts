@@ -65,10 +65,10 @@ export default fp(
     }
     /**
      * Deny by default: every route needs a valid access token unless it is marked
-     * `config: { public: true }`. The only other exceptions are the static file mounts
+     * `config: { public: true }`. The only other exceptions are the static file mount
      * (public assets by design — a missing file answers 404) and the API docs.
      */
-    const PUBLIC_STATIC_ROUTES = new Set(["/public/*", "/uploads/*"]);
+    const PUBLIC_STATIC_ROUTES = new Set(["/public/*"]);
     const DOCS_ROUTE = "/docs";
     const isDocsRoute = (route: string) =>
       route === DOCS_ROUTE || route.startsWith(`${DOCS_ROUTE}/`);
