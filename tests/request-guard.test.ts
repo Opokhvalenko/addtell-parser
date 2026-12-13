@@ -47,7 +47,6 @@ describe("request guard", () => {
 
   test("protected routes answer 401 without a session", async () => {
     for (const [method, url] of [
-      ["GET", "/metrics"],
       ["POST", "/api/ads/lineitems"],
       ["POST", "/api/adserver/line-items"],
       ["GET", "/api/auth/me"],

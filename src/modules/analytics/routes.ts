@@ -21,7 +21,11 @@ import {
 import { type AnalyticsStore, clickhouseStore, mongoStore } from "./store.js";
 
 const DAY_SECONDS = 86_400;
-/** Per client IP; one request carries up to 100 events, the frontend flushes every ~1.5 s. */
+/**
+ * Per client IP. The frontend flushes up to 50 events every 1.5 s (40 requests/min per tab), but
+ * a full queue is sent at once, retries count again, and several tabs share one address; a
+ * beacon on page hide cannot see a 429, so those events would be lost. 120 = three tabs.
+ */
 const EVENTS_RATE_LIMIT = { max: 120, timeWindow: "1 minute" };
 /** Per client IP. The cache, not this limit, bounds the database load. */
 const SUMMARY_RATE_LIMIT = { max: 60, timeWindow: "1 minute" };
@@ -63,7 +67,8 @@ export default fp(
       status: "ok",
     }));
 
-    // Signed-in users only: aggregated over the whole site
+    // Signed-in users only: aggregated over the whole site (the public demo dashboard). Ingest is
+    // public and unsigned, so these are demo-traffic numbers, not audited ones
     app.get<{ Querystring: StatsQueryString }>(
       "/api/analytics/stats",
       { schema: { querystring: StatsQuerySchema } },
@@ -83,7 +88,8 @@ export default fp(
       { ttlMs: app.config.ANALYTICS_SUMMARY_CACHE_MS },
     );
 
-    // Public: totals of the last 30 days for the Advertise page (no per-visitor data)
+    // Public: totals of the last 30 days for the Advertise page (no per-visitor data). Built from
+    // the public ingest, so the page labels them demo traffic
     app.get(
       "/api/analytics/summary",
       {

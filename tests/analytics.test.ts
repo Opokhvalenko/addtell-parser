@@ -10,6 +10,10 @@ import { closeTestApp, createTestApp, stubQuery } from "./setup.js";
 const RETENTION_SECONDS = 30 * 86_400;
 const FREQUENCY_WINDOW_SECONDS = 24 * 3600;
 const EVENTS_PER_MINUTE = 120;
+/** The frontend's batch size (`BATCH_MAX` in adtell-react-app `modules/analytics.module.js`). */
+const FE_BATCH_MAX = 50;
+/** The frontend's soft byte limit per request (`SOFT_PAYLOAD_LIMIT`, same file). */
+const FE_SOFT_PAYLOAD_BYTES = 32 * 1024;
 const OVERSIZED_BODY_BYTES = 300 * 1024;
 const WRITE_DELAY_MS = 5;
 
@@ -109,6 +113,18 @@ describe("analytics", () => {
         assert.equal(await app.prisma.analyticsEvent.count(), 0);
       });
     }
+
+    test("takes a full frontend batch, and not one event more", async () => {
+      const batch = Array.from({ length: FE_BATCH_MAX }, (_, i) => ({
+        ...won(1.25),
+        page: `https://adtell-react-app.vercel.app/news/${i}`,
+        adUnitCode: "top-banner",
+        cur: "USD",
+      }));
+      assert.ok(JSON.stringify(batch).length < FE_SOFT_PAYLOAD_BYTES);
+      assert.equal((await events(batch)).statusCode, 204);
+      assert.equal((await events([...batch, won(1)])).statusCode, 400);
+    });
 
     test("rejects an oversized body before parsing it", async () => {
       const res = await events([{ event: "pageLoad", page: "a".repeat(OVERSIZED_BODY_BYTES) }]);

@@ -31,6 +31,9 @@ services:
         sync: false
       - key: EDGE_PROXY_SECRET_PREVIOUS
         sync: false
+      # Bearer token for GET /metrics (64 hex characters). Unset: the route does not exist
+      - key: METRICS_TOKEN
+        sync: false
       # The site's origin: CORS and cookies depend on it
       - key: APP_ORIGIN
         sync: false

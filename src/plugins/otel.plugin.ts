@@ -14,16 +14,9 @@ import {
   logWithContext,
   recordRequest,
 } from "../telemetry/index.js";
+import { methodLabel, pathOf, routeLabel, userAgentOf } from "../telemetry/labels.js";
 
 type ReqWithOtel = FastifyRequest & { __span?: Span; __t0?: number; __ctx?: OtelContext };
-
-function getRoute(req: FastifyRequest): string {
-  const r = req as FastifyRequest & {
-    routeOptions?: { url?: string };
-    routerPath?: string;
-  };
-  return r.routeOptions?.url ?? r.routerPath ?? req.url;
-}
 
 export default fp(
   async (app: FastifyInstance) => {
@@ -33,8 +26,8 @@ export default fp(
       req.__t0 = performance.now();
       const span = createCustomTrace("http_request", {
         "http.method": req.method,
-        "http.target": req.url,
-        user_agent: req.headers["user-agent"] ?? "unknown",
+        "http.target": pathOf(req.url),
+        user_agent: userAgentOf(req.headers["user-agent"]),
       }) as Span;
       req.__span = span;
 
@@ -43,18 +36,18 @@ export default fp(
 
     app.addHook("onResponse", async (req: ReqWithOtel, reply: FastifyReply) => {
       const dur = req.__t0 ? performance.now() - req.__t0 : 0;
-      const route = getRoute(req);
+      const route = routeLabel(req);
 
-      recordRequest(req.method, route, reply.statusCode, dur);
+      recordRequest(methodLabel(req.method), route, reply.statusCode, dur);
 
       context.with(req.__ctx ?? context.active(), () => {
         logWithContext("info", "HTTP request completed", {
           method: req.method,
-          url: req.url,
+          url: pathOf(req.url),
           route,
           status_code: reply.statusCode,
           duration_ms: Math.round(dur),
-          user_agent: req.headers["user-agent"],
+          user_agent: userAgentOf(req.headers["user-agent"]),
         });
       });
 
@@ -75,8 +68,8 @@ export default fp(
       context.with(req.__ctx ?? context.active(), () => {
         logWithContext("error", "HTTP request failed", {
           method: req.method,
-          url: req.url,
-          route: getRoute(req),
+          url: pathOf(req.url),
+          route: routeLabel(req),
           error_message: err.message,
           error_stack: err.stack,
         });

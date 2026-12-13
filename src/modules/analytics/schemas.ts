@@ -4,7 +4,8 @@
  * a request outside these limits is a 400 instead of something stored or kept in memory.
  */
 
-export const MAX_EVENTS_PER_REQUEST = 100;
+/** = the frontend's batch size (`BATCH_MAX` in adtell-react-app `modules/analytics.module.js`). */
+export const MAX_EVENTS_PER_REQUEST = 50;
 export const EVENTS_BODY_LIMIT_BYTES = 256 * 1024;
 export const MAX_CPM = 1000;
 export const MAX_STATS_RANGE_DAYS = 90;
