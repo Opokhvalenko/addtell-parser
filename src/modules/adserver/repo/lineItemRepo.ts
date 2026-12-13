@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import { isServableCreative } from "../creative.js";
 
 /**
  * Line items one bid may choose from: no more than this, highest price first. Geo, floor and
@@ -13,6 +14,8 @@ export function lineItemRepo(app: FastifyInstance) {
      * Active line items of the given owners only (no owners: nothing to serve), each with its
      * creative. MongoDB has no foreign keys: a delete racing a create can leave a line item whose
      * creative is gone. Such an item is skipped; Prisma's `include` would throw (a 500 per bid).
+     * Items whose creative cannot be shown (an image from the old disk) are skipped too, before
+     * the pick, so they never hide a valid ad of the same size.
      */
     findCandidates: async (opts: { size: string; adType: string; ownerIds: readonly string[] }) => {
       const items = await app.prisma.lineItem.findMany({
@@ -32,7 +35,7 @@ export function lineItemRepo(app: FastifyInstance) {
       const byId = new Map(creatives.map((creative) => [creative.id, creative]));
       return items.flatMap((item) => {
         const creative = byId.get(item.creativeId);
-        return creative ? [{ ...item, creative }] : [];
+        return creative && isServableCreative(creative) ? [{ ...item, creative }] : [];
       });
     },
   };

@@ -35,5 +35,5 @@ lerna-debug.log*
 
 public/ads/feeds.json
 
-/uploads/*
-!/uploads/.gitkeep
+# Left over from the old disk storage of images (now in the database)
+/uploads/

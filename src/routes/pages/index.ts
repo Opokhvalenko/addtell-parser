@@ -26,7 +26,10 @@ const pagesRoutes: FastifyPluginAsync = async (app) => {
   const renderCreate = async (req: FastifyRequest, reply: FastifyReply) => {
     if (!(await ensureAuth(req, reply))) return;
     const email = (req.user as JwtUser | undefined)?.email ?? "";
-    const html = renderCreateLineItem({ user: { email } });
+    const html = renderCreateLineItem({
+      user: { email },
+      maxImageBytes: app.config.MAX_CREATIVE_IMAGE_BYTES,
+    });
     reply.header("cache-control", "no-store").type("text/html").send(html);
   };
 

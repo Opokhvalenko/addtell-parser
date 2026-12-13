@@ -1,19 +1,11 @@
 import { strict as assert } from "node:assert";
-import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
 import { after, before, beforeEach, describe, test } from "node:test";
 import type { FastifyInstance } from "fastify";
 import { detectImage, sanitizeCreativeHtml } from "../src/modules/adserver/creative.js";
+import { multipart, PNG_1X1 } from "./multipart.js";
 import { closeTestApp, createTestApp } from "./setup.js";
 
-/** A valid 1×1 PNG. */
-const PNG_1X1 = Buffer.from(
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
-  "base64",
-);
 const HTML_BYTES = Buffer.from("<html><script>alert(1)</script></html>");
-const UPLOADS = join(process.cwd(), "uploads", "creatives");
-const BOUNDARY = "----adtell-test-boundary";
 
 let app: FastifyInstance;
 
@@ -46,40 +38,12 @@ describe("sanitizeCreativeHtml", () => {
 
 describe("detectImage", () => {
   test("recognises a PNG by its bytes", () => {
-    assert.equal(detectImage(PNG_1X1)?.ext, ".png");
+    assert.equal(detectImage(PNG_1X1)?.mime, "image/png");
   });
   test("rejects HTML regardless of the file name it came with", () => {
     assert.equal(detectImage(HTML_BYTES), null);
   });
 });
-
-function multipart(
-  fields: Record<string, string>,
-  file?: { name: string; type: string; bytes: Buffer },
-) {
-  const parts: Buffer[] = [];
-  for (const [name, value] of Object.entries(fields)) {
-    parts.push(
-      Buffer.from(
-        `--${BOUNDARY}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`,
-      ),
-    );
-  }
-  if (file) {
-    parts.push(
-      Buffer.from(
-        `--${BOUNDARY}\r\nContent-Disposition: form-data; name="creative"; filename="${file.name}"\r\nContent-Type: ${file.type}\r\n\r\n`,
-      ),
-      file.bytes,
-      Buffer.from("\r\n"),
-    );
-  }
-  parts.push(Buffer.from(`--${BOUNDARY}--\r\n`));
-  return {
-    payload: Buffer.concat(parts),
-    headers: { "content-type": `multipart/form-data; boundary=${BOUNDARY}` },
-  };
-}
 
 async function signIn(email: string): Promise<string> {
   const res = await app.inject({
@@ -132,14 +96,12 @@ describe("creative routes", () => {
     assert.equal(res.statusCode, 400);
   });
 
-  test("a path in the name never reaches the file system (HTML is stored only in the DB)", async () => {
-    await mkdir(UPLOADS, { recursive: true });
-    const before = await readdir(UPLOADS);
+  test("a path in the name is only a name (HTML is stored only in the DB)", async () => {
     const res = await lineItem(alice, { name: "../../../evil", html: "<b>ad</b>" });
     assert.equal(res.statusCode, 201);
-    assert.deepEqual(await readdir(UPLOADS), before);
     const creative = await app.prisma.creative.findFirst();
     assert.equal(creative?.filename, "");
+    assert.equal(creative?.url, "");
   });
 
   test("someone else's creative cannot be reused; an invalid id gives the same 404", async () => {
@@ -158,7 +120,7 @@ describe("creative routes", () => {
     assert.equal(res.statusCode, 400);
   });
 
-  test("the form route parses multipart (no 415) and stores a real image under a server name", async () => {
+  test("the form route parses multipart (no 415) and ignores the client's file name", async () => {
     const form = multipart(
       { name: "Image ad", sizes: "300x250", adType: "banner" },
       { name: "../../evil.png", type: "image/png", bytes: PNG_1X1 },
@@ -171,34 +133,8 @@ describe("creative routes", () => {
     });
     assert.equal(res.statusCode, 201);
     const creative = await app.prisma.creative.findFirst();
-    assert.match(creative?.filename ?? "", /^[0-9a-f-]{36}\.png$/);
-    await rm(join(UPLOADS, creative?.filename ?? "missing"), { force: true });
-  });
-
-  test("deleting an image ad removes the uploaded file too", async () => {
-    const form = multipart(
-      { name: "Image ad", sizes: "300x250", adType: "banner" },
-      { name: "ad.png", type: "image/png", bytes: PNG_1X1 },
-    );
-    const created = await app.inject({
-      method: "POST",
-      url: "/api/ads/lineitems",
-      headers: { ...form.headers, cookie: alice },
-      payload: form.payload,
-    });
-    assert.equal(created.statusCode, 201);
-    const filename = (await app.prisma.creative.findFirst())?.filename ?? "missing";
-    assert.ok((await readdir(UPLOADS)).includes(filename), "file stored");
-
-    const { id } = created.json() as { id: string };
-    const deleted = await app.inject({
-      method: "DELETE",
-      url: `/api/adserver/line-items/${id}`,
-      headers: { cookie: alice },
-    });
-    assert.equal(deleted.statusCode, 204);
-    assert.ok(!(await readdir(UPLOADS)).includes(filename), "file removed");
-    assert.equal(await app.prisma.creative.count(), 0);
+    assert.equal(creative?.filename, "");
+    assert.doesNotMatch(creative?.url ?? "", /evil/);
   });
 
   test("HTML disguised as an image (name and MIME say PNG) is rejected", async () => {
@@ -214,24 +150,5 @@ describe("creative routes", () => {
     });
     assert.equal(res.statusCode, 400);
     assert.equal(await app.prisma.creative.count(), 0);
-  });
-
-  test("/uploads serves only images, with nosniff and a sandbox CSP", async () => {
-    await mkdir(UPLOADS, { recursive: true });
-    const htmlFile = join(UPLOADS, "left-over.html");
-    const pngFile = join(UPLOADS, "served.png");
-    await writeFile(htmlFile, "<script>alert(1)</script>");
-    await writeFile(pngFile, PNG_1X1);
-    try {
-      const html = await app.inject({ method: "GET", url: "/uploads/creatives/left-over.html" });
-      assert.notEqual(html.statusCode, 200);
-      const png = await app.inject({ method: "GET", url: "/uploads/creatives/served.png" });
-      assert.equal(png.statusCode, 200);
-      assert.equal(png.headers["x-content-type-options"], "nosniff");
-      assert.match(String(png.headers["content-security-policy"]), /sandbox/);
-    } finally {
-      await rm(htmlFile, { force: true });
-      await rm(pngFile, { force: true });
-    }
   });
 });

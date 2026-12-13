@@ -69,7 +69,7 @@ function formToBody(fields: Record<string, string | undefined>): Record<string, 
 
 const routes: FastifyPluginAsync = async (app) => {
   const lineItemBody = lineItemBodySchema(app.config.MAX_LINE_ITEM_CPM);
-  // Creations write to the database (and to disk for images): a lower limit than reads
+  // Creations write to the database (images included): a lower limit than reads
   const createLimit = { max: app.config.AD_CREATE_RATE_LIMIT_MAX, timeWindow: CREATE_WINDOW };
   const ownerOf = (req: FastifyRequest) => (req.user as { id: string }).id;
 

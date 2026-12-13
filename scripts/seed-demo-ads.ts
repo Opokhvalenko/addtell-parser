@@ -11,8 +11,8 @@ import { PrismaClient } from "@prisma/client";
 import { hash } from "argon2";
 import { assertDemoIsNotOperator, publicOwnerEmails } from "../src/config/accounts.js";
 import { sanitizeCreativeHtml } from "../src/modules/adserver/creative.js";
+import { assertWritableDatabase, failWith } from "./lib/database-target.js";
 
-const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const DEMO_CPM = 1;
 const NAME_PREFIX = "AdTell demo";
 
@@ -35,24 +35,14 @@ function demoHtml(w: number, h: number, color: string): string {
   ].join("");
 }
 
+const SCRIPT = "seed-demo-ads";
+// A declaration, not an arrow: TypeScript narrows only after calls to declared `never` functions
 function fail(message: string): never {
-  process.stderr.write(`seed-demo-ads: ${message}\n`);
-  process.exit(1);
+  return failWith(SCRIPT, message);
 }
 
 async function main(): Promise<void> {
-  const url = process.env.DATABASE_URL;
-  if (!url) fail("DATABASE_URL is not set");
-  let host: string;
-  try {
-    host = new URL(url).hostname;
-  } catch {
-    fail("DATABASE_URL is not a valid URL");
-  }
-  // The local .env may point at production: writing there needs an explicit flag
-  if (!LOCAL_HOSTS.has(host) && !process.argv.includes("--yes")) {
-    fail("the database is not local; run again with --yes to write to it");
-  }
+  assertWritableDatabase(SCRIPT);
 
   // Same parsing and the same demo/operator rule as the server
   const accounts = {

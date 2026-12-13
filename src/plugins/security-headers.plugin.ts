@@ -1,6 +1,13 @@
 import fp from "fastify-plugin";
 
-const UPLOADS_CSP = "default-src 'none'; img-src 'self'; sandbox";
+/** An uploaded ad image: even a mislabelled one can never run as a page on the API origin. */
+const IMAGE_CSP = "default-src 'none'; img-src 'self'; sandbox";
+const IMAGE_ROUTE = "/api/creative-images/:key";
+/**
+ * A key never changes its bytes, but an owner may delete the ad: a day bounds how long a
+ * deleted image can still be served from a browser or proxy cache.
+ */
+const IMAGE_CACHE = "public, max-age=86400";
 
 /** JSON, redirects, files: such a response may load or run nothing, and nothing may frame it. */
 const API_CSP = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
@@ -50,9 +57,8 @@ export default fp(
       const isDocs = request.url.startsWith("/docs");
       const isHtml = String(reply.getHeader("content-type") ?? "").startsWith("text/html");
 
-      // Uploaded creatives: even a mislabelled file can never run as a page on the API origin
-      const isUpload = request.routeOptions?.url === "/uploads/*";
-      const csp = isUpload ? UPLOADS_CSP : isDocs ? docsCsp : isHtml ? pageCsp : API_CSP;
+      const isImage = request.routeOptions?.url === IMAGE_ROUTE;
+      const csp = isImage ? IMAGE_CSP : isDocs ? docsCsp : isHtml ? pageCsp : API_CSP;
       reply.header("Content-Security-Policy", csp);
 
       if (csp === API_CSP || frameAncestors === "'none'") {
@@ -95,13 +101,19 @@ export default fp(
       );
       reply.header("X-DNS-Prefetch-Control", "off");
 
-      if (request.url.startsWith("/api/")) {
+      // Ad images (and only them, of the API) may be cached; an error answer never is
+      if (isImage && reply.statusCode === 200) {
+        reply.header("Cache-Control", IMAGE_CACHE);
+      } else if (request.url.startsWith("/api/")) {
         reply.header("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
         reply.header("Pragma", "no-cache");
         reply.header("Expires", "0");
       }
 
-      if (!isTwEmbedCss && !isDocs) {
+      if (isImage) {
+        // The ad is drawn in a sandboxed frame, an opaque origin: same-origin would block it
+        reply.header("Cross-Origin-Resource-Policy", "cross-origin");
+      } else if (!isTwEmbedCss && !isDocs) {
         reply.header("Cross-Origin-Resource-Policy", "same-origin");
       }
     });

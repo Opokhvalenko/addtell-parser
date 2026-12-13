@@ -11,7 +11,6 @@ export const EnvSchema = {
     SWAGGER_ENABLE: { type: "string" },
     SWAGGER_UI: { type: "string" },
 
-    UPLOADS_DIR: { type: "string", default: "./uploads" },
     DATABASE_URL: { $ref: "#/$defs/url" },
     DEFAULT_FEED_URL: { $ref: "#/$defs/url", default: "https://example.com/feed" },
     JWT_SECRET: { type: "string", minLength: 32 },
@@ -89,6 +88,8 @@ export const EnvSchema = {
     MAX_LINE_ITEM_CPM: { type: "number", exclusiveMinimum: 0, maximum: 10000, default: 100 },
     MAX_LINE_ITEMS_PER_USER: { type: "integer", minimum: 1, maximum: 1000, default: 20 },
     MAX_CREATIVES_PER_USER: { type: "integer", minimum: 1, maximum: 1000, default: 20 },
+    // Largest uploaded image in bytes: images are stored in the database (free Atlas tier, 512 MB)
+    MAX_CREATIVE_IMAGE_BYTES: { type: "integer", minimum: 1024, maximum: 1048576, default: 204800 },
     // Line item creations per client address per minute
     AD_CREATE_RATE_LIMIT_MAX: { type: "integer", minimum: 1, default: 10 },
     // Registrations per client address per day (kept in memory: a restart resets the count)

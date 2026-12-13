@@ -1,4 +1,5 @@
 import fp from "fastify-plugin";
+import imageRoutes from "../modules/adserver/image-routes.js";
 import adserverRoutes from "../modules/adserver/routes.js";
 import { ensureTtlIndex } from "../utils/mongo-ttl.js";
 
@@ -7,6 +8,7 @@ const HOUR_SECONDS = 3600;
 export default fp(
   async (app) => {
     await app.register(adserverRoutes, { prefix: "/api" });
+    await app.register(imageRoutes, { prefix: "/api" });
 
     // Every anonymous /api/bid stores an impression; only the frequency window is ever read
     app.addHook("onReady", async () => {

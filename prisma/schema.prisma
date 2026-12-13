@@ -76,8 +76,23 @@ model Creative {
   createdAt DateTime @default(now())
 
   lineItems LineItem[]
+  image     CreativeImage?
 
   @@index([ownerId])
+}
+
+/// The bytes of an uploaded image creative. Kept apart from Creative so that the bid query,
+/// which loads whole Creative rows, never reads image data.
+model CreativeImage {
+  id         String   @id @default(auto()) @map("_id") @db.ObjectId
+  /// Random UUID v4 that names the image in its public URL (not the database id).
+  key        String   @unique
+  creativeId String   @unique @db.ObjectId
+  creative   Creative @relation(fields: [creativeId], references: [id], onDelete: Cascade)
+  mime       String
+  size       Int
+  data       Bytes
+  createdAt  DateTime @default(now())
 }
 
 model LineItem {

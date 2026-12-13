@@ -26,7 +26,16 @@ function loadTemplate(): string {
 
 const BASE_HTML = loadTemplate();
 
-export function renderCreateLineItem(opts?: { user?: { email?: string } }): string {
-  const email = opts?.user?.email ?? "";
-  return BASE_HTML.replaceAll("%%USER_EMAIL%%", escapeHtml(email));
+const BYTES_PER_KB = 1024;
+
+/** `maxImageBytes`: the server's upload limit, shown in the form and checked before sending. */
+export function renderCreateLineItem(opts: {
+  user?: { email?: string };
+  maxImageBytes: number;
+}): string {
+  const email = opts.user?.email ?? "";
+  const maxBytes = Math.floor(opts.maxImageBytes);
+  return BASE_HTML.replaceAll("%%USER_EMAIL%%", escapeHtml(email))
+    .replaceAll("%%MAX_IMAGE_BYTES%%", String(maxBytes))
+    .replaceAll("%%MAX_IMAGE_KB%%", String(Math.floor(maxBytes / BYTES_PER_KB)));
 }
