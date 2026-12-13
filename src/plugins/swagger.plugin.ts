@@ -1,6 +1,7 @@
 import swagger from "@fastify/swagger";
 import swaggerUi, { type FastifySwaggerUiOptions } from "@fastify/swagger-ui";
 import fp from "fastify-plugin";
+import { deployedVersion } from "../config/version.js";
 
 function isTrue(v: unknown) {
   return String(v).toLowerCase() === "true";
@@ -13,7 +14,7 @@ function withServers(s: Readonly<Record<string, unknown>>, url: string): Record<
 export default fp(
   async (app) => {
     const cfg = app.config;
-    const isProd = (cfg?.NODE_ENV ?? process.env.NODE_ENV) === "production";
+    const isProd = cfg.NODE_ENV === "production";
 
     const swaggerEnabled = isTrue(cfg?.SWAGGER_ENABLE ?? (!isProd && "true"));
     const uiEnabled = isTrue(cfg?.SWAGGER_UI ?? (!isProd && "true"));
@@ -23,7 +24,6 @@ export default fp(
       return;
     }
 
-    const appVersion = process.env.npm_package_version ?? "1.0.0";
     const baseUrl = cfg?.APP_ORIGIN ?? cfg?.PUBLIC_URL ?? "/";
 
     await app.register(swagger, {
@@ -31,7 +31,7 @@ export default fp(
         openapi: "3.0.0",
         info: {
           title: "AdTell API",
-          version: appVersion,
+          version: deployedVersion(cfg),
           description: "AdTell - AdServer Platform API Documentation",
           contact: { name: "AdTell Team", email: "support@adtell.com" },
         },

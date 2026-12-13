@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import fp from "fastify-plugin";
-import { ensureTtlIndex } from "../../utils/mongo-ttl.js";
+import { analyticsEventTtl, ensureTtlIndex } from "../../utils/mongo-ttl.js";
 import {
   EVENTS_BODY_LIMIT_BYTES,
   EventsBodySchema,
@@ -20,7 +20,6 @@ import {
 } from "./service.js";
 import { type AnalyticsStore, clickhouseStore, mongoStore } from "./store.js";
 
-const DAY_SECONDS = 86_400;
 /**
  * Per client IP. The frontend flushes up to 50 events every 1.5 s (40 requests/min per tab), but
  * a full queue is sent at once, retries count again, and several tabs share one address; a
@@ -50,12 +49,7 @@ export default fp(
     if (store.name === "mongo") {
       app.addHook("onReady", async () => {
         try {
-          await ensureTtlIndex(
-            app,
-            "AnalyticsEvent",
-            "ts",
-            app.config.ANALYTICS_RETENTION_DAYS * DAY_SECONDS,
-          );
+          await ensureTtlIndex(app.prisma, analyticsEventTtl(app.config));
         } catch (err) {
           app.log.error({ err }, "analytics: could not ensure the TTL index");
         }

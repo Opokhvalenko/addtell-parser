@@ -250,10 +250,10 @@ describe("analytics", () => {
     test("creates the index on a collection that does not exist yet, then follows a new retention", async () => {
       await app.prisma.$runCommandRaw({ drop: COLLECTION }).catch(() => undefined);
       try {
-        await ensureTtlIndex(app, COLLECTION, "at", 100);
+        await ensureTtlIndex(app.prisma, { collection: COLLECTION, field: "at", seconds: 100 });
         assert.equal(await ttlOf(), 100);
-        await ensureTtlIndex(app, COLLECTION, "at", 100);
-        await ensureTtlIndex(app, COLLECTION, "at", 200);
+        await ensureTtlIndex(app.prisma, { collection: COLLECTION, field: "at", seconds: 100 });
+        await ensureTtlIndex(app.prisma, { collection: COLLECTION, field: "at", seconds: 200 });
         assert.equal(await ttlOf(), 200);
       } finally {
         await app.prisma.$runCommandRaw({ drop: COLLECTION }).catch(() => undefined);

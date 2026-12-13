@@ -2,8 +2,7 @@ import type { ClickHouseClient } from "@clickhouse/client";
 import type { PrismaClient } from "@prisma/client";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import fp from "fastify-plugin";
-
-const TIMEOUT_MS = Number(process.env.HEALTH_TIMEOUT_MS ?? 1500);
+import { deployedVersion } from "../config/version.js";
 
 /* helpers */
 function hasClickHouse(
@@ -17,7 +16,7 @@ function errorToString(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-function withTimeout<T>(p: Promise<T>, ms = TIMEOUT_MS) {
+function withTimeout<T>(p: Promise<T>, ms: number) {
   return new Promise<{ ok: boolean; error?: string }>((resolve) => {
     const t = setTimeout(() => resolve({ ok: false, error: `timeout ${ms}ms` }), ms);
     p.then(() => {
@@ -35,7 +34,7 @@ function getPrisma(app: FastifyInstance): PrismaClient | undefined {
   return a.prisma;
 }
 
-async function probePrisma(app: FastifyInstance) {
+async function probePrisma(app: FastifyInstance, timeoutMs: number) {
   const prisma = getPrisma(app);
   if (!prisma) return { ok: false, error: "missing" };
 
@@ -45,11 +44,11 @@ async function probePrisma(app: FastifyInstance) {
   };
 
   if (typeof candidate.$runCommandRaw === "function") {
-    return withTimeout(candidate.$runCommandRaw({ ping: 1 }));
+    return withTimeout(candidate.$runCommandRaw({ ping: 1 }), timeoutMs);
   }
   if (typeof candidate.$queryRaw === "function") {
     // @ts-expect-error
-    return withTimeout(prisma.$queryRaw`SELECT 1`);
+    return withTimeout(prisma.$queryRaw`SELECT 1`, timeoutMs);
   }
   return { ok: false, error: "unknown client" };
 }
@@ -58,15 +57,17 @@ async function probePrisma(app: FastifyInstance) {
 export default fp(
   async (app) => {
     app.log.info("Health plugin registered");
+    const timeoutMs = app.config.HEALTH_TIMEOUT_MS;
+    const version = deployedVersion(app.config);
 
     async function probe() {
       const checks: Record<string, { ok: boolean; error?: string }> = {};
 
-      checks.db = await probePrisma(app);
+      checks.db = await probePrisma(app, timeoutMs);
       // Only a store the app actually writes to is a dependency
       if (app.config.ANALYTICS_STORE === "clickhouse") {
         checks.clickhouse = hasClickHouse(app)
-          ? await withTimeout(app.clickhouse.ping())
+          ? await withTimeout(app.clickhouse.ping(), timeoutMs)
           : { ok: false, error: "missing" };
       }
 
@@ -76,6 +77,7 @@ export default fp(
       return {
         status: ok ? "ok" : degraded ? "degraded" : "down",
         checks,
+        version,
         timestamp: new Date().toISOString(),
       };
     }

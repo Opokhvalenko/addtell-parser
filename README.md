@@ -150,8 +150,14 @@ npm start              # Production server
 npm test               # Run tests (Node.js test runner)
 npm run lint           # Biome check
 npm run prisma:generate # Generate Prisma client
-npm run prisma:push    # Push schema to MongoDB
+npm run db:push        # Push schema to MongoDB and restore the TTL indexes it drops
+                       # (another host than localhost: npm run db:push -- --yes)
+npm run test:db        # Local Mongo replica set for tests and dev (port 27019)
 ```
+
+Use `db:push`, not the raw `prisma:push`: `prisma db push` drops the TTL indexes Prisma cannot
+declare, and old impressions, analytics events and refresh tokens are then kept until the next
+server start.
 
 ## License
 

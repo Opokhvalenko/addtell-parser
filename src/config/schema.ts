@@ -31,6 +31,14 @@ export const EnvSchema = {
       enum: ["fatal", "error", "warn", "info", "debug", "trace", "silent"],
       default: "info",
     },
+    // "1": human-readable logs in production too (development always uses them)
+    PRETTY_LOGS: { type: "string" },
+    // "1": print the route tree at boot in production too (development always prints it)
+    PRINT_ROUTES: { type: "string" },
+    // How long `/health` waits for each dependency before reporting it down
+    HEALTH_TIMEOUT_MS: { type: "integer", minimum: 1, maximum: 30000, default: 1500 },
+    // Set by Render to the deployed commit; `/health` shows its short form as `version`
+    RENDER_GIT_COMMIT: { type: "string", pattern: "^([0-9a-f]{7,40})?$" },
 
     /** Where ad analytics events go; ClickHouse needs the CLICKHOUSE_* settings below. */
     ANALYTICS_STORE: { type: "string", enum: ["mongo", "clickhouse"], default: "mongo" },
@@ -64,12 +72,15 @@ export const EnvSchema = {
     FEEDS_STALE_MINUTES: { type: "integer", minimum: 1, maximum: 1440, default: 30 },
     // Items in one `GET /api/feed` response, newest first
     FEED_RESPONSE_LIMIT: { type: "integer", minimum: 1, maximum: 200, default: 50 },
-    FREQUENCY_WINDOW_HOURS: { type: "integer", default: 24 },
+    // Impressions older than this are deleted (TTL index); 0 would delete them after 1 s and turn
+    // the frequency cap off
+    FREQUENCY_WINDOW_HOURS: { type: "integer", minimum: 1, maximum: 8760, default: 24 },
     RATE_LIMIT_MAX: { type: "integer", minimum: 1 },
     RATE_LIMIT_WINDOW: { type: "string" },
     AUTH_RATE_LIMIT_MAX: { type: "integer", minimum: 1 },
     AUTH_EMAIL_RATE_LIMIT_MAX: { type: "integer", minimum: 1 },
-    TRUST_PROXY_HOPS: { type: "integer", minimum: 0 },
+    // Private proxy hops in front of the app (Render: 1). See `trustInternalProxies` in app.ts
+    TRUST_PROXY_HOPS: { type: "integer", minimum: 0, default: 1 },
     // Proof that a request came through the site's Vercel project (`openssl rand -hex 32`, the
     // same value as Vercel's Production env): only then is the visitor address it sends used
     // for rate limits. Unset: site visitors share the bucket of a Vercel address; direct callers

@@ -105,6 +105,13 @@ jobs:
       - name: TypeScript build
         run: npm run build
 
+      # The SSR page CSS is committed (tests read it without a build). A Tailwind update changes
+      # it, so the update must carry the rebuilt file
+      - name: Committed SSR CSS matches the build
+        run: |
+          git diff --exit-code public/assets/tw-embed.css \
+            || { echo "::error::public/assets/tw-embed.css is out of date: run npm run tw:embed and commit it"; exit 1; }
+
   # The image Render builds: a broken Dockerfile or a dependency move that breaks
   # `prisma generate` / `npm prune` fails here, not on deploy
   docker:

@@ -1,4 +1,4 @@
-import fastifyEnv from "@fastify/env";
+import envSchema from "env-schema";
 import type { FastifyPluginAsync } from "fastify";
 import fp from "fastify-plugin";
 
@@ -15,30 +15,54 @@ declare module "fastify" {
   }
 }
 
-const configPlugin: FastifyPluginAsync = async (app) => {
-  if (app.hasDecorator("config")) {
-    app.log.warn("config already decorated, skipping @fastify/env");
-    assertDemoIsNotOperator(app.config);
-    return;
-  }
+/**
+ * Validates the environment (`.env` first, without overriding variables already set) against
+ * `EnvSchema`. Called before Fastify is created: logger and trust-proxy options are fixed at
+ * construction, so they must come from the same validated values as everything else.
+ */
+export function loadConfig(): Config {
+  const config = loadEnvKeys<Config>(EnvSchema.properties, EnvSchema.required);
+  assertDemoIsNotOperator(config);
+  return config;
+}
 
-  await app.register(fastifyEnv, {
-    confKey: "config",
-    schema: EnvSchema,
-    dotenv: true,
+type EnvProperties = typeof EnvSchema.properties;
+
+/**
+ * Validates only `keys` of `EnvSchema` (same rules, defaults and `.env` loading as the server).
+ * For scripts that must not demand the server's secrets.
+ */
+export function loadConfigKeys<K extends keyof EnvProperties>(keys: readonly K[]): Pick<Config, K> {
+  const properties = Object.fromEntries(keys.map((key) => [key, EnvSchema.properties[key]]));
+  return loadEnvKeys<Pick<Config, K>>(properties, []);
+}
+
+/** `T` is the validated shape: the schema built from `properties` and `required` defines it. */
+function loadEnvKeys<T>(properties: Partial<EnvProperties>, required: readonly string[]): T {
+  return envSchema<T>({
+    schema: { ...EnvSchema, properties, required: [...required] },
+    // quiet: dotenv 16.6 otherwise prints an "injected env ... tip" line to stdout on every load
+    dotenv: { quiet: true },
     data: process.env,
     ajv: {
-      customOptions(ajv: AjvLike) {
-        ajvFormatsPlugin(ajv);
-        ajv.opts.allErrors = true;
-        ajv.opts.coerceTypes = true;
-        ajv.opts.useDefaults = true;
-        ajv.opts.removeAdditional = "all";
-        return ajv;
+      customOptions(ajv) {
+        const formatted = ajv as AjvLike;
+        ajvFormatsPlugin(formatted);
+        formatted.opts.allErrors = true;
+        formatted.opts.coerceTypes = true;
+        formatted.opts.useDefaults = true;
+        formatted.opts.removeAdditional = "all";
+        return formatted;
       },
     },
   });
-  assertDemoIsNotOperator(app.config);
+}
+
+type ConfigPluginOptions = { config?: Config };
+
+/** Decorates `app.config` with the given config, or loads one from the environment. */
+const configPlugin: FastifyPluginAsync<ConfigPluginOptions> = async (app, opts) => {
+  app.decorate("config", opts.config ?? loadConfig());
 };
 
 export default fp(configPlugin, { name: "config-plugin" });
