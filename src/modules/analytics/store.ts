@@ -32,6 +32,8 @@ export type StatsRequest = {
   groupBy: GroupKey[];
   metrics: MetricKey[];
   limit: number;
+  /** Only these event names; omitted = all. */
+  events?: readonly string[];
 };
 
 export interface AnalyticsStore {
@@ -40,7 +42,7 @@ export interface AnalyticsStore {
   stats(query: StatsRequest): Promise<StatRow[]>;
 }
 
-const WIN_EVENTS = ["bidWon", "win"];
+export const WIN_EVENTS = ["bidWon", "win"] as const;
 
 /** MongoDB (the same Atlas database as the rest of the app); old events expire via a TTL index. */
 export function mongoStore(app: FastifyInstance): AnalyticsStore {
@@ -50,7 +52,7 @@ export function mongoStore(app: FastifyInstance): AnalyticsStore {
       await app.prisma.analyticsEvent.createMany({ data: rows });
     },
     async stats(q) {
-      const isWin: Prisma.InputJsonValue = { $in: ["$event", WIN_EVENTS] };
+      const isWin: Prisma.InputJsonValue = { $in: ["$event", [...WIN_EVENTS]] };
       const groupFields: Record<GroupKey, Prisma.InputJsonValue> = {
         day: { $dateToString: { format: "%Y-%m-%d", date: "$ts" } },
         event: "$event",
@@ -79,6 +81,7 @@ export function mongoStore(app: FastifyInstance): AnalyticsStore {
                 $gte: { $date: q.from.toISOString() },
                 $lt: { $date: q.toExclusive.toISOString() },
               },
+              ...(q.events ? { event: { $in: [...q.events] } } : {}),
             },
           },
           { $group: { _id: id, ...metrics } },
@@ -121,6 +124,7 @@ export function clickhouseStore(app: FastifyInstance, client: ClickHouseClient):
         SELECT ${[...groups, ...q.metrics.map((m) => metricExprs[m])].join(", ")}
         FROM ${table}
         WHERE ts >= {from:DateTime} AND ts < {to:DateTime}
+        ${q.events ? "AND event IN {events:Array(String)}" : ""}
         ${q.groupBy.length ? `GROUP BY ${q.groupBy.join(", ")} ORDER BY ${q.groupBy.join(", ")}` : ""}
         LIMIT {limit:UInt32}
       `;
@@ -133,6 +137,7 @@ export function clickhouseStore(app: FastifyInstance, client: ClickHouseClient):
           from: toClickHouseDateTime(q.from),
           to: toClickHouseDateTime(q.toExclusive),
           limit: q.limit,
+          ...(q.events ? { events: [...q.events] } : {}),
         },
       });
       return toStatRows(await res.json());

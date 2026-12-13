@@ -37,6 +37,8 @@ export const EnvSchema = {
     ANALYTICS_RETENTION_DAYS: { type: "integer", minimum: 1, maximum: 365, default: 30 },
     ANALYTICS_BATCH_SIZE: { type: "integer", minimum: 1, maximum: 1000, default: 100 },
     ANALYTICS_FLUSH_MS: { type: "integer", minimum: 100, default: 1000 },
+    // How long the public audience summary is reused before the store is read again (0 = never)
+    ANALYTICS_SUMMARY_CACHE_MS: { type: "integer", minimum: 0, maximum: 3600000, default: 60000 },
 
     CLICKHOUSE_SKIP_DDL: { type: "string", default: "true" },
     CLICKHOUSE_URL: { type: "string", default: "http://127.0.0.1:8123" },

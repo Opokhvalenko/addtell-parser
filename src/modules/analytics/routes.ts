@@ -7,13 +7,24 @@ import {
   type IncomingEvent,
   StatsQuerySchema,
   type StatsQueryString,
+  SummaryResponseSchema,
 } from "./schemas.js";
-import { createReporter, InvalidStatsQueryError, parseStatsQuery, toRow } from "./service.js";
+import {
+  createReporter,
+  createSummaryCache,
+  InvalidStatsQueryError,
+  parseStatsQuery,
+  summaryStatsRequest,
+  toAudienceSummary,
+  toRow,
+} from "./service.js";
 import { type AnalyticsStore, clickhouseStore, mongoStore } from "./store.js";
 
 const DAY_SECONDS = 86_400;
 /** Per client IP; one request carries up to 100 events, the frontend flushes every ~1.5 s. */
 const EVENTS_RATE_LIMIT = { max: 120, timeWindow: "1 minute" };
+/** Per client IP. The cache, not this limit, bounds the database load. */
+const SUMMARY_RATE_LIMIT = { max: 60, timeWindow: "1 minute" };
 
 function pickStore(app: FastifyInstance): AnalyticsStore {
   if (app.config.ANALYTICS_STORE === "clickhouse") {
@@ -63,6 +74,36 @@ export default fp(
           if (error instanceof InvalidStatsQueryError)
             throw app.httpErrors.badRequest(error.message);
           throw error;
+        }
+      },
+    );
+
+    const audienceSummary = createSummaryCache(
+      async (window) => toAudienceSummary(await store.stats(summaryStatsRequest(window)), window),
+      { ttlMs: app.config.ANALYTICS_SUMMARY_CACHE_MS },
+    );
+
+    // Public: totals of the last 30 days for the Advertise page (no per-visitor data)
+    app.get(
+      "/api/analytics/summary",
+      {
+        config: { public: true, rateLimit: SUMMARY_RATE_LIMIT },
+        schema: {
+          summary: "Site-wide audience totals, last 30 days",
+          tags: ["analytics"],
+          response: { 200: SummaryResponseSchema },
+        },
+      },
+      async (req) => {
+        // Fastify strips unknown properties instead of rejecting them: check by hand
+        if (Object.keys(req.query ?? {}).length > 0) {
+          throw app.httpErrors.badRequest("This route takes no query parameters");
+        }
+        try {
+          return await audienceSummary();
+        } catch (err) {
+          app.log.error({ err }, "analytics: summary failed");
+          throw app.httpErrors.serviceUnavailable("Summary unavailable");
         }
       },
     );

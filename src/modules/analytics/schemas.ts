@@ -8,6 +8,25 @@ export const MAX_EVENTS_PER_REQUEST = 100;
 export const EVENTS_BODY_LIMIT_BYTES = 256 * 1024;
 export const MAX_CPM = 1000;
 export const MAX_STATS_RANGE_DAYS = 90;
+/** The public audience summary covers this many days, today (UTC) included. */
+export const SUMMARY_WINDOW_DAYS = 30;
+
+const COUNT = { type: "integer", minimum: 0 } as const;
+
+/** Exactly these six fields; anything else is never sent on this public route. */
+export const SummaryResponseSchema = {
+  type: "object",
+  required: ["from", "to", "pageViews", "auctions", "bids", "wins"],
+  additionalProperties: false,
+  properties: {
+    from: { type: "string" },
+    to: { type: "string" },
+    pageViews: COUNT,
+    auctions: COUNT,
+    bids: COUNT,
+    wins: COUNT,
+  },
+} as const;
 
 const text = (maxLength: number) => ({ type: ["string", "null"], maxLength }) as const;
 
