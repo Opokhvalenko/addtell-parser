@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import { withTimeout } from "../../utils/with-timeout.js";
 import {
   ANALYTICS_EVENTS,
   type IncomingEvent,
@@ -172,15 +173,6 @@ export function createIngestBudget(opts: {
       return { accepted, dropped, reason: capRoom < rateRoom ? "stored_cap" : "rate" };
     },
   };
-}
-
-/** Rejects when `promise` has not settled after `ms`; the timer is cleared once it settles. */
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`timed out after ${ms} ms`)), ms);
-  });
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
 type Schedule = (fn: () => void, ms: number) => void;

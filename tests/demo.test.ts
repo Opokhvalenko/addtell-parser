@@ -32,6 +32,9 @@ describe("demo sign-in: POST /api/auth/demo", () => {
   let app: FastifyInstance;
 
   async function resetUsers(target: FastifyInstance) {
+    // A demo sign-in now creates the sample ads: children before their owner
+    await target.prisma.lineItem.deleteMany();
+    await target.prisma.creative.deleteMany();
     await target.prisma.refreshToken.deleteMany();
     await target.prisma.user.deleteMany();
   }
