@@ -145,7 +145,7 @@ Starts MongoDB (replica set), ClickHouse, and backend.
 
 ```bash
 npm run dev            # Dev server with hot reload + pino-pretty
-npm run build          # TypeScript + Tailwind CSS
+npm run build          # TypeScript + Tailwind CSS, from an empty dist/
 npm start              # Production server
 npm test               # Run tests (Node.js test runner)
 npm run lint           # Biome check
