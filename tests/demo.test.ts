@@ -107,6 +107,18 @@ describe("demo sign-in: POST /api/auth/demo", () => {
       assert.equal((me.json() as { email: string }).email, DEMO_EMAIL);
     });
 
+    // ABE-R32: read as a regex, the dot in the demo email matches any character
+    test("only the account with exactly the demo email is the demo, not a look-alike", async () => {
+      const lookalike = DEMO_EMAIL.replace(".", "X");
+      await createAccount(app, lookalike, "someone-elses-password");
+      assert.equal((await demoLogin(app)).statusCode, 404);
+
+      await createDemoAccount();
+      const res = await demoLogin(app);
+      assert.equal(res.statusCode, 200);
+      assert.equal((res.json() as { email: string }).email, DEMO_EMAIL);
+    });
+
     test("a form on another site cannot sign its visitors into the demo (login CSRF)", async () => {
       await createDemoAccount();
       // What an HTML form can send cross-site without a preflight: no body, text/plain, urlencoded

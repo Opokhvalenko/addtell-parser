@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { after, before, beforeEach, describe, test } from "node:test";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { REFRESH_COOKIE } from "../src/modules/auth/session.js";
-import { closeTestApp, createTestApp } from "./setup.js";
+import { closeTestApp, createAccount, createTestApp, createTestAppWithEnv } from "./setup.js";
 
 const EMAIL = "Owner@Example.com";
 const PASSWORD = "correct-horse-1";
@@ -203,5 +203,111 @@ describe("auth session", () => {
     assert.equal(evil.headers["access-control-allow-origin"], undefined);
     const own = await preflight("http://localhost:5173");
     assert.equal(own.headers["access-control-allow-origin"], "http://localhost:5173");
+  });
+});
+
+/**
+ * ABE-R32: an email finds only the account stored under exactly that (normalized) email.
+ * On MongoDB a case-insensitive Prisma filter is a regex built from the typed text, so
+ * `v.ctim@x.com` used to reach `victim@x.com` and `a{99999}@x.com` made the query throw.
+ */
+describe("e-mail lookup is exact, never a pattern", () => {
+  const VICTIM = "victim@x.com";
+  const VICTIM_PASSWORD = "victim-password-7";
+  // Each one matches VICTIM when read as a regex; the format allows all of these characters
+  const LOOKALIKES = [
+    "v.ctim@x.com",
+    "vic*tim@x.com",
+    "nomatch|victim@x.com",
+    "^victim@x.com",
+    "victim$@x.com",
+  ];
+  /** Low enough to exhaust in a test; the suite default is 10. */
+  const EMAIL_LIMIT = 3;
+
+  let lookupApp: FastifyInstance;
+
+  const login = (email: string, password: string) =>
+    lookupApp.inject({ method: "POST", url: "/api/auth/login", payload: { email, password } });
+  const registerAs = (email: string) =>
+    lookupApp.inject({
+      method: "POST",
+      url: "/api/auth/register",
+      payload: { email, password: PASSWORD },
+    });
+
+  before(async () => {
+    lookupApp = await createTestAppWithEnv({ AUTH_EMAIL_RATE_LIMIT_MAX: String(EMAIL_LIMIT) });
+  });
+  after(async () => {
+    await closeTestApp(lookupApp);
+  });
+  beforeEach(async () => {
+    await lookupApp.prisma.refreshToken.deleteMany();
+    await lookupApp.prisma.user.deleteMany();
+    await createAccount(lookupApp, VICTIM, VICTIM_PASSWORD);
+  });
+
+  test("a look-alike email with the victim's password does not sign in", async () => {
+    for (const lookalike of LOOKALIKES) {
+      const res = await login(lookalike, VICTIM_PASSWORD);
+      assert.ok([400, 401].includes(res.statusCode), `${lookalike} → ${res.statusCode}`);
+    }
+    // The format accepts these two, so a 400 would hide a lookup that still matched
+    for (const valid of ["v.ctim@x.com", "vic*tim@x.com"]) {
+      assert.equal((await login(valid, VICTIM_PASSWORD)).statusCode, 401, valid);
+    }
+  });
+
+  test("a look-alike email is free to register, not «taken»", async () => {
+    for (const lookalike of LOOKALIKES) {
+      const res = await registerAs(lookalike);
+      assert.ok([201, 400].includes(res.statusCode), `${lookalike} → ${res.statusCode}`);
+    }
+    // The dotted one is a valid address, so it must be a new account, not the victim's
+    assert.equal(await lookupApp.prisma.user.count({ where: { email: "v.ctim@x.com" } }), 1);
+  });
+
+  test("a regex the database cannot run gives 401/201, never 500", async () => {
+    const tooLarge = "a{99999}@x.com";
+    assert.equal((await login(tooLarge, PASSWORD)).statusCode, 401);
+    assert.equal((await registerAs(tooLarge)).statusCode, 201);
+
+    const backtracking = `${"z*".repeat(20)}y@x.com`;
+    const res = await login(backtracking, PASSWORD);
+    assert.equal(res.statusCode, 401);
+  });
+
+  // Its own account: the per-email counter lives in the app's memory and is not reset between
+  // tests, so spending the victim's would make later tests depend on their order
+  test("once the per-email limit is spent, a look-alike with the right password gets nothing", async () => {
+    const limited = "limited@x.com";
+    await createAccount(lookupApp, limited, VICTIM_PASSWORD);
+    for (let i = 0; i < EMAIL_LIMIT; i++) {
+      assert.equal((await login(limited, "wrong-password-1")).statusCode, 401);
+    }
+    assert.equal((await login(limited, VICTIM_PASSWORD)).statusCode, 429);
+
+    const bypass = await login("l.mited@x.com", VICTIM_PASSWORD);
+    assert.equal(bypass.statusCode, 401);
+    assert.equal(
+      bypass.cookies.find((c) => c.name === "token"),
+      undefined,
+    );
+  });
+
+  test("upper case still signs in; a space-padded email is refused by the schema", async () => {
+    const email = "casey@x.com";
+    await createAccount(lookupApp, email, VICTIM_PASSWORD);
+    assert.equal((await login(email.toUpperCase(), VICTIM_PASSWORD)).statusCode, 200);
+    assert.equal((await login(`  ${email} `, VICTIM_PASSWORD)).statusCode, 400);
+  });
+
+  // Pins the intended behaviour: a mixed-case row from before normalization needs
+  // `npm run migrate:lowercase-emails`; bringing back a case-insensitive lookup is not the fix
+  test("a stored mixed-case email is no longer found; its lowercase form can register", async () => {
+    await createAccount(lookupApp, "Legacy@X.com", VICTIM_PASSWORD);
+    assert.equal((await login("legacy@x.com", VICTIM_PASSWORD)).statusCode, 401);
+    assert.equal((await registerAs("legacy@x.com")).statusCode, 201);
   });
 });

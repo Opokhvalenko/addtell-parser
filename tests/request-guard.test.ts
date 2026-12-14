@@ -197,7 +197,8 @@ describe("request guard", () => {
     // Collected inside try: if the second stub throws, the first one is still undone
     const restore: Array<() => void> = [];
     try {
-      restore.push(stubQuery(app.prisma.user, "findFirst", fail));
+      // Login looks the email up with findUnique (ABE-R32)
+      restore.push(stubQuery(app.prisma.user, "findUnique", fail));
       restore.push(stubQuery(app.prisma.user, "findMany", fail));
       for (const [method, url, payload] of [
         ["POST", "/api/auth/login", { email: "a@example.com", password: "password-123" }],
