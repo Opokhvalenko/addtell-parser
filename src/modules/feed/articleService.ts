@@ -178,7 +178,13 @@ export async function parseArticleByUrl(
   fetchOptions: Omit<SafeFetchOptions, "accept"> = {},
 ): Promise<ParsedArticle> {
   const startedAt = Date.now();
-  const baseUrl = new URL(inputUrl);
+  let baseUrl: URL;
+  try {
+    baseUrl = new URL(inputUrl);
+  } catch {
+    // A stored feed link can be anything the feed published
+    throw new UnsafeUrlError("Invalid URL");
+  }
 
   app.log.info({ url: inputUrl }, "article: fetch start");
 

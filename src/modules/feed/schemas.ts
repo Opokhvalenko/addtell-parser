@@ -41,6 +41,13 @@ export const ArticleQuerySchema = Type.Object(
 );
 export type ArticleQuery = Static<typeof ArticleQuerySchema>;
 
+/** A feed item id: a MongoDB ObjectId, checked before any database read. */
+export const ArticleParamsSchema = Type.Object(
+  { id: Type.String({ pattern: "^[0-9a-f]{24}$" }) },
+  { additionalProperties: false },
+);
+export type ArticleParams = Static<typeof ArticleParamsSchema>;
+
 export const ArticleResponseSchema = Type.Object(
   {
     url: Type.String({ format: "uri" }),

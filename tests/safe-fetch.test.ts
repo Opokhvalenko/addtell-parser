@@ -248,24 +248,8 @@ describe("feed and article routes", () => {
     }
   });
 
-  test("/api/article answers 502 when the site cannot be reached, without its error text", async () => {
-    const register = await app.inject({
-      method: "POST",
-      url: "/api/auth/register",
-      payload: { email: "upstream@example.com", password: "password-123" },
-    });
-    const token = register.cookies.find((c) => c.name === "token")?.value ?? "";
-    // `.invalid` never resolves (RFC 2606): a failure of the source, not of the request
-    const res = await app.inject({
-      method: "GET",
-      url: `/api/article?url=${encodeURIComponent("https://no-such-site.invalid/story")}`,
-      headers: { cookie: `token=${token}` },
-    });
-    assert.equal(res.statusCode, 502);
-    assert.deepEqual(res.json(), { error: "Bad Gateway", statusCode: 502 });
-  });
-
-  test("/api/article refuses internal addresses for a signed-in user", async () => {
+  // The stored-link cases (502, internal addresses) are in article-routes.test.ts
+  test("/api/article refuses an internal address that is not a feed link (404, no fetch)", async () => {
     const register = await app.inject({
       method: "POST",
       url: "/api/auth/register",
@@ -277,6 +261,6 @@ describe("feed and article routes", () => {
       url: `/api/article?url=${encodeURIComponent("http://127.0.0.1:1/")}`,
       headers: { cookie: `token=${token}` },
     });
-    assert.equal(res.statusCode, 400);
+    assert.equal(res.statusCode, 404);
   });
 });
