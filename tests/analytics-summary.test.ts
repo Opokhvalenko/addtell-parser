@@ -9,7 +9,7 @@ import {
 import { closeTestApp, createTestAppWithEnv, stubQuery } from "./setup.js";
 
 /**
- * `GET /api/analytics/summary`: public site-wide totals for the Advertise page (last 30 days).
+ * `GET /api/analytics/summary`: public site-wide totals for the Advertise page (last 7 days).
  * The route tests run with the cache off; the cache is tested on its own with a fake clock.
  */
 const SUMMARY_FIELDS = ["auctions", "bids", "from", "pageViews", "to", "wins"];
@@ -88,7 +88,7 @@ describe("audience summary route", () => {
     assert.deepEqual([body.pageViews, body.auctions, body.bids, body.wins], [0, 0, 0, 0]);
   });
 
-  test("the window is the last 30 days, today included (UTC), exact at both edges", async () => {
+  test("the window is the last 7 days, today included (UTC), exact at both edges", async () => {
     const w = summaryWindow(new Date());
     await seedAt("pageLoad", w.from); // first instant: counted
     await seedAt("pageLoad", new Date(w.toExclusive.getTime() - 1)); // last instant: counted
@@ -274,11 +274,11 @@ describe("createSummaryCache", () => {
 });
 
 describe("summaryWindow", () => {
-  test("30 days ending today, across a month boundary", () => {
+  test("7 days ending today, across a month boundary", () => {
     const w = summaryWindow(new Date("2026-03-05T15:00:00Z"));
-    assert.equal(w.fromDay, "2026-02-04");
+    assert.equal(w.fromDay, "2026-02-27");
     assert.equal(w.toDay, "2026-03-05");
-    assert.equal(w.from.toISOString(), "2026-02-04T00:00:00.000Z");
+    assert.equal(w.from.toISOString(), "2026-02-27T00:00:00.000Z");
     assert.equal(w.toExclusive.toISOString(), "2026-03-06T00:00:00.000Z");
   });
 });

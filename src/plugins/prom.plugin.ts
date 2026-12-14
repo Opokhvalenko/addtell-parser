@@ -8,6 +8,7 @@ declare module "fastify" {
     metrics?: {
       register: client.Registry;
       ingestCounter: client.Counter<string>;
+      droppedCounter: client.Counter<string>;
     };
   }
 }
@@ -43,6 +44,12 @@ export default fp(
       registers: [register],
       labelNames: ["source"],
     });
+    const droppedCounter = new client.Counter({
+      name: "analytics_events_dropped_total",
+      help: "Analytics events not stored, by reason",
+      registers: [register],
+      labelNames: ["reason"],
+    });
     const requestDuration = new client.Histogram({
       name: "http_request_duration_seconds",
       help: "HTTP request duration by route pattern",
@@ -50,7 +57,7 @@ export default fp(
       labelNames: ["method", "route", "status"],
       buckets: DURATION_BUCKETS,
     });
-    app.decorate("metrics", { register, ingestCounter });
+    app.decorate("metrics", { register, ingestCounter, droppedCounter });
 
     app.addHook("onResponse", async (req, reply) => {
       const route = routeLabel(req);

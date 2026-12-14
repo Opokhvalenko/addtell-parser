@@ -20,7 +20,7 @@ Backend service for a news platform with programmatic ad serving, real-time anal
 - **RSS Feed Aggregation** — cron-based feed sync, article extraction with HTML sanitization (DOMPurify)
 - **Ad Server** — line item management, bid endpoint with filtering pipeline (size, geo, floor CPM, frequency cap)
 - **Header Bidding Support** — bid/win endpoints for Prebid.js integration
-- **Analytics Pipeline** — validated, rate-limited event ingestion → bounded in-memory batching → MongoDB (30-day TTL) or ClickHouse → aggregated stats for signed-in users
+- **Analytics Pipeline** — validated, rate-limited event ingestion → bounded in-memory batching → MongoDB (8-day TTL, capped row count) or ClickHouse → aggregated stats for signed-in users
 - **Auth System** — Argon2 password hashing, JWT in HttpOnly signed cookies, role-based route guards
 - **OpenTelemetry** — distributed tracing, HTTP/DB metrics, structured logging with correlation IDs
 - **Security** — CSP, HSTS, X-Frame-Options, rate limiting, input validation (Zod)
@@ -130,7 +130,8 @@ Vercel with the new value; then remove (or empty) `EDGE_PROXY_SECRET_PREVIOUS` o
 - `GET /create-lineitem` — the server-rendered "Create ad" form (requires auth)
 
 ### Analytics
-- `POST /api/analytics/events` — public: a batch of up to 100 events (schema-validated, rate-limited per IP)
+- `POST /api/analytics/events` — public: a batch of up to 50 events, body ≤ 64 KB (schema-validated, rate-limited per IP). Only `pageLoad` and the 12 relayed Prebid events are stored, with strings cut to fixed byte budgets; a global budget (`ANALYTICS_GLOBAL_EVENTS_PER_MINUTE`) and a stored-row cap (`ANALYTICS_MAX_STORED_EVENTS`) bound the collection. Dropped events still get `204` and are counted in `analytics_events_dropped_total{reason}`
+- `GET /api/analytics/summary` — public: site-wide audience totals of the last 7 days (cached)
 - `GET /api/analytics/stats?from=YYYY-MM-DD&to=YYYY-MM-DD&groupBy=day,event,adapter&metrics=count,wins,cpmAvg` — requires a session, range ≤ 90 days
 
 ## Docker

@@ -5,9 +5,10 @@ import { MAX_EVENTS_PER_REQUEST, MAX_STATS_RANGE_DAYS } from "../src/modules/ana
 import { createReporter, toRow } from "../src/modules/analytics/service.js";
 import type { AnalyticsStore } from "../src/modules/analytics/store.js";
 import { ensureTtlIndex } from "../src/utils/mongo-ttl.js";
-import { closeTestApp, createTestApp, stubQuery } from "./setup.js";
+import { closeTestApp, createTestApp, createTestAppWithEnv, stubQuery } from "./setup.js";
 
-const RETENTION_SECONDS = 30 * 86_400;
+/** The default retention: 8 days (a 7-day summary window + 1 day for the TTL monitor). */
+const RETENTION_SECONDS = 8 * 86_400;
 const FREQUENCY_WINDOW_SECONDS = 24 * 3600;
 const EVENTS_PER_MINUTE = 120;
 /** The frontend's batch size (`BATCH_MAX` in adtell-react-app `modules/analytics.module.js`). */
@@ -16,6 +17,10 @@ const FE_BATCH_MAX = 50;
 const FE_SOFT_PAYLOAD_BYTES = 32 * 1024;
 const OVERSIZED_BODY_BYTES = 300 * 1024;
 const WRITE_DELAY_MS = 5;
+const NO_INGEST_BUDGET = {
+  ANALYTICS_GLOBAL_EVENTS_PER_MINUTE: "100000",
+  ANALYTICS_MAX_STORED_EVENTS: "150000",
+};
 
 let app: FastifyInstance;
 
@@ -47,7 +52,8 @@ const today = () => new Date().toISOString().slice(0, 10);
 
 describe("analytics", () => {
   before(async () => {
-    app = await createTestApp();
+    // The ingest budget is tested in analytics-ingest-limits.test.ts; here it must never drop
+    app = await createTestAppWithEnv(NO_INGEST_BUDGET);
   });
   after(async () => {
     await closeTestApp(app);
@@ -250,10 +256,12 @@ describe("analytics", () => {
     test("creates the index on a collection that does not exist yet, then follows a new retention", async () => {
       await app.prisma.$runCommandRaw({ drop: COLLECTION }).catch(() => undefined);
       try {
-        await ensureTtlIndex(app.prisma, { collection: COLLECTION, field: "at", seconds: 100 });
+        const ensure = (seconds: number) =>
+          ensureTtlIndex(app.prisma, { collection: COLLECTION, field: "at", seconds });
+        assert.deepEqual(await ensure(100), { action: "created" });
         assert.equal(await ttlOf(), 100);
-        await ensureTtlIndex(app.prisma, { collection: COLLECTION, field: "at", seconds: 100 });
-        await ensureTtlIndex(app.prisma, { collection: COLLECTION, field: "at", seconds: 200 });
+        assert.deepEqual(await ensure(100), { action: "unchanged" });
+        assert.deepEqual(await ensure(200), { action: "updated" });
         assert.equal(await ttlOf(), 200);
       } finally {
         await app.prisma.$runCommandRaw({ drop: COLLECTION }).catch(() => undefined);

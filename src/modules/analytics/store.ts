@@ -1,6 +1,7 @@
 import type { ClickHouseClient } from "@clickhouse/client";
 import type { Prisma } from "@prisma/client";
 import type { FastifyInstance } from "fastify";
+import { ANALYTICS_EVENT_COLLECTION } from "../../utils/mongo-ttl.js";
 import type { StatRow } from "./types.js";
 
 /** One stored event; every field is filled, so both stores get the same shape. */
@@ -40,6 +41,8 @@ export interface AnalyticsStore {
   readonly name: "mongo" | "clickhouse";
   insert(rows: AnalyticsRow[]): Promise<void>;
   stats(query: StatsRequest): Promise<StatRow[]>;
+  /** How many events the store holds; a store without it has no stored cap. */
+  countStored?(): Promise<number>;
 }
 
 export const WIN_EVENTS = ["bidWon", "win"] as const;
@@ -50,6 +53,11 @@ export function mongoStore(app: FastifyInstance): AnalyticsStore {
     name: "mongo",
     async insert(rows) {
       await app.prisma.analyticsEvent.createMany({ data: rows });
+    },
+    // `count` without a query reads the collection metadata: no scan, cheap on every refresh
+    async countStored() {
+      const res = await app.prisma.$runCommandRaw({ count: ANALYTICS_EVENT_COLLECTION });
+      return parseCountResult(res);
     },
     async stats(q) {
       const isWin: Prisma.InputJsonValue = { $in: ["$event", [...WIN_EVENTS]] };
@@ -143,6 +151,26 @@ export function clickhouseStore(app: FastifyInstance, client: ClickHouseClient):
       return toStatRows(await res.json());
     },
   };
+}
+
+/**
+ * The `n` of a `count` command answer. The driver gives extended JSON, so a 64-bit count may come
+ * as `{ $numberLong: "…" }`. Anything that is not a whole number ≥ 0 is an error, never a count.
+ */
+export function parseCountResult(res: unknown): number {
+  const n = prop(res, "n");
+  const wrapped = prop(n, "$numberLong") ?? prop(n, "$numberInt");
+  const value = typeof wrapped === "string" && DIGITS.test(wrapped) ? Number(wrapped) : n;
+  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return value;
+  throw new Error("analytics: unexpected answer to the count command");
+}
+
+const DIGITS = /^\d+$/;
+
+function prop(value: unknown, key: string): unknown {
+  return value !== null && typeof value === "object"
+    ? (value as Record<string, unknown>)[key]
+    : undefined;
 }
 
 /** Keeps only scalar values: rows come from a database driver as untyped JSON. */

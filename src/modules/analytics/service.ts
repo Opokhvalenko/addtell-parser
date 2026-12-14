@@ -1,7 +1,10 @@
 import type { FastifyInstance } from "fastify";
 import {
+  ANALYTICS_EVENTS,
   type IncomingEvent,
   MAX_STATS_RANGE_DAYS,
+  STORED_ADOMAINS,
+  STORED_BYTES,
   type StatsQueryString,
   SUMMARY_WINDOW_DAYS,
 } from "./schemas.js";
@@ -24,22 +27,208 @@ export const MAX_BUFFERED_EVENTS = 5000;
 
 export class InvalidStatsQueryError extends Error {}
 
-/** Server time, not the client's: a client timestamp could be anything (and broke inserts). */
+/** A UTF-16 surrogate without its pair: not valid text, and not storable as UTF-8. */
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const REPLACEMENT_CHAR = "\uFFFD";
+
+/**
+ * `value` cut to at most `maxBytes` of UTF-8, never inside a character. A lone surrogate is
+ * replaced by U+FFFD first (3 bytes), so the stored text is valid UTF-8 and the count exact.
+ */
+export function cutUtf8(value: string, maxBytes: number): string {
+  const text = value.replace(LONE_SURROGATE, REPLACEMENT_CHAR);
+  if (Buffer.byteLength(text) <= maxBytes) return text;
+  let bytes = 0;
+  let end = 0;
+  for (const char of text) {
+    bytes += Buffer.byteLength(char);
+    if (bytes > maxBytes) break;
+    end += char.length;
+  }
+  return text.slice(0, end);
+}
+
+const KNOWN_EVENTS: ReadonlySet<string> = new Set(ANALYTICS_EVENTS);
+
+/** True for the event names that are stored (`ANALYTICS_EVENTS`). */
+export function isAnalyticsEvent(name: string): boolean {
+  return KNOWN_EVENTS.has(name);
+}
+
+/**
+ * Server time, not the client's: a client timestamp could be anything (and broke inserts).
+ * Every string is cut to its stored byte budget, so a row has a known maximum size.
+ */
 export function toRow(e: IncomingEvent, now = new Date()): AnalyticsRow {
+  const cut = (value: string | null | undefined, maxBytes: number) =>
+    value == null ? "" : cutUtf8(value, maxBytes);
   return {
     ts: now,
     event: e.event,
-    adapter: e.adapter ?? "",
-    adUnitCode: e.adUnitCode ?? "",
-    bidder: e.bidder ?? "",
-    creativeId: e.creativeId == null ? "" : String(e.creativeId),
+    adapter: cut(e.adapter, STORED_BYTES.id),
+    adUnitCode: cut(e.adUnitCode, STORED_BYTES.adUnitCode),
+    bidder: cut(e.bidder, STORED_BYTES.id),
+    creativeId: e.creativeId == null ? "" : cutUtf8(String(e.creativeId), STORED_BYTES.creativeId),
     cpm: e.cpm ?? 0,
     cur: e.cur ?? "USD",
-    uid: e.uid ?? "",
-    sid: e.sid ?? "",
-    page: e.page ?? "",
-    ref: e.ref ?? "",
-    adomain: e.adomain ?? [],
+    uid: cut(e.uid, STORED_BYTES.id),
+    sid: cut(e.sid, STORED_BYTES.id),
+    page: cut(e.page, STORED_BYTES.url),
+    ref: cut(e.ref, STORED_BYTES.url),
+    adomain: (e.adomain ?? [])
+      .slice(0, STORED_ADOMAINS)
+      .map((d) => cutUtf8(d, STORED_BYTES.domain)),
+  };
+}
+
+export type DropReason = "unknown_event" | "rate" | "stored_cap" | "buffer";
+
+const MINUTE_MS = 60_000;
+/** How often the stored-row count is read again. */
+export const STORED_COUNT_REFRESH_MS = 60_000;
+/** A count that takes longer fails: a stalled query must not hold requests or stop refreshes. */
+export const STORED_COUNT_TIMEOUT_MS = 5_000;
+
+export type IngestBudget = {
+  /** How many of `n` events may be stored now; the rest are dropped for `reason`. */
+  take(n: number): Promise<{ accepted: number; dropped: number; reason?: DropReason }>;
+};
+
+/**
+ * The ingest budget across all clients. Two bounds, either one is enough to stop a flood:
+ * - `perMinute` events in a fixed one-minute window (in memory: bounds bursts);
+ * - `maxStored` rows in the store, read from the store itself, so it also holds after a restart.
+ *   The first call waits for the first count; later calls use the last one (plus what was
+ *   accepted since) and refresh it in the background at most every `refreshMs`. Until a count
+ *   is known, or when it failed or took over `countTimeoutMs`, nothing is stored: the bound is
+ *   never assumed to be fine. A count does not see rows still in the reporter buffer, so the
+ *   store can pass the cap by at most that buffer (`MAX_BUFFERED_EVENTS`).
+ */
+export function createIngestBudget(opts: {
+  perMinute: number;
+  maxStored: number;
+  countStored?: (() => Promise<number>) | undefined;
+  onCountError?: (err: unknown) => void;
+  refreshMs?: number;
+  countTimeoutMs?: number;
+  now?: () => number;
+}): IngestBudget {
+  const now = opts.now ?? Date.now;
+  const refreshMs = opts.refreshMs ?? STORED_COUNT_REFRESH_MS;
+  const countTimeoutMs = opts.countTimeoutMs ?? STORED_COUNT_TIMEOUT_MS;
+  const countStored = opts.countStored;
+  let windowStart = Number.NEGATIVE_INFINITY;
+  let usedInWindow = 0;
+  /** Rows in the store as last counted, plus those accepted since; null = unknown or failed. */
+  let stored: number | null = null;
+  let countedAt = Number.NEGATIVE_INFINITY;
+  let counting: Promise<void> | null = null;
+  /** The first count: every call waits for it, also those that arrive while it runs. */
+  let firstCount: Promise<void> | null = null;
+
+  function refresh(counter: () => Promise<number>): Promise<void> {
+    if (!counting) {
+      countedAt = now();
+      // Through a promise, so a count that throws at once is a failed count too
+      counting = withTimeout(Promise.resolve().then(counter), countTimeoutMs)
+        .then(
+          (n) => {
+            stored = n;
+          },
+          (err: unknown) => {
+            stored = null;
+            opts.onCountError?.(err);
+          },
+        )
+        .finally(() => {
+          counting = null;
+        });
+    }
+    return counting;
+  }
+
+  return {
+    async take(n) {
+      let capRoom = Number.POSITIVE_INFINITY;
+      if (countStored) {
+        firstCount ??= refresh(countStored);
+        await firstCount;
+        if (now() - countedAt >= refreshMs) void refresh(countStored);
+        capRoom = stored === null ? 0 : Math.max(0, opts.maxStored - stored);
+      }
+
+      const t = now();
+      if (t - windowStart >= MINUTE_MS) {
+        windowStart = t;
+        usedInWindow = 0;
+      }
+      const rateRoom = Math.max(0, opts.perMinute - usedInWindow);
+
+      const accepted = Math.min(n, rateRoom, capRoom);
+      usedInWindow += accepted;
+      if (stored !== null) stored += accepted;
+      const dropped = n - accepted;
+      if (dropped === 0) return { accepted, dropped };
+      return { accepted, dropped, reason: capRoom < rateRoom ? "stored_cap" : "rate" };
+    },
+  };
+}
+
+/** Rejects when `promise` has not settled after `ms`; the timer is cleared once it settles. */
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`timed out after ${ms} ms`)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+type Schedule = (fn: () => void, ms: number) => void;
+const scheduleUnref: Schedule = (fn, ms) => {
+  setTimeout(fn, ms).unref();
+};
+
+/**
+ * Counts dropped events in the metric at once, and logs them at most once a minute (a flood
+ * must not turn into a flood of log lines). Drops held back in a minute are logged when it ends.
+ */
+export function createDropLog(
+  app: FastifyInstance,
+  now: () => number = Date.now,
+  schedule: Schedule = scheduleUnref,
+) {
+  let pending: Partial<Record<DropReason, number>> = {};
+  let loggedAt = Number.NEGATIVE_INFINITY;
+  let timerSet = false;
+
+  const untilNextLine = () => loggedAt + MINUTE_MS - now();
+
+  function log() {
+    loggedAt = now();
+    app.log.warn({ dropped: pending }, "analytics events dropped");
+    pending = {};
+  }
+
+  function setTimer() {
+    timerSet = true;
+    // Never longer than a minute, even if the wall clock was set back
+    schedule(onTimer, Math.min(untilNextLine(), MINUTE_MS));
+  }
+
+  // A timer may fire after a line was already written in the meantime: it then waits again
+  function onTimer() {
+    timerSet = false;
+    if (Object.keys(pending).length === 0) return;
+    if (untilNextLine() <= 0) log();
+    else setTimer();
+  }
+
+  return function record(reason: DropReason, n: number) {
+    if (n <= 0) return;
+    app.metrics?.droppedCounter.inc({ reason }, n);
+    pending[reason] = (pending[reason] ?? 0) + n;
+    if (untilNextLine() <= 0) log();
+    else if (!timerSet) setTimer();
   };
 }
 
@@ -90,7 +279,10 @@ export function createReporter(
 
   function enqueue(rows: AnalyticsRow[]) {
     const room = Math.max(0, maxBuffered - buf.length);
-    if (rows.length > room) dropped += rows.length - room;
+    if (rows.length > room) {
+      dropped += rows.length - room;
+      app.metrics?.droppedCounter.inc({ reason: "buffer" }, rows.length - room);
+    }
     buf.push(...rows.slice(0, room));
     if (buf.length >= opts.batchSize) void flush();
     else if (!timer && buf.length > 0) {

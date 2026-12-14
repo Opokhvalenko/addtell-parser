@@ -1,11 +1,16 @@
-import type { PrismaClient } from "@prisma/client";
+import type { Prisma } from "@prisma/client";
 import type { Config } from "../config/schema.js";
 
 type IndexInfo = { name: string; expireAfterSeconds?: number };
 type ListIndexesResult = { cursor?: { firstBatch?: IndexInfo[] } };
 
-/** All this module needs from Prisma, so the startup hooks and `npm run db:push` share it. */
-export type RawCommandClient = Pick<PrismaClient, "$runCommandRaw">;
+/**
+ * All this module needs from Prisma, so the startup hooks and `npm run db:push` share it. A plain
+ * Promise, so a test can wrap the real client; `PrismaClient` fits as it is.
+ */
+export type RawCommandClient = {
+  $runCommandRaw(command: Prisma.InputJsonObject): Promise<Prisma.JsonObject>;
+};
 
 /** Documents in `collection` are deleted once `field` is older than `seconds`. */
 export type TtlIndexSpec = { collection: string; field: string; seconds: number };
@@ -29,9 +34,12 @@ export function impressionTtl(config: TtlConfig): TtlIndexSpec {
   };
 }
 
+/** The collection behind the Prisma model `AnalyticsEvent`. */
+export const ANALYTICS_EVENT_COLLECTION = "AnalyticsEvent";
+
 export function analyticsEventTtl(config: TtlConfig): TtlIndexSpec {
   return {
-    collection: "AnalyticsEvent",
+    collection: ANALYTICS_EVENT_COLLECTION,
     field: "ts",
     seconds: config.ANALYTICS_RETENTION_DAYS * DAY_SECONDS,
   };
@@ -71,23 +79,52 @@ async function listIndexes(client: RawCommandClient, collection: string): Promis
   }
 }
 
+/** What `ensureTtlIndex` did; `rebuilt`: collMod failed (`reason`), so drop + create. */
+export type TtlIndexOutcome =
+  | { action: "created" | "updated" | "unchanged" }
+  | { action: "rebuilt"; reason: unknown };
+
+/** MongoDB's answer to dropping an index that is not there (Prisma gives only the text). */
+const INDEX_NOT_FOUND = "IndexNotFound";
+
 /**
  * Makes MongoDB delete documents once `spec.field` is older than `spec.seconds`.
  * Runs at startup and from `npm run db:push`; it is idempotent and also updates the expiry when
  * the configured retention changes.
  */
-export async function ensureTtlIndex(client: RawCommandClient, spec: TtlIndexSpec): Promise<void> {
+export async function ensureTtlIndex(
+  client: RawCommandClient,
+  spec: TtlIndexSpec,
+): Promise<TtlIndexOutcome> {
   const { collection, field } = spec;
   const name = `${field}_ttl`;
   const expireAfterSeconds = Math.max(1, Math.round(spec.seconds));
   const existing = (await listIndexes(client, collection)).find((index) => index.name === name);
 
-  if (!existing) {
-    await client.$runCommandRaw({
+  const create = () =>
+    client.$runCommandRaw({
       createIndexes: collection,
       indexes: [{ key: { [field]: 1 }, name, expireAfterSeconds }],
     });
-  } else if (existing.expireAfterSeconds !== expireAfterSeconds) {
+
+  if (!existing) {
+    await create();
+    return { action: "created" };
+  }
+  if (existing.expireAfterSeconds === expireAfterSeconds) return { action: "unchanged" };
+  try {
     await client.$runCommandRaw({ collMod: collection, index: { name, expireAfterSeconds } });
+    return { action: "updated" };
+  } catch (reason) {
+    // A host that refuses collMod would keep the old expiry for good: rebuild the index instead.
+    // Any collMod error leads here, a transient one too; if the create then fails, the error
+    // reaches the caller (the collection has no expiry until the next start or db:push).
+    // An index already gone is fine: another instance starting at the same time dropped it, and
+    // creating the same index twice is a no-op
+    await client.$runCommandRaw({ dropIndexes: collection, index: name }).catch((err: unknown) => {
+      if (!(err instanceof Error && err.message.includes(INDEX_NOT_FOUND))) throw err;
+    });
+    await create();
+    return { action: "rebuilt", reason };
   }
 }
