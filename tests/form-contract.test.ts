@@ -493,3 +493,168 @@ describe("the form follows the parent's colour scheme", () => {
     assert.equal(resizes, 2);
   });
 });
+
+describe("the form's messages for failed answers", () => {
+  // The <a> showMessage builds (the fake document's createElement gives it the tag)
+  type Anchor = {
+    tag: string;
+    className: string;
+    href: string;
+    target: string;
+    textContent: string;
+  };
+  type Shown = {
+    alert: string;
+    text: string;
+    link?: Omit<Anchor, "textContent"> & { text: string };
+  };
+  const AD_LIMIT = "7";
+  const IMAGE_KB = 500;
+
+  /** The form's real showMessage and showServerError over a fake page; records what they show. */
+  function form() {
+    // Each message the alert shows, with the link showMessage appended to it
+    let shown: Shown[] = [];
+    let fieldErrors: string[] = [];
+    // The alert's colour: showMessage clears it, then adds the one for its kind
+    let alert = "";
+    const sandbox = {
+      msg: {
+        classList: {
+          add: (name: string) => {
+            alert = name;
+          },
+          remove: () => {
+            alert = "";
+          },
+        },
+      },
+      iconAlert: {},
+      document: {
+        getElementById: () => ({}),
+        createElement: (tag: string) => ({ tag }),
+      },
+      fill: (_node: unknown, text: string) => {
+        if (!text) return null;
+        const entry: Shown = { alert: "", text };
+        shown.push(entry);
+        return {
+          append: (_space: string, a: Anchor) => {
+            entry.link = {
+              tag: a.tag,
+              className: a.className,
+              href: a.href,
+              target: a.target,
+              text: a.textContent,
+            };
+          },
+        };
+      },
+      // JSON: objects made in the vm context have another realm's prototype
+      showFieldErrors: (errors: object) => fieldErrors.push(JSON.stringify(errors)),
+      FIELD_TEXT: { name: "Enter a name." },
+      form: { dataset: { adLimit: AD_LIMIT } },
+      maxImageKb: IMAGE_KB,
+    };
+    const api = scriptBlock<{
+      LOGIN_URL: string;
+      MY_ADS_URL: string;
+      showServerError(res: { status: number; json(): Promise<unknown> }): Promise<void>;
+    }>(
+      ["server-errors", "show-message", "server-answer"],
+      ["LOGIN_URL", "MY_ADS_URL", "showServerError"],
+      sandbox,
+    );
+    const answer = async (status: number, body: unknown = {}) => {
+      shown = [];
+      fieldErrors = [];
+      // A body that is an Error: the answer is not JSON
+      const json = async () => {
+        if (body instanceof Error) throw body;
+        return body;
+      };
+      await api.showServerError({ status, json });
+      // The class is added after fill, so it is read once the answer is shown
+      for (const entry of shown) entry.alert = alert;
+      return { shown: shown.map((entry) => JSON.stringify(entry)), fieldErrors };
+    };
+    return { api, answer };
+  }
+
+  test("the links go to the site's pages", () => {
+    const { api } = form();
+    // = the FE's PATHS.myAds and its sign-in route
+    assert.equal(api.MY_ADS_URL, "/ads/mine");
+    assert.equal(api.LOGIN_URL, "/login?next=%2Fads%2Fcreate");
+  });
+
+  test("409: the limit message links to «My ads» in the top window", async () => {
+    const { answer } = form();
+    const { shown, fieldErrors } = await answer(409);
+    assert.deepEqual(shown, [
+      JSON.stringify({
+        alert: "alert-danger",
+        text: `You’ve reached the limit of ${AD_LIMIT} ads. Delete an ad to add another.`,
+        link: { tag: "a", className: "link", href: "/ads/mine", target: "_top", text: "My ads" },
+      }),
+    ]);
+    assert.deepEqual(fieldErrors, []);
+  });
+
+  test("other answers keep their messages", async () => {
+    const { answer } = form();
+    const message = (text: string) => [JSON.stringify({ alert: "alert-danger", text })];
+    assert.deepEqual((await answer(401)).shown, [
+      JSON.stringify({
+        alert: "alert-danger",
+        text: "Your session has expired.",
+        link: {
+          tag: "a",
+          className: "link",
+          href: "/login?next=%2Fads%2Fcreate",
+          target: "_top",
+          text: "Sign in again",
+        },
+      }),
+    ]);
+    assert.deepEqual(
+      (await answer(404)).shown,
+      message("Something went wrong. Reload the page and try again."),
+    );
+    assert.deepEqual(
+      (await answer(429)).shown,
+      message("Too many ads in a short time. Try again in a minute."),
+    );
+    for (const status of [500, 502, 503]) {
+      assert.deepEqual((await answer(status)).shown, message("Couldn’t create the ad. Try again."));
+    }
+    assert.deepEqual(
+      (await answer(400, { error: "something else" })).shown,
+      message("Check the form and try again."),
+    );
+
+    // The server's text is only used to pick a field: any other 400 gets the general message
+    for (const body of [
+      { message: "something else" },
+      { error: 42 },
+      null,
+      new Error("not JSON"),
+    ]) {
+      assert.deepEqual((await answer(400, body)).shown, message("Check the form and try again."));
+    }
+    // The older `message` key picks a field as well
+    assert.deepEqual((await answer(400, { message: "name must be shorter" })).fieldErrors, [
+      JSON.stringify({ name: "Enter a name." }),
+    ]);
+
+    const tooBig = await answer(413);
+    assert.deepEqual(tooBig.shown, []);
+    assert.deepEqual(tooBig.fieldErrors, [
+      JSON.stringify({ creative: `The image is larger than ${IMAGE_KB} KB.` }),
+    ]);
+
+    const named = await answer(400, { error: "name must be shorter" });
+    assert.deepEqual(named.shown, []);
+    assert.deepEqual(named.fieldErrors, [JSON.stringify({ name: "Enter a name." })]);
+  });
+});
