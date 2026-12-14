@@ -1,5 +1,8 @@
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
-import { renderCreateLineItem } from "../../modules/adserver/ssr/pages/create-lineitem.js";
+import {
+  formThemeFrom,
+  renderCreateLineItem,
+} from "../../modules/adserver/ssr/pages/create-lineitem.js";
 import "@fastify/jwt";
 
 type JwtUser = { id: string; email: string };
@@ -23,9 +26,15 @@ const pagesRoutes: FastifyPluginAsync = async (app) => {
   const renderCreate = async (req: FastifyRequest, reply: FastifyReply) => {
     if (!(await ensureAuth(req, reply))) return;
     const email = (req.user as JwtUser | undefined)?.email ?? "";
+    const query = req.query as { theme?: unknown } | undefined;
     const html = renderCreateLineItem({
       user: { email },
       maxImageBytes: app.config.MAX_CREATIVE_IMAGE_BYTES,
+      maxCpm: app.config.MAX_LINE_ITEM_CPM,
+      frequencyWindowHours: app.config.FREQUENCY_WINDOW_HOURS,
+      // Every form submit creates a creative too, so the lower cap is the one users hit
+      adLimit: Math.min(app.config.MAX_LINE_ITEMS_PER_USER, app.config.MAX_CREATIVES_PER_USER),
+      theme: formThemeFrom(query?.theme),
     });
     reply.header("cache-control", "no-store").type("text/html").send(html);
   };

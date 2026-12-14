@@ -17,25 +17,46 @@ function loadTemplate(): string {
   if (existsSync(distTpl)) return readFileSync(distTpl, "utf8");
   const srcTpl = resolve(process.cwd(), "src/modules/adserver/ssr/templates/create-lineitem.html");
   if (existsSync(srcTpl)) return readFileSync(srcTpl, "utf8");
-  return `<!doctype html>
-<meta charset="utf-8">
-<title>Create line item</title>
-<h1>Create Line Item</h1>
-<p>User: %%USER_EMAIL%%</p>`;
+  // A missing template is a broken build: fail at start instead of serving an empty page
+  throw new Error(`create-lineitem template not found (looked in ${distTpl} and ${srcTpl})`);
 }
 
 const BASE_HTML = loadTemplate();
 
 const BYTES_PER_KB = 1024;
 
-/** `maxImageBytes`: the server's upload limit, shown in the form and checked before sending. */
+/** `auto` follows the system setting; the site passes its own theme so the first paint matches. */
+export type FormTheme = "light" | "dark" | "auto";
+
+/** Only the exact strings "light" and "dark" count; anything else (array, other case, junk) is auto. */
+export function formThemeFrom(value: unknown): FormTheme {
+  return value === "light" || value === "dark" ? value : "auto";
+}
+
+/**
+ * `maxImageBytes`: the server's upload limit, shown in the form and checked before sending.
+ * `maxCpm`, `frequencyWindowHours`: the schema ceiling and the cap window, shown as hints.
+ * `adLimit`: how many ads this form can create per account, named in the 409 message.
+ */
 export function renderCreateLineItem(opts: {
   user?: { email?: string };
   maxImageBytes: number;
+  maxCpm: number;
+  frequencyWindowHours: number;
+  adLimit: number;
+  theme?: FormTheme;
 }): string {
-  const email = opts.user?.email ?? "";
   const maxBytes = Math.floor(opts.maxImageBytes);
-  return BASE_HTML.replaceAll("%%USER_EMAIL%%", escapeHtml(email))
-    .replaceAll("%%MAX_IMAGE_BYTES%%", String(maxBytes))
-    .replaceAll("%%MAX_IMAGE_KB%%", String(Math.floor(maxBytes / BYTES_PER_KB)));
+  const values: ReadonlyArray<readonly [string, string]> = [
+    ["%%THEME%%", formThemeFrom(opts.theme)],
+    ["%%MAX_CPM%%", String(opts.maxCpm)],
+    ["%%FREQUENCY_WINDOW_HOURS%%", String(Math.floor(opts.frequencyWindowHours))],
+    ["%%AD_LIMIT%%", String(Math.floor(opts.adLimit))],
+    ["%%MAX_IMAGE_BYTES%%", String(maxBytes)],
+    ["%%MAX_IMAGE_KB%%", String(Math.floor(maxBytes / BYTES_PER_KB))],
+    // Last, so no later replacement runs over user text; the template keeps it in an attribute
+    ["%%USER_EMAIL%%", escapeHtml(opts.user?.email ?? "")],
+  ];
+  // A function replacer: "$&" or "$`" in an e-mail is inserted as is, never expanded
+  return values.reduce((html, [token, value]) => html.replaceAll(token, () => value), BASE_HTML);
 }

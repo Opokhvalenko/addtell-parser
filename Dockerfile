@@ -13,6 +13,8 @@ RUN npx prisma generate
 # Config and sources
 COPY tsconfig.json ./
 COPY src ./src
+# Committed static files (the self-hosted Inter font of the SSR form); the runtime copies /app/public
+COPY public/fonts ./public/fonts
 
 # Output folder for the Tailwind CSS of the server-rendered pages
 RUN mkdir -p public/assets

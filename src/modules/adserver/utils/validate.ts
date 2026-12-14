@@ -7,7 +7,7 @@ function badRequest(message: string): Error {
 }
 
 /** The form's comma-separated sizes field; 10 sizes of "99999x99999" fit well within it. */
-const MAX_SIZES_FIELD_LENGTH = 200;
+export const MAX_SIZES_FIELD_LENGTH = 200;
 
 /** "300x250, 728X90" → ["300x250", "728x90"]; each value is checked by the line item schema. */
 export function parseSizesList(input: string): string[] {

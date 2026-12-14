@@ -47,7 +47,7 @@ function parseAdType(v: unknown): AdType {
 }
 
 /** The form's text fields as a line item body; the schema then checks it like a JSON body. */
-function formToBody(fields: Record<string, string | undefined>): Record<string, unknown> {
+export function formToBody(fields: Record<string, string | undefined>): Record<string, unknown> {
   const body: Record<string, unknown> = {
     name: fields.name ?? "",
     sizes: parseSizesList(fields.sizes ?? ""),
@@ -59,7 +59,9 @@ function formToBody(fields: Record<string, string | undefined>): Record<string, 
     maxCpm: formNumber(fields.maxCpm),
     frequencyPerDay: formNumber(fields.frequencyPerDay),
     creativeId: fields.creativeId?.trim() || undefined,
-    html: fields.html?.trim() || undefined,
+    // A browser sends a textarea's line breaks as CRLF: count them as typed (one character each),
+    // as the form's counter and maxlength do
+    html: fields.html?.replace(/\r\n?/g, "\n").trim() || undefined,
   };
   for (const [key, value] of Object.entries(optional)) {
     if (value !== undefined) body[key] = value;
