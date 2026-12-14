@@ -5,11 +5,15 @@ import { normalizeGeo, normalizeSizes, validateCpm } from "../utils/validate.js"
 import { deleteCreativeIfUnused } from "./manage.js";
 import { makeRoomForLineItem } from "./quota.js";
 
-/** A schema-checked line item body, from JSON or from the form, plus the form's optional image. */
-export type NewLineItem = LineItemBody & { image?: Buffer | null };
+/**
+ * A schema-checked line item body, from JSON or from the form, plus the form's optional image.
+ * `active` is internal (the demo set creates a paused ad in one write): it is not in the body
+ * schema, so a user's request cannot set it.
+ */
+export type NewLineItem = LineItemBody & { image?: Buffer | null; active?: boolean };
 
 /** Width and height of the first size, used as the size of an HTML creative. */
-function firstSize(sizes: readonly string[]): { w: number; h: number } {
+export function firstSize(sizes: readonly string[]): { w: number; h: number } {
   const [w = 0, h = 0] = (sizes[0] ?? "").split("x").map(Number);
   return { w, h };
 }
@@ -69,6 +73,6 @@ function lineItemData(ownerId: string, input: NewLineItem, sizes: string[], crea
     maxCpm: input.maxCpm ?? null,
     frequencyPerDay: input.frequencyPerDay ?? null,
     creativeId,
-    active: true,
+    active: input.active ?? true,
   };
 }

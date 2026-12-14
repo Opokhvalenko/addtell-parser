@@ -116,7 +116,7 @@ Vercel with the new value; then remove (or empty) `EDGE_PROXY_SECRET_PREVIOUS` o
 - `POST /api/auth/register` — create user (Argon2 hash)
 - `POST /api/auth/login` — login (JWT in HttpOnly cookie)
 - `POST /api/auth/logout` — clear session
-- `POST /api/auth/demo` — session of the `DEMO_ACCOUNT_EMAIL` account (404 when not configured); at most 100 live demo sessions
+- `POST /api/auth/demo` — session of the `DEMO_ACCOUNT_EMAIL` account (404 when not configured); at most 100 live demo sessions; each sign-in puts back the demo account's 5 sample ads (one per slot size, one paused) and removes visitor ads older than 2 hours
 - `GET /api/auth/me` — current user (requires auth)
 
 ### Feed

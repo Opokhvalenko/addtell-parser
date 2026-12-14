@@ -4,6 +4,7 @@ import {
   loginPerEmailLimit,
   registerPerIpLimit,
 } from "../../plugins/rate-limit.plugin.js";
+import { restoreDemoAdsForSignIn } from "../adserver/demo-ads.js";
 import {
   DemoBodySchema,
   type LoginBody,
@@ -92,11 +93,13 @@ const routes: FastifyPluginAsync = async (app) => {
       config: { public: true, rateLimit: authLimit },
       schema: { body: DemoBodySchema, response: { 200: SessionUserSchema } },
     },
-    async (_req, reply) => {
+    async (req, reply) => {
       const demo = await findDemoUser(app);
       if (!demo) return reply.notFound();
       await startSession(app, reply, demo);
       await trimDemoSessions(app, demo.id);
+      // Awaited, so «My ads» is full on the first fetch; bounded and never throws
+      await restoreDemoAdsForSignIn(app, demo.id, req.log);
       return demo;
     },
   );
