@@ -14,6 +14,7 @@ declare module "fastify" {
     metrics?: {
       register: Registry;
       ingestCounter: Counter<string>;
+      droppedCounter: Counter<string>;
     };
     prisma: PrismaClient;
     feedRefresher: FeedRefresher;

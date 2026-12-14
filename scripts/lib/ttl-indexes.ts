@@ -21,8 +21,10 @@ export async function restoreTtlIndexes(
   const prisma = new PrismaClient();
   try {
     for (const spec of specs) {
-      await ensureTtlIndex(prisma, spec);
-      report(`${spec.collection}.${spec.field}_ttl = ${spec.seconds} s`);
+      const outcome = await ensureTtlIndex(prisma, spec);
+      const note =
+        outcome.action === "rebuilt" ? "rebuilt: collMod refused, check the index" : outcome.action;
+      report(`${spec.collection}.${spec.field}_ttl = ${spec.seconds} s (${note})`);
     }
   } finally {
     await prisma.$disconnect();

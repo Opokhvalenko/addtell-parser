@@ -42,7 +42,19 @@ export const EnvSchema = {
 
     /** Where ad analytics events go; ClickHouse needs the CLICKHOUSE_* settings below. */
     ANALYTICS_STORE: { type: "string", enum: ["mongo", "clickhouse"], default: "mongo" },
-    ANALYTICS_RETENTION_DAYS: { type: "integer", minimum: 1, maximum: 365, default: 30 },
+    // Mongo store: events expire after this many days (8 = the 7-day summary window + 1 day for
+    // the TTL monitor). At most 30: the stored cap below is sized for a short retention
+    ANALYTICS_RETENTION_DAYS: { type: "integer", minimum: 1, maximum: 30, default: 8 },
+    // Ingest budget across all clients: events accepted per minute, beyond it they are dropped
+    ANALYTICS_GLOBAL_EVENTS_PER_MINUTE: {
+      type: "integer",
+      minimum: 1,
+      maximum: 100000,
+      default: 600,
+    },
+    // Mongo store: no new events while the collection holds this many. ≈ 2.3 KB of row data at
+    // most, so the maximum (≈ 345 MB without indexes) still fits the 512 MB free Atlas quota
+    ANALYTICS_MAX_STORED_EVENTS: { type: "integer", minimum: 1, maximum: 150000, default: 100000 },
     ANALYTICS_BATCH_SIZE: { type: "integer", minimum: 1, maximum: 1000, default: 100 },
     ANALYTICS_FLUSH_MS: { type: "integer", minimum: 100, default: 1000 },
     // How long the public audience summary is reused before the store is read again (0 = never)

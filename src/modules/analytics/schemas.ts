@@ -6,11 +6,48 @@
 
 /** = the frontend's batch size (`BATCH_MAX` in adtell-react-app `modules/analytics.module.js`). */
 export const MAX_EVENTS_PER_REQUEST = 50;
-export const EVENTS_BODY_LIMIT_BYTES = 256 * 1024;
+/** The FE keeps a request under 32 KB (`SOFT_PAYLOAD_LIMIT`); a beacon cannot exceed 64 KB. */
+export const EVENTS_BODY_LIMIT_BYTES = 64 * 1024;
 export const MAX_CPM = 1000;
 export const MAX_STATS_RANGE_DAYS = 90;
 /** The public audience summary covers this many days, today (UTC) included. */
-export const SUMMARY_WINDOW_DAYS = 30;
+export const SUMMARY_WINDOW_DAYS = 7;
+
+/**
+ * The only event names that are stored: `pageLoad` and the Prebid events the frontend relays
+ * (`PREBID_EVENTS` in adtell-react-app `modules/analytics.module.js`). Other names that match the
+ * wire pattern are dropped, not rejected: the frontend counts a 400 as sent and would lose the
+ * whole batch with it.
+ */
+export const ANALYTICS_EVENTS = [
+  "pageLoad",
+  "auctionInit",
+  "auctionEnd",
+  "bidRequested",
+  "bidResponse",
+  "noBid",
+  "bidderDone",
+  "bidderError",
+  "bidTimeout",
+  "setTargeting",
+  "bidWon",
+  "adRenderSucceeded",
+  "adRenderFailed",
+] as const;
+
+/**
+ * UTF-8 byte budgets of what is stored (the wire limits below stay as the frontend cuts). Bytes,
+ * not characters: one character can take 4 bytes, and these budgets bound the size of a stored
+ * row, which bounds the collection together with `ANALYTICS_MAX_STORED_EVENTS`.
+ */
+export const STORED_BYTES = {
+  url: 512,
+  adUnitCode: 128,
+  creativeId: 128,
+  id: 64,
+  domain: 100,
+} as const;
+export const STORED_ADOMAINS = 3;
 
 const COUNT = { type: "integer", minimum: 0 } as const;
 

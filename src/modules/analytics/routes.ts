@@ -7,12 +7,16 @@ import {
   type IncomingEvent,
   StatsQuerySchema,
   type StatsQueryString,
+  SUMMARY_WINDOW_DAYS,
   SummaryResponseSchema,
 } from "./schemas.js";
 import {
+  createDropLog,
+  createIngestBudget,
   createReporter,
   createSummaryCache,
   InvalidStatsQueryError,
+  isAnalyticsEvent,
   parseStatsQuery,
   summaryStatsRequest,
   toAudienceSummary,
@@ -45,11 +49,30 @@ export default fp(
       flushMs: app.config.ANALYTICS_FLUSH_MS,
     });
     app.addHook("onClose", async () => reporter.flush());
+    const recordDropped = createDropLog(app);
+    const budget = createIngestBudget({
+      perMinute: app.config.ANALYTICS_GLOBAL_EVENTS_PER_MINUTE,
+      maxStored: app.config.ANALYTICS_MAX_STORED_EVENTS,
+      countStored: store.countStored?.bind(store),
+      onCountError: (err) =>
+        app.log.error({ err }, "analytics: could not count stored events, ingest paused"),
+    });
 
     if (store.name === "mongo") {
       app.addHook("onReady", async () => {
+        const spec = analyticsEventTtl(app.config);
         try {
-          await ensureTtlIndex(app.prisma, analyticsEventTtl(app.config));
+          const outcome = await ensureTtlIndex(app.prisma, spec);
+          const fields = { collection: spec.collection, expireAfterSeconds: spec.seconds };
+          if (outcome.action === "rebuilt") {
+            // Between the drop and the create the collection had no expiry: say so loudly
+            app.log.warn(
+              { ...fields, err: outcome.reason },
+              "analytics: collMod refused, TTL index rebuilt",
+            );
+          } else {
+            app.log.info({ ...fields, action: outcome.action }, "analytics: TTL index ensured");
+          }
         } catch (err) {
           app.log.error({ err }, "analytics: could not ensure the TTL index");
         }
@@ -82,14 +105,14 @@ export default fp(
       { ttlMs: app.config.ANALYTICS_SUMMARY_CACHE_MS },
     );
 
-    // Public: totals of the last 30 days for the Advertise page (no per-visitor data). Built from
-    // the public ingest, so the page labels them demo traffic
+    // Public: totals of the last SUMMARY_WINDOW_DAYS days for the Advertise page (no per-visitor
+    // data). Built from the public ingest, so the page labels them demo traffic
     app.get(
       "/api/analytics/summary",
       {
         config: { public: true, rateLimit: SUMMARY_RATE_LIMIT },
         schema: {
-          summary: "Site-wide audience totals, last 30 days",
+          summary: `Site-wide audience totals, last ${SUMMARY_WINDOW_DAYS} days`,
           tags: ["analytics"],
           response: { 200: SummaryResponseSchema },
         },
@@ -108,7 +131,9 @@ export default fp(
       },
     );
 
-    // Public: called by publisher pages (Prebid events, sendBeacon on unload)
+    // Public: called by publisher pages (Prebid events, sendBeacon on unload). Always 204 once the
+    // body is valid: dropped events are not an error the page could fix, and the frontend
+    // retries a 429, which would only add traffic during a flood
     app.post<{ Body: IncomingEvent[] }>(
       "/api/analytics/events",
       {
@@ -117,8 +142,14 @@ export default fp(
         schema: { body: EventsBodySchema },
       },
       async (req, reply) => {
-        const now = new Date();
-        reporter.enqueue(req.body.map((e) => toRow(e, now)));
+        const known = req.body.filter((e) => isAnalyticsEvent(e.event));
+        recordDropped("unknown_event", req.body.length - known.length);
+        if (known.length > 0) {
+          const { accepted, dropped, reason } = await budget.take(known.length);
+          if (reason) recordDropped(reason, dropped);
+          const now = new Date();
+          reporter.enqueue(known.slice(0, accepted).map((e) => toRow(e, now)));
+        }
         return reply.code(204).send();
       },
     );

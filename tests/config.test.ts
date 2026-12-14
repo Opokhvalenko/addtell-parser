@@ -92,6 +92,38 @@ describe("config loading", () => {
       /RENDER_GIT_COMMIT/,
     );
   });
+
+  describe("analytics ingest bounds (ABE-R33)", () => {
+    const { properties } = EnvSchema;
+
+    test("defaults: 8 days of events, 600 a minute, at most 100 000 stored", () => {
+      assert.equal(properties.ANALYTICS_RETENTION_DAYS.default, 8);
+      assert.equal(properties.ANALYTICS_GLOBAL_EVENTS_PER_MINUTE.default, 600);
+      assert.equal(properties.ANALYTICS_MAX_STORED_EVENTS.default, 100000);
+    });
+
+    for (const [name, value] of [
+      ["ANALYTICS_RETENTION_DAYS", "0"],
+      ["ANALYTICS_RETENTION_DAYS", "31"],
+      ["ANALYTICS_GLOBAL_EVENTS_PER_MINUTE", "0"],
+      ["ANALYTICS_GLOBAL_EVENTS_PER_MINUTE", "100001"],
+      ["ANALYTICS_MAX_STORED_EVENTS", "0"],
+      ["ANALYTICS_MAX_STORED_EVENTS", "150001"],
+    ] as const) {
+      test(`${name}=${value} stops the start`, async () => {
+        await assert.rejects(createTestAppWithEnv({ [name]: value }), new RegExp(name));
+      });
+    }
+
+    test("the highest allowed values start", async () => {
+      const app = await createTestAppWithEnv({
+        ANALYTICS_RETENTION_DAYS: "30",
+        ANALYTICS_GLOBAL_EVENTS_PER_MINUTE: "100000",
+        ANALYTICS_MAX_STORED_EVENTS: "150000",
+      });
+      await closeTestApp(app);
+    });
+  });
 });
 
 describe("/health version", () => {
