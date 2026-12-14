@@ -29,10 +29,13 @@ function blockSource(name: string): string {
   return TEMPLATE.slice(start, end);
 }
 
-/** Runs these blocks of the form script, in order, and returns the named constants. */
-function scriptBlock<T>(blocks: string[], names: string[]): T {
+/**
+ * Runs these blocks of the form script, in order, and returns the named constants. `sandbox`
+ * gives the blocks the page globals they use (`document`, `themeRoot`, …).
+ */
+function scriptBlock<T>(blocks: string[], names: string[], sandbox: object = {}): T {
   const source = blocks.map(blockSource).join("\n");
-  return runInNewContext(`${source}; ({ ${names.join(", ")} })`) as T;
+  return runInNewContext(`${source}; ({ ${names.join(", ")} })`, sandbox) as T;
 }
 
 type Rules = {
@@ -401,5 +404,92 @@ describe("the server answers the form's session renewal relies on", () => {
   test("no refresh cookie: the refresh answers 401 (the form then says the session expired)", async () => {
     const res = await app.inject({ method: "POST", url: "/api/auth/refresh" });
     assert.equal(res.statusCode, 401);
+  });
+});
+
+describe("the form follows the parent's colour scheme", () => {
+  // A frame whose scheme differs from its parent's gets an opaque canvas from the browser
+  test("the first paint takes the scheme from the theme the server put on the root", () => {
+    const headStyle = (/<head>[\s\S]*?<style>([\s\S]*?)<\/style>/.exec(TEMPLATE)?.[1] ?? "")
+      // A rule left inside a comment does not apply
+      .replace(/\/\*[\s\S]*?\*\//g, "");
+    assert.match(headStyle, /:root\s*\{[^}]*\bcolor-scheme:\s*light dark\s*(?:;[^}]*)?\}/);
+    assert.match(
+      headStyle,
+      /:root\[data-initial-theme="dark"\]\s*\{[^}]*\bcolor-scheme:\s*dark\s*(?:;[^}]*)?\}/,
+    );
+    assert.match(
+      headStyle,
+      /:root\[data-initial-theme="light"\]\s*\{[^}]*\bcolor-scheme:\s*light\s*(?:;[^}]*)?\}/,
+    );
+  });
+
+  test("only the embedding window's theme messages reach applyTheme", () => {
+    const origin = "https://site.test";
+    const parent = {};
+    const listeners: Array<(ev: unknown) => void> = [];
+    const themes: boolean[] = [];
+    scriptBlock<object>(["message"], [], {
+      ORIGIN: origin,
+      window: {
+        parent,
+        addEventListener: (_type: string, listener: (ev: unknown) => void) =>
+          listeners.push(listener),
+      },
+      applyTheme: (isDark: boolean) => themes.push(isDark),
+    });
+    assert.equal(listeners.length, 1);
+    const send = (ev: object) => listeners[0]?.(ev);
+
+    send({ origin, source: parent, data: { type: "theme", dark: true } });
+    send({ origin, source: parent, data: { type: "theme", dark: false } });
+    send({ origin: "https://evil.test", source: parent, data: { type: "theme", dark: true } });
+    send({ origin, source: {}, data: { type: "theme", dark: true } });
+    send({ origin, source: parent, data: null });
+    send({ origin, source: parent, data: { type: "resize", dark: true } });
+
+    assert.deepEqual(themes, [true, false]);
+  });
+
+  test("a theme message sets the scheme, the dark class and data-theme", () => {
+    const classes = new Set<string>();
+    const attributes = new Map<string, string>();
+    const style = { colorScheme: "" };
+    // JSON: objects made in the vm context have another realm's prototype
+    const sent: string[] = [];
+    let resizes = 0;
+    const sandbox = {
+      document: { documentElement: { style } },
+      themeRoot: {
+        classList: {
+          toggle: (name: string, on: boolean) => (on ? classes.add(name) : classes.delete(name)),
+        },
+        setAttribute: (name: string, value: string) => attributes.set(name, value),
+        removeAttribute: (name: string) => attributes.delete(name),
+      },
+      resize: () => {
+        resizes += 1;
+      },
+      toParent: (data: unknown) => sent.push(JSON.stringify(data)),
+    };
+    const { applyTheme } = scriptBlock<{ applyTheme(isDark: boolean): void }>(
+      ["theme"],
+      ["applyTheme"],
+      sandbox,
+    );
+
+    applyTheme(true);
+    assert.equal(style.colorScheme, "dark");
+    assert.ok(classes.has("dark"));
+    assert.equal(attributes.get("data-theme"), "dark");
+
+    applyTheme(false);
+    assert.equal(style.colorScheme, "light");
+    assert.ok(!classes.has("dark"));
+    assert.ok(!attributes.has("data-theme"));
+
+    // The FE waits for the ack, and the new height follows the theme's layout
+    assert.deepEqual(sent, ['{"type":"ack"}', '{"type":"ack"}']);
+    assert.equal(resizes, 2);
   });
 });

@@ -7,7 +7,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Create ad</title>
   <style>
+    /* The frame must use the parent's scheme: when they differ, the browser paints an opaque
+       canvas under the transparent page. `auto` (a direct visit) follows the system */
     :root { color-scheme: light dark; }
+    :root[data-initial-theme="dark"] { color-scheme: dark; }
+    :root[data-initial-theme="light"] { color-scheme: light; }
     html, body { margin: 0; background: transparent !important; }
   </style>
   <!-- Also at document level: browsers ignore @property and @font-face inside a shadow root;
@@ -227,19 +231,25 @@
       const ORIGIN = location.origin;
       const toParent = (data) => { try { window.parent.postMessage(data, ORIGIN); } catch {} };
 
+      /* theme:start */
       function applyTheme(isDark) {
         themeRoot.classList.toggle('dark', !!isDark);
         if (isDark) themeRoot.setAttribute('data-theme', 'dark');
         else themeRoot.removeAttribute('data-theme');
+        // The parent picked a theme: the page follows it, not the system (see the head style)
+        document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
         resize();
         toParent({ type: 'ack' });
       }
+      /* theme:end */
 
+      /* message:start */
       window.addEventListener('message', (ev) => {
         if (ev.origin !== ORIGIN || ev.source !== window.parent) return;
         const d = ev.data || {};
         if (d.type === 'theme') applyTheme(!!d.dark);
       });
+      /* message:end */
 
       let raf = 0;
       const resize = () => {
