@@ -306,7 +306,6 @@
       // Room under the form so the frame never shows a scrollbar
       const RESIZE_PAD = 16;
       const PREVIEW_CLEAN_PASSES = 20;
-      const LOGIN_URL = '/login?next=%2Fads%2Fcreate';
       const IMAGE_TYPES = fileInput.accept.split(',');
       const BYTES_PER_KB = 1024;
       const maxImageKb = Math.floor(Number(fileInput.dataset.maxBytes) / BYTES_PER_KB);
@@ -606,6 +605,7 @@
         fileInput.dispatchEvent(new Event('change'));
       });
 
+      /* show-message:start: one alert above the button, with an optional link to a site page */
       const showMessage = (kind, text, link) => {
         msg.classList.remove('alert-danger', 'alert-success');
         const icon = kind === 'success' ? document.getElementById('icon-check') : iconAlert;
@@ -622,6 +622,7 @@
           span.append(' ', a);
         }
       };
+      /* show-message:end */
 
       // Typing fixes a field: its message goes, and comes back only on leaving it or sending
       form.addEventListener('input', (e) => {
@@ -691,6 +692,11 @@
         return fd;
       };
 
+      /* server-answer:start: what the form says for each failed answer; a test runs it with
+         showMessage, SERVER_FIELDS and fakes of showFieldErrors, FIELD_TEXT, form, maxImageKb */
+      // The site's pages: the form runs inside the site's frame, on the same origin
+      const LOGIN_URL = '/login?next=%2Fads%2Fcreate';
+      const MY_ADS_URL = '/ads/mine';
       // 400 and 413 land under a field; every other answer is one message above the button
       const showServerError = async (res) => {
         const status = res.status;
@@ -706,7 +712,10 @@
           showMessage('danger', 'Something went wrong. Reload the page and try again.');
         } else if (status === 409) {
           // The per-account cap (the smaller of the ad and creative caps: every submit makes a creative)
-          showMessage('danger', 'You’ve reached the limit of ' + form.dataset.adLimit + ' ads. Delete an ad to add another.');
+          showMessage('danger', 'You’ve reached the limit of ' + form.dataset.adLimit + ' ads. Delete an ad to add another.', {
+            href: MY_ADS_URL,
+            text: 'My ads',
+          });
         } else if (status === 413) {
           showFieldErrors({ creative: 'The image is larger than ' + maxImageKb + ' KB.' });
         } else if (status === 429) {
@@ -715,6 +724,7 @@
           showMessage('danger', 'Couldn’t create the ad. Try again.');
         }
       };
+      /* server-answer:end */
 
       const showCreated = () => {
         showMessage('success', 'Ad created. Only you see it on the site while you are signed in.');
