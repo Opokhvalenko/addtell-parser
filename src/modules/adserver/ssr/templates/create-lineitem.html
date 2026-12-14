@@ -1,272 +1,206 @@
 <!doctype html>
-<html lang="en">
+<!-- The e-mail stays in this escaped attribute: never inside the script below (a template
+     literal there would run `${…}` from an address such as `${alert`1`}@x.com`) -->
+<html lang="en" data-initial-theme="%%THEME%%" data-user-email="%%USER_EMAIL%%">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Create Line Item</title>
+  <title>Create ad</title>
   <style>
     :root { color-scheme: light dark; }
     html, body { margin: 0; background: transparent !important; }
   </style>
-  <!-- Also at document level: Tailwind v4 declares its variables with @property, and browsers
-       ignore @property inside a shadow root; without this, gradients (the submit button) and
-       shadows have no value in the form below -->
-  <link rel="stylesheet" href="/public/assets/tw-embed.css?v=4" />
+  <!-- Also at document level: browsers ignore @property and @font-face inside a shadow root;
+       without this copy Tailwind's ring/shadow variables have no value and Inter never loads -->
+  <link rel="stylesheet" href="/public/assets/tw-embed.css?v=5" />
 </head>
 <body>
   <div id="li-form-root"></div>
+
+  <!-- Icons (Lucide, ISC licence), cloned by the script -->
+  <template id="icon-alert"><svg aria-hidden="true" class="mt-0.5 size-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg></template>
+  <template id="icon-check"><svg aria-hidden="true" class="mt-0.5 size-4 shrink-0 text-success" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg></template>
 
   <script>
     (function () {
       const host = document.getElementById('li-form-root');
       const shadow = host.attachShadow({ mode: 'open' });
+      const embedded = window.top !== window;
 
       const themeRoot = document.createElement('div');
-      const prefersDark = matchMedia('(prefers-color-scheme: dark)').matches;
-      if (prefersDark) themeRoot.classList.add('dark');
+      themeRoot.className = 'theme-root';
+      // The server passes the site's theme (light | dark) so the first paint is already right;
+      // "auto" (a direct visit) follows the system setting
+      const initialTheme = document.documentElement.dataset.initialTheme;
+      const startDark = initialTheme === 'dark'
+        || (initialTheme !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
+      if (startDark) { themeRoot.classList.add('dark'); themeRoot.setAttribute('data-theme', 'dark'); }
+      if (!embedded) themeRoot.classList.add('min-h-screen', 'bg-page');
       shadow.appendChild(themeRoot);
 
       const tw = document.createElement('link');
       tw.rel = 'stylesheet';
-      tw.href = '/public/assets/tw-embed.css?v=4';
+      // The same URL (and cache-buster) as the document-level link above
+      tw.href = document.querySelector('head link[rel="stylesheet"]').href;
       shadow.appendChild(tw);
 
-      // Override styles to match the main app's glass-morphism design
-      const overrideStyle = document.createElement('style');
-      overrideStyle.textContent = `
-        .panel {
-          border-radius: 1.5rem;
-          background: rgba(255,255,255,0.9);
-          backdrop-filter: blur(12px);
-          -webkit-backdrop-filter: blur(12px);
-          border: 1px solid rgba(255,255,255,0.2);
-          box-shadow: 0 20px 25px -5px rgba(0,0,0,0.08), 0 8px 10px -6px rgba(0,0,0,0.04);
-        }
-        :is(.dark,.dark *) .panel,
-        :is([data-theme=dark],[data-theme=dark] *) .panel {
-          background: rgba(30,41,59,0.9);
-          border-color: rgba(100,116,139,0.3);
-        }
-        #li-form input:not([type=checkbox]):not([type=file]),
-        #li-form select,
-        #li-form textarea {
-          border-radius: 0.75rem;
-          padding: 0.625rem 1rem;
-          font-size: 0.9375rem;
-          border: 1px solid rgba(148,163,184,0.4);
-          background: rgba(248,250,252,0.8);
-          transition: all 0.2s ease;
-        }
-        #li-form input:not([type=checkbox]):not([type=file]):focus,
-        #li-form select:focus,
-        #li-form textarea:focus {
-          border-color: #3b82f6;
-          box-shadow: 0 0 0 3px rgba(59,130,246,0.15);
-        }
-        :is(.dark,.dark *) #li-form input:not([type=checkbox]):not([type=file]),
-        :is(.dark,.dark *) #li-form select,
-        :is(.dark,.dark *) #li-form textarea,
-        :is([data-theme=dark],[data-theme=dark] *) #li-form input:not([type=checkbox]):not([type=file]),
-        :is([data-theme=dark],[data-theme=dark] *) #li-form select,
-        :is([data-theme=dark],[data-theme=dark] *) #li-form textarea {
-          background: rgba(51,65,85,0.6);
-          border-color: rgba(100,116,139,0.5);
-        }
-        #li-form label {
-          font-weight: 500;
-          font-size: 0.875rem;
-          letter-spacing: -0.01em;
-        }
-        .li-section-title {
-          font-size: 0.7rem;
-          font-weight: 600;
-          text-transform: uppercase;
-          letter-spacing: 0.08em;
-          color: #94a3b8;
-          padding-bottom: 0.5rem;
-          border-bottom: 1px solid rgba(148,163,184,0.2);
-          margin-bottom: 1rem;
-        }
-        #submitBtn {
-          border-radius: 0.75rem;
-          font-weight: 600;
-          letter-spacing: -0.01em;
-          padding: 0.75rem 1.5rem;
-          transition: all 0.2s ease;
-        }
-        #submitBtn:hover {
-          transform: translateY(-1px);
-          box-shadow: 0 10px 25px -5px rgba(59,130,246,0.3);
-        }
-        #submitBtn:active {
-          transform: translateY(0);
-        }
-        .btn-ghost {
-          border-radius: 0.5rem;
-          font-weight: 500;
-          transition: all 0.15s ease;
-        }
-        .welcome-bar {
-          display: flex;
-          align-items: center;
-          gap: 0.5rem;
-          padding: 0.75rem 1rem;
-          border-radius: 0.75rem;
-          background: rgba(59,130,246,0.06);
-          border: 1px solid rgba(59,130,246,0.12);
-          margin-bottom: 1.5rem;
-        }
-        :is(.dark,.dark *) .welcome-bar,
-        :is([data-theme=dark],[data-theme=dark] *) .welcome-bar {
-          background: rgba(59,130,246,0.1);
-          border-color: rgba(59,130,246,0.2);
-        }
-      `;
-      shadow.appendChild(overrideStyle);
-
       const wrap = document.createElement('div');
-      wrap.className = 'max-w-3xl mx-auto p-6';
+      wrap.className = embedded ? 'p-6' : 'mx-auto max-w-3xl px-4 py-10 sm:px-6';
       wrap.innerHTML = `
-        <!-- Заголовок показуємо тільки коли сторінка відкрита напряму -->
-        <div id="li-header" class="mb-6">
-          <h1 class="text-3xl font-bold mb-2 text-gray-900 dark:text-gray-100">
-            Create Advertisement (Line Item)
-          </h1>
-        </div>
+        <header id="li-header" class="mb-6">
+          <h1 class="text-2xl font-semibold tracking-tight text-fg">Create ad</h1>
+          <p class="mt-1 text-sm text-muted">Upload a creative and set its size, price and targeting.</p>
+        </header>
 
-        <!-- картка форми -->
-        <div class="panel text-slate-900 dark:text-slate-100 p-6 md:p-8">
-          <div class="welcome-bar">
-            <span style="font-size:1.1rem">👋</span>
-            <p class="text-sm text-gray-600 dark:text-gray-400">
-              Welcome, <strong class="text-blue-600">%%USER_EMAIL%%</strong>
-            </p>
-          </div>
+        <div id="li-card" class="card p-6 sm:p-8">
+          <p id="li-signed-in" class="mb-6 text-sm text-muted">Signed in as <span id="li-user-email" class="font-medium text-fg"></span></p>
 
           <form id="li-form" class="space-y-6" method="post" action="/api/ads/lineitems"
-                enctype="multipart/form-data" novalidate>
-            <input type="hidden" name="csrfToken" value="%%CSRF_TOKEN%%" />
+                enctype="multipart/form-data" novalidate data-ad-limit="%%AD_LIMIT%%">
 
-            <div class="li-section-title">Basic Info</div>
+            <fieldset class="section">
+              <legend class="section-title">Details</legend>
+              <p class="section-desc">How you will recognise the ad, and the slots it can fill.</p>
+              <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <div class="sm:col-span-2">
+                  <label class="field-label" for="f-name">Name</label>
+                  <input id="f-name" name="name" required maxlength="200" class="field" placeholder="Spring sale" aria-describedby="err-name" />
+                  <p class="field-error" id="err-name" data-err="name" role="alert"></p>
+                </div>
+                <div>
+                  <label class="field-label" for="f-adType">Ad type</label>
+                  <select id="f-adType" name="adType" class="field" aria-describedby="err-adType">
+                    <option value="banner">Banner</option>
+                    <option value="native">Native</option>
+                    <option value="video">Video</option>
+                  </select>
+                  <p class="field-error" id="err-adType" data-err="adType" role="alert"></p>
+                </div>
+                <div class="sm:col-span-3">
+                  <label class="field-label" for="f-sizes">Sizes</label>
+                  <input id="f-sizes" name="sizes" required maxlength="200" class="field" placeholder="300x250, 728x90" aria-describedby="hint-sizes err-sizes" />
+                  <p class="field-hint" id="hint-sizes">WIDTHxHEIGHT in pixels, separated by commas. Up to 10 sizes.</p>
+                  <p class="field-error" id="err-sizes" data-err="sizes" role="alert"></p>
+                </div>
+              </div>
+            </fieldset>
 
-            <div>
-              <label class="block text-sm font-medium mb-2">Name</label>
-              <input name="name" required class="mt-1 w-full" placeholder="Enter ad name" />
-              <div class="err" data-err="name"></div>
+            <fieldset class="section">
+              <legend class="section-title">Pricing &amp; targeting</legend>
+              <p class="section-desc">What you pay per 1000 impressions, and who sees the ad.</p>
+              <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label class="field-label" for="f-minCpm">Min CPM, USD</label>
+                  <input id="f-minCpm" name="minCpm" type="text" inputmode="decimal" autocomplete="off" value="0" class="field" aria-describedby="err-minCpm" />
+                  <p class="field-error" id="err-minCpm" data-err="minCpm" role="alert"></p>
+                </div>
+                <div>
+                  <label class="field-label" for="f-maxCpm">Max CPM, USD</label>
+                  <input id="f-maxCpm" name="maxCpm" type="text" inputmode="decimal" autocomplete="off" data-max="%%MAX_CPM%%" class="field" placeholder="Up to %%MAX_CPM%%" aria-describedby="err-maxCpm" />
+                  <p class="field-error" id="err-maxCpm" data-err="maxCpm" role="alert"></p>
+                </div>
+                <div>
+                  <label class="field-label" for="f-geo">Countries</label>
+                  <input id="f-geo" name="geo" class="field" placeholder="US, UA, PL" aria-describedby="hint-geo err-geo" />
+                  <p class="field-hint" id="hint-geo">Two-letter codes. Empty means all countries.</p>
+                  <p class="field-error" id="err-geo" data-err="geo" role="alert"></p>
+                </div>
+                <div>
+                  <label class="field-label" for="f-frequency">Frequency cap</label>
+                  <input id="f-frequency" name="frequencyPerDay" type="text" inputmode="numeric" autocomplete="off" value="0" class="field" aria-describedby="hint-frequency err-frequencyPerDay" />
+                  <p class="field-hint" id="hint-frequency">Impressions per visitor in %%FREQUENCY_WINDOW_HOURS%% h. 0 means no limit.</p>
+                  <p class="field-error" id="err-frequencyPerDay" data-err="frequencyPerDay" role="alert"></p>
+                </div>
+              </div>
+            </fieldset>
+
+            <fieldset class="section">
+              <legend class="section-title">Creative</legend>
+              <p class="section-desc">What the visitor sees in the slot: an image or your own HTML.</p>
+
+              <div class="segmented" role="radiogroup" aria-label="Creative type">
+                <label>
+                  <input type="radio" name="creativeMode" value="image" class="peer sr-only" checked />
+                  <span class="segmented-pill peer-checked:bg-accent-solid peer-checked:text-on-accent peer-focus-visible:ring-2 peer-focus-visible:ring-accent">Image</span>
+                </label>
+                <label>
+                  <input type="radio" name="creativeMode" value="html" class="peer sr-only" />
+                  <span class="segmented-pill peer-checked:bg-accent-solid peer-checked:text-on-accent peer-focus-visible:ring-2 peer-focus-visible:ring-accent">HTML</span>
+                </label>
+              </div>
+
+              <div id="mode-image" class="mt-4">
+                <input id="file" name="creative" type="file" class="peer sr-only"
+                       accept="image/png,image/jpeg,image/gif,image/webp" data-max-bytes="%%MAX_IMAGE_BYTES%%"
+                       aria-describedby="err-creative" />
+                <label id="dropzone" for="file" class="dropzone peer-focus-visible:ring-2 peer-focus-visible:ring-accent">
+                  <svg aria-hidden="true" class="size-6 text-muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>
+                  <span class="text-sm"><span class="font-medium text-accent">Choose image</span> <span class="text-muted">or drop it here</span></span>
+                  <span class="text-xs text-muted">PNG, JPEG, GIF or WebP, up to %%MAX_IMAGE_KB%% KB</span>
+                </label>
+                <div id="preview" class="preview-box mt-4 hidden">
+                  <div class="flex flex-wrap items-center gap-4">
+                    <img alt="Creative preview" class="max-h-40 max-w-full rounded-control border border-border bg-surface" />
+                    <div class="space-y-2">
+                      <p class="text-sm text-fg" id="imgInfo"></p>
+                      <p id="sizeWarning" class="field-hint flex items-start gap-2 empty:hidden" role="status"></p>
+                      <button type="button" id="removeImageBtn" class="btn-ghost h-8 px-3">Remove</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div id="mode-html" class="mt-4 hidden">
+                <div class="mb-2 flex items-center justify-between gap-4">
+                  <label class="field-label mb-0" for="f-html">HTML</label>
+                  <button type="button" id="previewHtmlBtn" class="btn-ghost h-8 px-3">Preview HTML</button>
+                </div>
+                <textarea id="f-html" name="html" rows="5" maxlength="20000" class="field"
+                          placeholder='&lt;a href="https://example.com"&gt;&lt;img src="https://…" alt=""&gt;&lt;/a&gt;'
+                          aria-describedby="hint-html count-html err-html err-creative"></textarea>
+                <div class="flex items-start justify-between gap-4">
+                  <p class="field-hint" id="hint-html">No scripts or event handlers. Stored at the first size you listed.</p>
+                  <p class="field-hint shrink-0 tabular-nums" id="count-html"></p>
+                </div>
+                <p class="field-error" id="err-html" data-err="html" role="alert"></p>
+                <div id="htmlPreview" class="preview-box mt-4 hidden">
+                  <!-- No scripts at all. A close look, not the stored ad: the server sanitises the HTML again -->
+                  <iframe title="Creative preview" sandbox="" referrerpolicy="no-referrer"
+                          class="block h-40 w-full rounded-control border-0 bg-surface"></iframe>
+                </div>
+              </div>
+
+              <p id="emptyCreative" class="mt-4 text-sm text-muted">No creative yet. Choose an image or paste HTML.</p>
+              <p class="field-error" id="err-creative" data-err="creative" role="alert"></p>
+            </fieldset>
+
+            <div id="msg" class="alert" aria-live="polite"></div>
+            <div id="successActions" class="hidden">
+              <div class="flex flex-wrap items-center gap-4">
+                <button type="button" id="createAnotherBtn" class="btn-ghost">Create another</button>
+                <a class="link text-sm" href="/ads/demo" target="_top">See it on the ad demo page</a>
+              </div>
             </div>
 
-            <div>
-              <label class="block text-sm font-medium mb-2">
-                Sizes (e.g., <code class="bg-gray-200 dark:bg-slate-700 px-2 py-1 rounded text-blue-600">300x250,300x600</code>)
-              </label>
-              <input name="sizes" required pattern="^\\s*\\d+x\\d+(\\s*,\\s*\\d+x\\d+)*\\s*$"
-                     class="mt-1 w-full" placeholder="300x250,728x90" />
-              <p class="hint">Comma-separated list supported.</p>
-              <div class="err" data-err="sizes"></div>
-            </div>
-
-            <div class="li-section-title">Pricing & Targeting</div>
-
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label class="block text-sm font-medium mb-2">Min CPM</label>
-                <input name="minCpm" type="number" step="0.01" min="0" value="0" required class="mt-1 w-full" />
-                <div class="err" data-err="minCpm"></div>
-              </div>
-              <div>
-                <label class="block text-sm font-medium mb-2">Max CPM</label>
-                <input name="maxCpm" type="number" step="0.01" min="0" class="mt-1 w-full" />
-                <div class="err" data-err="maxCpm"></div>
-              </div>
-            </div>
-
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label class="block text-sm font-medium mb-2">GEO (comma-separated)</label>
-                <input name="geo" placeholder="US,UA,PL" class="mt-1 w-full" />
-              </div>
-              <div>
-                <label class="block text-sm font-medium mb-2">Ad type</label>
-                <select name="adType" class="mt-1 w-full">
-                  <option value="banner">banner</option>
-                  <option value="native">native</option>
-                  <option value="video">video</option>
-                </select>
-              </div>
-            </div>
-
-            <div class="li-section-title">Schedule</div>
-
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label class="block text-sm font-medium mb-2">Start</label>
-                <input name="startDate" type="date" class="mt-1 w-full" />
-              </div>
-              <div>
-                <label class="block text-sm font-medium mb-2">End</label>
-                <input name="endDate" type="date" class="mt-1 w-full" />
-              </div>
-            </div>
-
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label class="block text-sm font-medium mb-2">Frequency per day</label>
-                <input name="frequencyPerDay" type="number" min="0" value="0" class="mt-1 w-full" />
-              </div>
-              <div class="flex items-center gap-3 pt-7">
-                <input id="active" name="active" type="checkbox" class="h-4 w-4 rounded" checked />
-                <label for="active" class="text-sm">Active</label>
-              </div>
-            </div>
-
-            <div class="li-section-title">Creative</div>
-
-            <div>
-              <div class="flex items-center justify-between mb-2">
-                <label class="block text-sm font-medium">Inline HTML creative (optional)</label>
-                <button type="button" id="previewHtmlBtn" class="btn-ghost text-sm">Preview</button>
-              </div>
-              <textarea name="html" rows="4" class="mt-1 w-full"
-                        placeholder='&lt;a href="https://…"&gt;&lt;img …&gt;&lt;/a&gt;'></textarea>
-              <div class="err" data-err="html"></div>
-              <div id="htmlPreview" class="mt-3 hidden border border-gray-300 dark:border-slate-600 rounded-lg overflow-hidden">
-                <iframe title="creative-preview"
-                        sandbox="allow-scripts"
-                        referrerpolicy="no-referrer"
-                        style="width:100%;height:160px;border:0;"></iframe>
-              </div>
-            </div>
-
-            <div>
-              <label class="block text-sm font-medium mb-2">Creative file (PNG, JPEG, GIF or WebP, up to %%MAX_IMAGE_KB%% KB, optional)</label>
-              <input id="file" name="creative" type="file" accept="image/png,image/jpeg,image/gif,image/webp" data-max-bytes="%%MAX_IMAGE_BYTES%%"
-                     class="mt-1 w-full file:bg-gray-600 file:border-0 file:rounded file:px-3 file:py-1 file:text-white file:hover:bg-gray-500 file:transition-colors" />
-              <div id="preview" class="mt-3 hidden">
-                <img alt="preview" class="max-h-40 rounded-lg border border-gray-300 dark:border-slate-600" />
-                <p class="hint mt-2" id="imgInfo"></p>
-              </div>
-              <div class="err" data-err="creative"></div>
-              <p class="text-xs text-gray-600 dark:text-gray-400 mt-2">If HTML is provided, the file is optional.</p>
-            </div>
-
-            <div id="msg" class="text-sm" aria-live="polite"></div>
-
-            <button id="submitBtn"
-              class="w-full px-6 py-3 rounded-lg bg-gradient-to-r from-blue-600 to-purple-600 text-white font-medium
-                     hover:from-blue-700 hover:to-purple-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 transition-all duration-200 shadow-lg">
-              <span class="flex items-center justify-center">
-                <span class="mr-2">✨</span> Create line item
-              </span>
+            <button id="submitBtn" type="submit" class="btn-primary w-full">
+              <span id="submitSpinner" class="spinner hidden" aria-hidden="true"></span>
+              <span id="submitLabel">Create ad</span>
             </button>
           </form>
         </div>
       `;
       themeRoot.appendChild(wrap);
 
-      const headerEl = wrap.querySelector('#li-header');
-      const inIframe = window.top !== window;
-      if (inIframe && headerEl) headerEl.remove();
+      // Text only: the address is never parsed as HTML or script
+      wrap.querySelector('#li-user-email').textContent = document.documentElement.dataset.userEmail || '';
 
+      // Inside the site the page header and the account line are already on screen
+      if (embedded) {
+        wrap.querySelector('#li-header').remove();
+        wrap.querySelector('#li-signed-in').remove();
+        const card = wrap.querySelector('#li-card');
+        card.className = '';
+      }
 
       const $ = (sel) => wrap.querySelector(sel);
       const form = $('#li-form');
@@ -276,24 +210,33 @@
       const previewBox = $('#preview');
       const previewImg = $('#preview img');
       const imgInfo = $('#imgInfo');
-      const htmlTextarea = form.querySelector('textarea[name="html"]');
+      const htmlTextarea = $('#f-html');
       const htmlPreviewWrap = $('#htmlPreview');
       const htmlPreviewFrame = $('#htmlPreview iframe');
       const previewHtmlBtn = $('#previewHtmlBtn');
+      const modeImage = $('#mode-image');
+      const modeHtml = $('#mode-html');
+      const emptyCreative = $('#emptyCreative');
+      const dropzone = $('#dropzone');
+      const successActions = $('#successActions');
+      const iconAlert = document.getElementById('icon-alert');
+      const sizeWarning = $('#sizeWarning');
 
-      let parentOrigin = '*';
-      try { parentOrigin = new URL(document.referrer).origin; } catch {}
+      // The FE serves this page through its own origin (same-origin framing): messages go only to
+      // that origin, and only the window that embeds the form may send the theme
+      const ORIGIN = location.origin;
+      const toParent = (data) => { try { window.parent.postMessage(data, ORIGIN); } catch {} };
 
       function applyTheme(isDark) {
         themeRoot.classList.toggle('dark', !!isDark);
         if (isDark) themeRoot.setAttribute('data-theme', 'dark');
         else themeRoot.removeAttribute('data-theme');
         resize();
-        try { window.parent.postMessage({ type: 'ack' }, parentOrigin); } catch {}
+        toParent({ type: 'ack' });
       }
 
       window.addEventListener('message', (ev) => {
-        if (parentOrigin !== '*' && ev.origin !== parentOrigin) return;
+        if (ev.origin !== ORIGIN || ev.source !== window.parent) return;
         const d = ev.data || {};
         if (d.type === 'theme') applyTheme(!!d.dark);
       });
@@ -302,148 +245,522 @@
       const resize = () => {
         cancelAnimationFrame(raf);
         raf = requestAnimationFrame(() => {
-          const h = Math.ceil(wrap.getBoundingClientRect().height) + 16;
-          parent.postMessage({ type: 'resize', height: h }, '*');
+          const h = Math.ceil(wrap.getBoundingClientRect().height) + RESIZE_PAD;
+          toParent({ type: 'resize', height: h });
         });
       };
       new ResizeObserver(resize).observe(wrap);
       window.addEventListener('load', () => {
         resize();
-        try { window.parent.postMessage({ type: 'ready' }, parentOrigin); } catch {}
+        toParent({ type: 'ready' });
       });
       tw.addEventListener('load', resize);
       if (document.fonts && document.fonts.ready) {
         document.fonts.ready.then(resize).catch(() => {});
       }
 
-      const SIZE_LIST_RE = /^\s*\d+x\d+(?:\s*,\s*\d+x\d+)*\s*$/i;
-      const BAD_HTML_RE  = /<script\b|on\w+\s*=|javascript:/i;
-      const err = (name, text='') => {
-        const n = wrap.querySelector('[data-err="'+name+'"]');
-        if (n) n.textContent = text || '';
+      /* rules:start: the server's limits (schemas.ts, validate.ts); a test compares them */
+      const RULES = {
+        nameMax: 200,
+        sizesMax: 10,
+        sizesFieldMax: 200,
+        geoMax: 20,
+        geoCodeMin: 2,
+        geoCodeMax: 8,
+        frequencyMax: 1000,
+        htmlMax: 20000,
       };
-      const parseSizes = (str) => (String(str||'')
-        .split(',').map(s=>s.trim()).filter(Boolean)
-        .map(s => { const [w,h]=s.toLowerCase().split('x').map(Number); return {w,h}; })
-        .filter(s=>Number.isFinite(s.w)&&Number.isFinite(s.h)));
+      const SIZE_RE = /^[1-9]\d{0,4}x[1-9]\d{0,4}$/i;
+      /* rules:end */
+
+      /* server-errors:start: the field a 400 belongs to, picked by the start of the server's
+         text (the text itself is never shown); a test feeds it the texts the server sends */
+      const SERVER_FIELDS = [
+        [/^name\b/, 'name'],
+        [/^sizes\b/, 'sizes'],
+        [/^minCpm\b/, 'minCpm'],
+        [/^maxCpm\b/, 'maxCpm'],
+        [/^geo\b/, 'geo'],
+        [/^frequencyPerDay\b/, 'frequencyPerDay'],
+        [/^adType\b/, 'adType'],
+        [/^(?:Creative must be|Either an image)/, 'creative'],
+        [/^(?:html\b|HTML is longer|HTML has no allowed)/, 'html'],
+      ];
+      // In page order: after a failed submit the first of them takes the focus
+      const FIELD_ORDER = ['name', 'adType', 'sizes', 'minCpm', 'maxCpm', 'geo', 'frequencyPerDay', 'creative', 'html'];
+      /* server-errors:end */
+
+      const REFRESH_URL = '/api/auth/refresh';
+      // Long enough for a cold start of the API host
+      const REQUEST_TIMEOUT_MS = 60000;
+      // Room under the form so the frame never shows a scrollbar
+      const RESIZE_PAD = 16;
+      const PREVIEW_CLEAN_PASSES = 20;
+      const LOGIN_URL = '/login?next=%2Fads%2Fcreate';
+      const IMAGE_TYPES = fileInput.accept.split(',');
+      const BYTES_PER_KB = 1024;
+      const maxImageKb = Math.floor(Number(fileInput.dataset.maxBytes) / BYTES_PER_KB);
+      const maxCpm = Number($('#f-maxCpm').dataset.max);
+      const FIELD_TEXT = {
+        name: 'Enter a name (up to ' + RULES.nameMax + ' characters).',
+        sizes: 'Use WIDTHxHEIGHT, e.g. 300x250, up to ' + RULES.sizesMax + ' sizes, each side 1–99999.',
+        minCpm: 'Enter a number from 0 to ' + maxCpm + '.',
+        maxCpm: 'Max CPM must be between Min CPM and ' + maxCpm + '.',
+        geo: 'Use two-letter country codes, e.g. US, UA.',
+        frequencyPerDay: 'Use a whole number from 0 to ' + RULES.frequencyMax + '.',
+        adType: 'Choose an ad type.',
+        creative: 'Choose a PNG, JPEG, GIF or WebP image, or paste HTML.',
+        html: 'The HTML is too long or has nothing that can be shown.',
+      };
+      const NO_CREATIVE = 'Add an image or paste HTML.';
+
+      // A hint only (the server sanitises): word-bounded, so "?content=1" in a link is fine
+      const BAD_HTML_RE  = /<script\b|\son[a-z]+\s*=|javascript:/i;
+      const DISALLOWED_HTML = 'HTML contains disallowed content.';
+      const field = (name) => form.elements.namedItem(name);
+      // The «creative» message belongs to the input of the chosen mode (the other one is hidden)
+      const fieldFor = (name) => name === 'creative' && creativeMode() === 'html' ? 'html' : name;
+
+      // A message with its icon, or nothing; the text is never parsed as HTML
+      const fill = (node, text, icon) => {
+        node.replaceChildren();
+        if (!text) return null;
+        node.appendChild(icon.content.cloneNode(true));
+        const span = document.createElement('span');
+        span.textContent = text;
+        node.appendChild(span);
+        return span;
+      };
+      // One message under a field; the field is marked invalid while the message is shown
+      const err = (name, text = '') => {
+        const n = wrap.querySelector('[data-err="' + name + '"]');
+        if (n) fill(n, text, iconAlert);
+        // The error already says what is missing: the empty hint would repeat it
+        if (name === 'creative' && text) emptyCreative.classList.add('hidden');
+        if (name === 'creative' || name === 'html') syncCreativeInvalid();
+        else setInvalid(field(name), !!text);
+      };
+      const setInvalid = (input, on) => {
+        if (!input || !input.setAttribute) return;
+        if (on) input.setAttribute('aria-invalid', 'true');
+        else input.removeAttribute('aria-invalid');
+      };
+      // Two messages (creative, html) belong to the input of the chosen mode; the hidden input
+      // never stays marked
+      const syncCreativeInvalid = () => {
+        const creativeErr = $('#err-creative').childElementCount > 0;
+        const htmlErr = $('#err-html').childElementCount > 0;
+        const isHtml = creativeMode() === 'html';
+        setInvalid(fileInput, !isHtml && creativeErr);
+        setInvalid(htmlTextarea, isHtml && (creativeErr || htmlErr));
+      };
+
+      /* validators:start: pure checks of what was typed (no page access); a test runs them next to
+         the server's own parsing of the same text */
+      const splitList = (raw) => String(raw || '').split(',').map((s) => s.trim()).filter(Boolean);
+      const normaliseGeo = (raw) => splitList(raw).map((s) => s.toUpperCase()).join(',');
+      // The number fields are text inputs: a number input in Chrome drops a typed comma, so "1,5"
+      // became 15 with no error. A decimal comma is read as a dot; "1,000" stays as typed and fails
+      const normaliseNumber = (raw) => {
+        const v = String(raw || '').trim();
+        return /^\d+,\d{1,2}$/.test(v) ? v.replace(',', '.') : v;
+      };
+      const sizeListOk = (raw) => {
+        const value = String(raw || '').trim();
+        const list = [...new Set(splitList(value).map((s) => s.toLowerCase()))];
+        return value.length <= RULES.sizesFieldMax && list.length <= RULES.sizesMax
+          && list.every((s) => SIZE_RE.test(s));
+      };
+      const geoListOk = (raw) => {
+        const list = splitList(raw);
+        return list.length <= RULES.geoMax
+          && list.every((c) => c.length >= RULES.geoCodeMin && c.length <= RULES.geoCodeMax);
+      };
+      // '' is "not set" (the server's default applies)
+      const decimalOk = (v, max) => v === '' || (/^(?:\d+\.?\d*|\.\d+)$/.test(v) && Number(v) <= max);
+      const wholeOk = (v, max) => v === '' || (/^\d+$/.test(v) && Number(v) <= max);
+      const numberOk = (name, v, maxCpm) => name === 'frequencyPerDay' ? wholeOk(v, RULES.frequencyMax) : decimalOk(v, maxCpm);
+      // Max CPM below Min CPM (both set) is refused by the server
+      const cpmOrderOk = (min, max) => min === '' || max === '' || Number(max) >= Number(min);
+      /* validators:end */
+
+      const parseSizes = (str) => splitList(str)
+        .map((s) => { const [w, h] = s.toLowerCase().split('x').map(Number); return { w, h }; })
+        .filter((s) => Number.isFinite(s.w) && Number.isFinite(s.h));
+
+      // Each check returns the message to show, or '' when the value is fine
+      const sizesProblem = (raw) => {
+        if (!splitList(raw).length) return 'Enter at least one size, e.g. 300x250.';
+        return sizeListOk(raw) ? '' : FIELD_TEXT.sizes;
+      };
+      const geoProblem = (raw) => geoListOk(raw) ? '' : FIELD_TEXT.geo;
+      const NUMBER_FIELDS = ['minCpm', 'maxCpm', 'frequencyPerDay'];
+      const numberProblem = (name) => {
+        return numberOk(name, field(name).value, maxCpm) ? '' : FIELD_TEXT[name];
+      };
+      const normaliseNumberField = (name) => { const el = field(name); el.value = normaliseNumber(el.value); };
+      const cpmProblems = () => {
+        const problems = { minCpm: numberProblem('minCpm'), maxCpm: numberProblem('maxCpm') };
+        if (!problems.minCpm && !problems.maxCpm && !cpmOrderOk(field('minCpm').value, field('maxCpm').value)) {
+          problems.maxCpm = 'Max CPM must not be lower than Min CPM.';
+        }
+        return problems;
+      };
+      const clientErrors = () => {
+        const errors = {
+          name: field('name').value.trim() ? '' : 'Enter a name.',
+          sizes: sizesProblem(field('sizes').value),
+          ...cpmProblems(),
+          geo: geoProblem(field('geo').value),
+          frequencyPerDay: numberProblem('frequencyPerDay'),
+        };
+        const html = htmlTextarea.value.trim();
+        if (creativeMode() === 'image') {
+          if (!(fileInput.files && fileInput.files[0])) errors.creative = NO_CREATIVE;
+        } else if (!html) errors.creative = NO_CREATIVE;
+        else if (BAD_HTML_RE.test(html)) errors.html = DISALLOWED_HTML;
+        else if (html.length > RULES.htmlMax) errors.html = FIELD_TEXT.html;
+        return errors;
+      };
+      // Shows these messages and clears the others; the first field with one takes the focus
+      const showFieldErrors = (errors) => {
+        FIELD_ORDER.forEach((name) => err(name, errors[name] || ''));
+        updateEmpty();
+        resize();
+        const first = FIELD_ORDER.find((name) => errors[name]);
+        if (first) field(fieldFor(first)).focus();
+        return !!first;
+      };
 
       const buildSafeHtml = (raw) => {
+        // A close look only: the frame's empty sandbox is the real guard. The passes repeat until
+        // nothing changes, so a tag split by another one ("<me<meta>ta") does not come back whole
         let s = String(raw || '');
-        s = s.replace(/<script[\s\S]*?<\/script>/gi, '');
-        s = s.replace(/\son\w+\s*=\s*(".*?"|'.*?'|[^\s>]+)/gi, '');
-        s = s.replace(/(["'])\s*javascript\s*:/gi, '$1#');
-        s = s.replace(/url\((["']?)\s*javascript\s*:[\s\S]*?\1\)/gi, 'url(#)');
+        // Capped: each pass peels one level of nesting, the sandbox catches whatever is left
+        let before;
+        let passes = 0;
+        do {
+          before = s;
+          s = s.replace(/<script[\s\S]*?<\/script>/gi, '');
+          s = s.replace(/\son\w+\s*=\s*(".*?"|'.*?'|[^\s>]+)/gi, '');
+          s = s.replace(/(["'])\s*javascript\s*:/gi, '$1#');
+          s = s.replace(/url\((["']?)\s*javascript\s*:[\s\S]*?\1\)/gi, 'url(#)');
+          // <meta http-equiv="refresh"> would send the preview frame to another page
+          s = s.replace(/<meta\b[^>]*>/gi, '');
+          passes += 1;
+        } while (s !== before && passes < PREVIEW_CLEAN_PASSES);
 
-        const csp = `default-src 'none'; img-src https: data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline';`;
+        const csp = `default-src 'none'; img-src https: data: blob:; style-src 'unsafe-inline';`;
         return `<!doctype html>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="${csp}">
 <style>html,body{margin:0;padding:0}</style>${s}`;
       };
+
+      const creativeMode = () => form.querySelector('input[name="creativeMode"]:checked')?.value || 'image';
+      const updateEmpty = () => {
+        const hasFile = !!(fileInput.files && fileInput.files[0]);
+        const hasHtml = htmlTextarea.value.trim() !== '';
+        const shown = creativeMode() === 'image' ? hasFile : hasHtml;
+        // A creative error already says what is missing
+        const hasError = $('#err-creative').childElementCount > 0;
+        emptyCreative.classList.toggle('hidden', shown || hasError);
+      };
+      const showMode = () => {
+        const isImage = creativeMode() === 'image';
+        modeImage.classList.toggle('hidden', !isImage);
+        modeHtml.classList.toggle('hidden', isImage);
+      };
+      form.querySelectorAll('input[name="creativeMode"]').forEach((r) => {
+        r.addEventListener('change', () => {
+          showMode();
+          err('creative', '');
+          updateEmpty();
+          resize();
+        });
+      });
+
+      const htmlCount = $('#count-html');
+      const updateCount = () => {
+        htmlCount.textContent = htmlTextarea.value.length.toLocaleString('en') + ' / ' + RULES.htmlMax.toLocaleString('en');
+      };
+      updateCount();
+
       const showHtmlPreview = () => {
         const val = htmlTextarea.value.trim();
         if (!val) { htmlPreviewWrap.classList.add('hidden'); return; }
-        if (BAD_HTML_RE.test(val)) { err('html','HTML contains disallowed content.'); htmlPreviewWrap.classList.add('hidden'); return; }
+        if (BAD_HTML_RE.test(val)) { err('html', DISALLOWED_HTML); htmlPreviewWrap.classList.add('hidden'); return; }
         err('html','');
         htmlPreviewWrap.classList.remove('hidden');
-        htmlPreviewFrame.setAttribute('sandbox', 'allow-scripts');
         htmlPreviewFrame.srcdoc = buildSafeHtml(val);
         resize();
       };
       previewHtmlBtn.addEventListener('click', showHtmlPreview);
-      htmlTextarea.addEventListener('input', () => { err('html',''); });
+
+      // Not an error: the image is stored anyway, but slots of the listed sizes will not fit it
+      const checkImageSize = () => {
+        const w = previewImg.naturalWidth, h = previewImg.naturalHeight;
+        const allow = parseSizes(field('sizes').value);
+        const off = !!previewImg.getAttribute('src') && w > 0 && allow.length > 0
+          && !allow.some((s) => s.w === w && s.h === h);
+        fill(sizeWarning, off ? w + '×' + h + ' px is not one of the sizes you listed.' : '', iconAlert);
+        resize();
+      };
+
+      // Back to the empty zone: the old preview's blob URL is released
+      const resetPreview = () => {
+        if (previewImg.src && previewImg.src.startsWith('blob:')) { try { URL.revokeObjectURL(previewImg.src); } catch {} }
+        previewImg.removeAttribute('src');
+        imgInfo.textContent = '';
+        fill(sizeWarning, '', iconAlert);
+        previewBox.classList.add('hidden');
+        dropzone.classList.remove('hidden');
+      };
+      const clearImage = () => {
+        fileInput.value = '';
+        resetPreview();
+        err('creative', '');
+        updateEmpty();
+        resize();
+      };
+      $('#removeImageBtn').addEventListener('click', () => {
+        clearImage();
+        // The button that had focus is gone; the file input (and its zone) takes it
+        fileInput.focus();
+      });
+      $('#createAnotherBtn').addEventListener('click', () => {
+        showMessage('', '');
+        successActions.classList.add('hidden');
+        field('name').focus();
+        resize();
+      });
 
       fileInput.addEventListener('change', () => {
         const f = fileInput.files && fileInput.files[0];
-        const sizesVal = form.elements.namedItem('sizes')?.value || '';
-        const allow = parseSizes(sizesVal);
+        // A new pick starts a new ad: the last "Ad created" message goes with its actions
+        showMessage('', '');
+        successActions.classList.add('hidden');
+        resetPreview();
         err('creative','');
+        updateEmpty();
 
-        if (!f) { previewBox.classList.add('hidden'); return; }
-        if (!f.type.startsWith('image/')) { fileInput.value=''; err('creative','File must be an image.'); return; }
-        const maxBytes = Number(fileInput.dataset.maxBytes);
-        if (f.size > maxBytes) { fileInput.value=''; previewBox.classList.add('hidden'); err('creative',`File is too large (max ${Math.floor(maxBytes / 1024)} KB).`); return; }
+        if (!f) return;
+        const reject = (text) => { fileInput.value = ''; err('creative', text); updateEmpty(); resize(); };
+        if (!IMAGE_TYPES.includes(f.type)) { reject('Choose a PNG, JPEG, GIF or WebP image.'); return; }
+        if (f.size > Number(fileInput.dataset.maxBytes)) { reject('The image is larger than ' + maxImageKb + ' KB.'); return; }
 
-        const url = URL.createObjectURL(f);
         previewImg.onload = () => {
-          const w = previewImg.naturalWidth, h = previewImg.naturalHeight;
-          imgInfo.textContent = `Image: ${w}×${h}px`;
-          if (allow.length && !allow.some(s => s.w === w && s.h === h)) {
-            err('creative', `Warning: ${w}×${h}px doesn't match Sizes list.`);
-          }
-          resize();
+          imgInfo.textContent = `${f.name} · ${previewImg.naturalWidth}×${previewImg.naturalHeight} px`;
+          checkImageSize();
         };
-        previewImg.onerror = () => { err('creative','Preview failed.'); };
-        previewImg.src = url;
+        previewImg.onerror = () => {
+          reject('This image cannot be read. Choose another one.');
+          resetPreview();
+          // "Remove" had the focus and is hidden again
+          fileInput.focus();
+        };
+        previewImg.src = URL.createObjectURL(f);
         previewBox.classList.remove('hidden');
+        // The preview replaces the zone; "Remove" brings it back and keeps the keyboard focus visible
+        dropzone.classList.add('hidden');
+        $('#removeImageBtn').focus();
         resize();
       });
 
-  
+      // Drag and drop. A file dropped anywhere else would open in the tab and leave the form
+      const hasFiles = (e) => !!e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
+      window.addEventListener('dragover', (e) => {
+        if (!hasFiles(e)) return;
+        e.preventDefault();
+        // The "copy" cursor only over the zone: a drop anywhere else does nothing
+        e.dataTransfer.dropEffect = e.composedPath().includes(dropzone) ? 'copy' : 'none';
+      });
+      window.addEventListener('drop', (e) => { if (hasFiles(e)) e.preventDefault(); });
+      // dragenter/dragleave also fire for the zone's own children: count them to know when it is left
+      let dragDepth = 0;
+      const endDrag = () => { dragDepth = 0; dropzone.classList.remove('is-dragover'); };
+      dropzone.addEventListener('dragenter', (e) => {
+        if (!hasFiles(e)) return;
+        e.preventDefault();
+        dragDepth += 1;
+        dropzone.classList.add('is-dragover');
+      });
+      dropzone.addEventListener('dragleave', () => { dragDepth -= 1; if (dragDepth <= 0) endDrag(); });
+      dropzone.addEventListener('drop', (e) => {
+        if (!hasFiles(e)) return;
+        e.preventDefault();
+        endDrag();
+        const files = e.dataTransfer.files;
+        if (files.length !== 1) { err('creative', 'Drop one image.'); updateEmpty(); resize(); return; }
+        fileInput.files = files;
+        fileInput.dispatchEvent(new Event('change'));
+      });
+
+      const showMessage = (kind, text, link) => {
+        msg.classList.remove('alert-danger', 'alert-success');
+        const icon = kind === 'success' ? document.getElementById('icon-check') : iconAlert;
+        const span = fill(msg, text, icon);
+        if (!span) return;
+        msg.classList.add(kind === 'success' ? 'alert-success' : 'alert-danger');
+        if (link) {
+          const a = document.createElement('a');
+          a.className = 'link';
+          a.href = link.href;
+          // The site's page, not a page inside this frame
+          a.target = '_top';
+          a.textContent = link.text;
+          span.append(' ', a);
+        }
+      };
+
+      // Typing fixes a field: its message goes, and comes back only on leaving it or sending
       form.addEventListener('input', (e) => {
         const t = e.target;
-        if (!t || !t.name) return;
-        if (t.name === 'name') err('name','');
-        if (t.name === 'sizes') err('sizes', SIZE_LIST_RE.test(t.value) ? '' : 'Example: 300x250,300x600');
-        if (t.name === 'geo') t.value = String(t.value).split(',').map(s=>s.trim().toUpperCase()).filter(Boolean).join(',');
-        if (t.name === 'maxCpm' || t.name === 'minCpm') {
-          const min = parseFloat(form.minCpm.value || '0');
-          const max = parseFloat(form.maxCpm.value || '');
-          const bad = !Number.isNaN(min) && !Number.isNaN(max) && max > 0 && max < min;
-          err('maxCpm', bad ? 'Max CPM must be ≥ Min CPM' : '');
+        if (!t || !t.name || t.name === 'creativeMode') return;
+        // A new ad is being typed: the last "Ad created" message goes with its actions
+        if (!successActions.classList.contains('hidden')) {
+          showMessage('', '');
+          successActions.classList.add('hidden');
         }
+        err(t.name === 'html' ? 'creative' : t.name, '');
+        if (t.name === 'html') { err('html', ''); updateCount(); updateEmpty(); }
+        if (t.name === 'minCpm' || t.name === 'maxCpm') { err('minCpm', ''); err('maxCpm', ''); }
+        if (t.name === 'sizes') checkImageSize();
         resize();
       });
+      // A message shown on leaving a field moves "Create ad" down while it is being pressed, and
+      // the click then misses it. The submit checks every field anyway, so no messages then.
+      // (pointerdown comes before the field loses focus; Safari does not focus clicked buttons)
+      let pressingSubmit = false;
+      submitBtn.addEventListener('pointerdown', () => { pressingSubmit = true; });
+      window.addEventListener('pointerup', () => { setTimeout(() => { pressingSubmit = false; }); });
+      window.addEventListener('pointercancel', () => { pressingSubmit = false; });
+      form.addEventListener('focusout', (e) => {
+        const t = e.target;
+        if (!t || !t.name) return;
+        if (NUMBER_FIELDS.includes(t.name)) normaliseNumberField(t.name);
+        if (t.name === 'geo') t.value = normaliseGeo(t.value);
+        if (pressingSubmit || e.relatedTarget === submitBtn) return;
+        if (t.name === 'geo') err('geo', geoProblem(t.value));
+        if (t.name === 'sizes' && t.value.trim()) err('sizes', sizesProblem(t.value));
+        if (t.name === 'minCpm' || t.name === 'maxCpm') {
+          const problems = cpmProblems();
+          err('minCpm', problems.minCpm);
+          err('maxCpm', problems.maxCpm);
+        }
+        if (t.name === 'frequencyPerDay') err('frequencyPerDay', numberProblem('frequencyPerDay'));
+        resize();
+      });
+
+      // A request that never answers ends in a message, not a spinner forever.
+      // AbortSignal.timeout is missing in Safari before 16: an AbortController does the same there
+      const timeoutSignal = () => {
+        if (typeof AbortSignal.timeout === 'function') return AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+        const controller = new AbortController();
+        setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+        return controller.signal;
+      };
+
+      let busy = false;
+      const setBusy = (on) => {
+        busy = on;
+        submitBtn.disabled = on;
+        form.setAttribute('aria-busy', on ? 'true' : 'false');
+        $('#submitSpinner').classList.toggle('hidden', !on);
+        $('#submitLabel').textContent = on ? 'Creating…' : 'Create ad';
+      };
+
+      // One creative is sent: the hidden mode's value stays on screen but leaves the request
+      const buildFormData = () => {
+        const fd = new FormData(form);
+        fd.delete('creativeMode');
+        fd.set('name', field('name').value.trim());
+        fd.set('sizes', field('sizes').value.trim());
+        if (creativeMode() === 'image') fd.delete('html');
+        else { fd.delete('creative'); fd.set('html', htmlTextarea.value.trim()); }
+        return fd;
+      };
+
+      // 400 and 413 land under a field; every other answer is one message above the button
+      const showServerError = async (res) => {
+        const status = res.status;
+        if (status === 400) {
+          let text = '';
+          try { const body = await res.json(); text = String(body.error ?? body.message ?? ''); } catch {}
+          const hit = SERVER_FIELDS.find(([re]) => re.test(text));
+          if (hit) showFieldErrors({ [hit[1]]: FIELD_TEXT[hit[1]] });
+          else showMessage('danger', 'Check the form and try again.');
+        } else if (status === 401) {
+          showMessage('danger', 'Your session has expired.', { href: LOGIN_URL, text: 'Sign in again' });
+        } else if (status === 404) {
+          showMessage('danger', 'Something went wrong. Reload the page and try again.');
+        } else if (status === 409) {
+          // The per-account cap (the smaller of the ad and creative caps: every submit makes a creative)
+          showMessage('danger', 'You’ve reached the limit of ' + form.dataset.adLimit + ' ads. Delete an ad to add another.');
+        } else if (status === 413) {
+          showFieldErrors({ creative: 'The image is larger than ' + maxImageKb + ' KB.' });
+        } else if (status === 429) {
+          showMessage('danger', 'Too many ads in a short time. Try again in a minute.');
+        } else {
+          showMessage('danger', 'Couldn’t create the ad. Try again.');
+        }
+      };
+
+      const showCreated = () => {
+        showMessage('success', 'Ad created. Only you see it on the site while you are signed in.');
+        successActions.classList.remove('hidden');
+        form.reset();
+        clearImage();
+        htmlPreviewWrap.classList.add('hidden');
+        showMode();
+        updateCount();
+        showFieldErrors({});
+        $('#createAnotherBtn').focus();
+      };
 
       form.addEventListener('submit', async (ev) => {
         ev.preventDefault();
-        ['name','sizes','maxCpm','creative','html'].forEach(n=>err(n,''));
-        msg.textContent = '';
-        submitBtn.disabled = true;
+        // A second Enter while the first request runs
+        if (busy) return;
+        showMessage('', '');
+        successActions.classList.add('hidden');
+        const geoEl = field('geo');
+        geoEl.value = normaliseGeo(geoEl.value);
+        NUMBER_FIELDS.forEach(normaliseNumberField);
+        if (showFieldErrors(clientErrors())) return;
+        setBusy(true);
         try {
-          const fd = new FormData(form);
-          const nameVal  = (form.elements.namedItem('name')?.value  || '').trim();
-          const sizesVal = (form.elements.namedItem('sizes')?.value || '').trim();
-          if (!nameVal) { err('name','Required.'); submitBtn.disabled=false; return; }
-          if (!sizesVal || !SIZE_LIST_RE.test(sizesVal)) { err('sizes','Example: 300x250,300x600'); submitBtn.disabled=false; return; }
-          fd.set('name', nameVal); fd.set('sizes', sizesVal);
-
-          const htmlVal  = (form.elements.namedItem('html')?.value || '').trim();
-          const hasFile  = fileInput && fileInput.files && fileInput.files[0];
-
-          if (!htmlVal && !hasFile) { err('creative','Provide HTML or upload a file.'); submitBtn.disabled=false; return; }
-          if (htmlVal) {
-            if (BAD_HTML_RE.test(htmlVal)) {
-              err('html','HTML contains disallowed content.'); submitBtn.disabled=false; return;
+          const fd = buildFormData();
+          const post = (url, body) => fetch(url, { method: 'POST', body, credentials: 'include', signal: timeoutSignal() });
+          const send = () => post(form.action, fd);
+          let res = await send();
+          // The 15-minute access token ran out while the form was open: renew the session once.
+          // A 401 stored nothing, so sending the same data again is safe
+          if (res.status === 401) {
+            const renewed = await post(REFRESH_URL);
+            if (renewed.ok) res = await send();
+            // Only a refused refresh means the session is over; a 429/5xx of the refresh itself
+            // says nothing about the ad, so it gets the plain "try again"
+            else if (renewed.status !== 401) {
+              showMessage('danger', 'Couldn’t create the ad. Try again.');
+              return;
             }
-            fd.set('html', htmlVal);
           }
-
-          const geoEl = form.elements.namedItem('geo');
-          if (geoEl && geoEl.value != null) {
-            const g = String(geoEl.value).split(',').map(s=>s.trim().toUpperCase()).filter(Boolean).join(',');
-            fd.set('geo', g);
-          }
-
-          const res = await fetch(form.action, { method:'POST', body:fd, credentials:'include' });
-          const ct  = res.headers.get('content-type') || '';
-          const raw = await res.text();
-          let data  = null; if (ct.includes('application/json')) { try { data = JSON.parse(raw); } catch {} }
-
-          if (!res.ok) {
-            msg.textContent = (data && (data.message || data.error)) || raw || 'Failed to create line item';
+          if (res.ok) showCreated();
+          else await showServerError(res);
+        } catch (error) {
+          // No answer in time: the server may still store the ad, so a blind retry could make two
+          if (error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
+            showMessage('danger', 'The server is taking too long. Reload the page and check your ads before you try again.');
           } else {
-            const id = data?.id ?? (() => { try { return JSON.parse(raw).id; } catch { return null; } })();
-            // Text only: nothing from the response is parsed as HTML
-            msg.textContent = id ? `Created! ID: ${id}` : 'Line item created. Thank you!';
-            form.reset();
-            if (previewImg.src && previewImg.src.startsWith('blob:')) { try { URL.revokeObjectURL(previewImg.src); } catch {} }
-            previewImg.src = ''; previewBox.classList.add('hidden');
-            htmlPreviewWrap.classList.add('hidden');
-            resize();
+            // Offline, DNS failure, a dropped connection: fetch rejects instead of answering
+            showMessage('danger', 'Couldn’t create the ad. Check your connection and try again.');
           }
         } finally {
-          submitBtn.disabled = false;
+          setBusy(false);
+          // The disabled button lost the focus: give it back so the keyboard does not restart at the top
+          if (!shadow.activeElement) submitBtn.focus();
+          resize();
         }
       });
     })();

@@ -137,6 +137,28 @@ describe("creative routes", () => {
     assert.doesNotMatch(creative?.url ?? "", /evil/);
   });
 
+  test("a form page opened before the update (with its removed fields) still creates the ad", async () => {
+    // The old page sent these; the server never read them, and must not start rejecting them
+    const form = multipart({
+      name: "Old page ad",
+      sizes: "300x250",
+      adType: "banner",
+      html: "<b>ad</b>",
+      startDate: "2026-12-01",
+      endDate: "2026-12-31",
+      active: "on",
+      csrfToken: "stale-token",
+    });
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/ads/lineitems",
+      headers: { ...form.headers, cookie: alice },
+      payload: form.payload,
+    });
+    assert.equal(res.statusCode, 201);
+    assert.equal(await app.prisma.lineItem.count(), 1);
+  });
+
   test("HTML disguised as an image (name and MIME say PNG) is rejected", async () => {
     const form = multipart(
       { name: "Fake", sizes: "300x250" },

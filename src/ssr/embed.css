@@ -1,9 +1,8 @@
-/* tw-embed.css (Tailwind v4) */
+/* tw-embed.css (Tailwind v4): the server-rendered "Create ad" form */
 /* source(none): only the @source paths below are scanned, never the rest of the repository, so
    the local, CI and Docker builds produce the same file (CI compares it with the committed one) */
 @import "tailwindcss" source(none);
 @plugin "@tailwindcss/forms";
-@plugin "@tailwindcss/typography";
 
 @custom-variant dark (
   &:where(.dark, .dark *),
@@ -13,36 +12,185 @@
 /* One path per @source: the server-rendered page (template + the code that fills it) */
 @source "../modules/adserver/ssr";
 
+/* ── fonts ───────────────────────────────────────────────
+ * Inter, self-hosted (SIL OFL 1.1, public/fonts/Inter-LICENSE.txt), the same files as the site.
+ * Browsers ignore @font-face inside a shadow root: the template links this file in the document
+ * head as well, and that copy is the one that loads the fonts.
+ */
+@font-face { font-family: "Inter"; src: url("/public/fonts/Inter-400.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: "Inter"; src: url("/public/fonts/Inter-500.woff2") format("woff2"); font-weight: 500; font-style: normal; font-display: swap; }
+@font-face { font-family: "Inter"; src: url("/public/fonts/Inter-600.woff2") format("woff2"); font-weight: 600; font-style: normal; font-display: swap; }
+
+/* ── design tokens (the only place with literal colours and px) ──
+ * Palette B, copied 1:1 by name and value from the site: adtell-react-app/src/index.css is the
+ * master copy. Change a value there first, then here.
+ */
+/* tokens:start */
+.theme-root {
+  color-scheme: light;
+  --app-page: #f7f8fa;
+  --app-surface: #ffffff;
+  --app-surface-2: #eef0f4;
+  --app-border: #e4e6eb;
+  --app-fg: #0f1117;
+  --app-muted: #5b6170;
+  --app-accent: #6d4aff;
+  --app-accent-solid: #6d4aff;
+  --app-accent-solid-hover: #5a36f0;
+  --app-on-accent: #ffffff;
+  --app-accent-soft: #eeeaff;
+  --app-accent-ink: #4b2fd6;
+  --app-danger: #b91c1c;
+  /* Not in the site yet: the "Ad created" message (≥ 4.5:1 on the surface) */
+  --app-success: #15803d;
+}
+
+.theme-root.dark {
+  color-scheme: dark;
+  --app-page: #0b0d12;
+  --app-surface: #12151c;
+  --app-surface-2: #1a1e28;
+  --app-border: #232836;
+  --app-fg: #e8eaf0;
+  --app-muted: #9aa1af;
+  --app-accent: #9b87ff;
+  --app-accent-solid: #9b87ff;
+  --app-accent-solid-hover: #b3a4ff;
+  --app-on-accent: #0b0d12;
+  --app-accent-soft: #2a2350;
+  --app-accent-ink: #c9beff;
+  --app-danger: #f87171;
+  --app-success: #4ade80;
+}
+
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --radius-control: 6px;
+  --radius-card: 10px;
+  --shadow-card: 0 1px 2px rgb(0 0 0 / 0.05);
+}
+/* tokens:end */
+
+@theme inline {
+  --color-page: var(--app-page);
+  --color-surface: var(--app-surface);
+  --color-surface-2: var(--app-surface-2);
+  --color-border: var(--app-border);
+  --color-fg: var(--app-fg);
+  --color-muted: var(--app-muted);
+  --color-accent: var(--app-accent);
+  --color-accent-solid: var(--app-accent-solid);
+  --color-accent-solid-hover: var(--app-accent-solid-hover);
+  --color-on-accent: var(--app-on-accent);
+  --color-accent-soft: var(--app-accent-soft);
+  --color-accent-ink: var(--app-accent-ink);
+  --color-danger: var(--app-danger);
+  --color-success: var(--app-success);
+}
+
 @layer base {
-  :host { color-scheme: light dark; }
+  .theme-root {
+    @apply font-sans text-fg antialiased;
+    font-feature-settings: "cv11", "ss01";
+  }
+}
 
-
-  .panel {
-    @apply bg-white/95 dark:bg-slate-900
-           ring-1 ring-slate-200 dark:ring-slate-700
-           rounded-2xl shadow-xl;
+/* ── components: the same names and look as the site (.card, .btn-primary, .btn-ghost, .link) ── */
+@layer components {
+  .card {
+    @apply rounded-card border border-border bg-surface shadow-card;
   }
 
-  #li-form label { @apply text-slate-700 dark:text-slate-200; }
-
-  #li-form input,
-  #li-form select,
-  #li-form textarea {
-    @apply bg-slate-50 text-slate-900
-           dark:bg-slate-700 dark:text-slate-200
-           border border-slate-200 dark:border-slate-600
-           rounded-xl shadow-sm
-           placeholder:text-slate-400
-           focus:outline-none focus:ring-2 focus:ring-blue-500;
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-2 h-10 px-4 rounded-card
+           bg-accent-solid text-on-accent text-sm font-semibold
+           transition-colors duration-150 hover:bg-accent-solid-hover
+           focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface
+           disabled:opacity-50 disabled:cursor-not-allowed;
   }
 
   .btn-ghost {
-    @apply bg-slate-100 text-slate-900
-           border border-slate-200 rounded-md px-3 py-1
-           hover:bg-slate-200
-           dark:bg-slate-600 dark:border-slate-600 dark:text-slate-100;
+    @apply inline-flex items-center justify-center gap-2 h-10 px-4 rounded-card
+           border border-border bg-surface text-fg text-sm font-medium
+           transition-colors duration-150 hover:bg-surface-2
+           focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface
+           disabled:opacity-50 disabled:cursor-not-allowed;
   }
 
-  .hint { @apply text-slate-500 text-xs mt-1; }
-  .err  { @apply text-red-600 text-sm mt-1; }
+  .link {
+    @apply font-medium text-accent underline-offset-4 hover:underline
+           focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-control;
+  }
+
+  /* A form section: fieldset + legend, hairline between sections */
+  .section {
+    @apply m-0 min-w-0 border-0 border-t border-border p-0 pt-6 first:border-t-0 first:pt-0;
+  }
+  /* Floated: a plain legend sits inside the fieldset's top border and pushes the content down */
+  .section-title {
+    @apply float-left w-full p-0 text-sm font-semibold text-fg;
+  }
+  .section-desc {
+    @apply clear-both pt-1 mb-4 text-sm text-muted;
+  }
+
+  /* Fields: the look of the site's Input component */
+  .field-label {
+    @apply mb-2 block text-sm font-medium text-fg;
+  }
+  .field {
+    @apply block w-full h-10 rounded-control px-3 text-sm
+           bg-surface text-fg placeholder:text-muted border border-border shadow-none
+           focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent
+           disabled:opacity-50 disabled:cursor-not-allowed;
+  }
+  textarea.field {
+    @apply h-auto py-2 font-mono text-xs leading-relaxed;
+  }
+  .field[aria-invalid="true"] {
+    @apply border-danger focus:border-danger focus:ring-danger/40;
+  }
+  .field-hint {
+    @apply mt-2 text-xs text-muted;
+  }
+  .field-error {
+    @apply mt-2 flex items-start gap-2 text-sm text-danger empty:hidden;
+  }
+
+  /* Image | HTML: two real radios shown as one pill group; the selected one is filled */
+  .segmented {
+    @apply inline-flex rounded-card border border-border bg-surface-2 p-1;
+  }
+  .segmented-pill {
+    @apply inline-flex h-8 cursor-pointer select-none items-center rounded-control px-4 text-sm font-medium text-muted
+           transition-colors duration-150 hover:text-fg;
+  }
+
+  /* The file input: the real input is visually hidden but focusable; the zone is its label */
+  .dropzone {
+    @apply flex cursor-pointer flex-col items-center justify-center gap-2 rounded-card
+           border border-dashed border-border bg-surface px-6 py-8 text-center
+           transition-colors duration-150 hover:border-accent hover:bg-surface-2;
+  }
+  .dropzone.is-dragover {
+    @apply border-accent bg-accent-soft;
+  }
+
+  .preview-box {
+    @apply rounded-card border border-border bg-surface-2 p-4;
+  }
+
+  .alert {
+    @apply flex items-start gap-3 rounded-card border px-4 py-3 text-sm empty:hidden;
+  }
+  .alert-danger {
+    @apply border-danger/40 bg-danger/10 text-danger;
+  }
+  .alert-success {
+    @apply border-success/40 bg-success/10 text-fg;
+  }
+
+  .spinner {
+    @apply size-4 animate-spin rounded-full border-2 border-current border-t-transparent;
+  }
 }

@@ -1,0 +1,405 @@
+import { strict as assert } from "node:assert";
+import { readFileSync } from "node:fs";
+import { after, before, describe, test } from "node:test";
+import { runInNewContext } from "node:vm";
+import { Value } from "@sinclair/typebox/value";
+import type { FastifyInstance } from "fastify";
+import { formToBody } from "../src/modules/adserver/routes.js";
+import { lineItemBodySchema, SIZE_PATTERN } from "../src/modules/adserver/schemas.js";
+import { MAX_SIZES_FIELD_LENGTH, validateCpm } from "../src/modules/adserver/utils/validate.js";
+import { multipart, PNG_1X1 } from "./multipart.js";
+import { closeTestApp, createTestApp } from "./setup.js";
+
+/**
+ * The create-ad form checks its fields in the browser and turns the server's 400 texts into
+ * field messages. Both live in the template's inline script; these tests read them from there
+ * and hold them to the server: the same limits, and every 400 the server sends for a field
+ * lands under that field.
+ */
+const TEMPLATE = readFileSync(
+  new URL("../src/modules/adserver/ssr/templates/create-lineitem.html", import.meta.url),
+  "utf8",
+);
+
+/** The script between `/* <name>:start` and `/* <name>:end *\/`. */
+function blockSource(name: string): string {
+  const start = TEMPLATE.indexOf(`/* ${name}:start`);
+  const end = TEMPLATE.indexOf(`/* ${name}:end */`);
+  assert.ok(start >= 0 && end > start, `the template marks the ${name} block`);
+  return TEMPLATE.slice(start, end);
+}
+
+/** Runs these blocks of the form script, in order, and returns the named constants. */
+function scriptBlock<T>(blocks: string[], names: string[]): T {
+  const source = blocks.map(blockSource).join("\n");
+  return runInNewContext(`${source}; ({ ${names.join(", ")} })`) as T;
+}
+
+type Rules = {
+  RULES: Record<
+    | "nameMax"
+    | "sizesMax"
+    | "sizesFieldMax"
+    | "geoMax"
+    | "geoCodeMin"
+    | "geoCodeMax"
+    | "frequencyMax"
+    | "htmlMax",
+    number
+  >;
+  SIZE_RE: RegExp;
+};
+const { RULES, SIZE_RE } = scriptBlock<Rules>(["rules"], ["RULES", "SIZE_RE"]);
+const { SERVER_FIELDS, FIELD_ORDER } = scriptBlock<{
+  SERVER_FIELDS: Array<[RegExp, string]>;
+  FIELD_ORDER: string[];
+}>(["server-errors"], ["SERVER_FIELDS", "FIELD_ORDER"]);
+type Validators = {
+  normaliseNumber(raw: string): string;
+  normaliseGeo(raw: string): string;
+  sizeListOk(raw: string): boolean;
+  geoListOk(raw: string): boolean;
+  decimalOk(value: string, max: number): boolean;
+  wholeOk(value: string, max: number): boolean;
+  numberOk(name: string, value: string, maxCpm: number): boolean;
+  cpmOrderOk(min: string, max: string): boolean;
+};
+const V = scriptBlock<Validators>(
+  ["rules", "validators"],
+  [
+    "normaliseNumber",
+    "normaliseGeo",
+    "sizeListOk",
+    "geoListOk",
+    "decimalOk",
+    "wholeOk",
+    "numberOk",
+    "cpmOrderOk",
+  ],
+);
+
+/** The field the form puts a server text under, or null (one message above the button). */
+const fieldOf = (text: string) => SERVER_FIELDS.find(([re]) => re.test(text))?.[1] ?? null;
+
+/** The value of `attr` on the element with this id. */
+function attrOf(id: string, attr: string): string | undefined {
+  const tag = TEMPLATE.match(new RegExp(`<[a-z]+ id="${id}"[^>]*>`))?.[0] ?? "";
+  return tag.match(new RegExp(`\\s${attr}="([^"]*)"`))?.[1];
+}
+
+describe("the form's limits are the server's", () => {
+  const props = lineItemBodySchema(10).properties;
+
+  test("lengths and counts", () => {
+    assert.equal(RULES.nameMax, props.name.maxLength);
+    assert.equal(RULES.sizesMax, props.sizes.maxItems);
+    assert.equal(RULES.sizesFieldMax, MAX_SIZES_FIELD_LENGTH);
+    assert.equal(RULES.geoMax, props.geo.maxItems);
+    assert.equal(RULES.geoCodeMin, props.geo.items.minLength);
+    assert.equal(RULES.geoCodeMax, props.geo.items.maxLength);
+    assert.equal(RULES.frequencyMax, props.frequencyPerDay.maximum);
+    assert.equal(RULES.htmlMax, props.html.maxLength);
+  });
+
+  test("the inputs carry the same limits", () => {
+    assert.equal(attrOf("f-name", "maxlength"), String(RULES.nameMax));
+    assert.equal(attrOf("f-sizes", "maxlength"), String(RULES.sizesFieldMax));
+    assert.equal(attrOf("f-html", "maxlength"), String(RULES.htmlMax));
+  });
+
+  test("the number fields are text with a number keyboard (Chrome turned a typed 1,5 into 15)", () => {
+    assert.doesNotMatch(TEMPLATE, /type="number"/);
+    assert.equal(attrOf("f-minCpm", "inputmode"), "decimal");
+    assert.equal(attrOf("f-maxCpm", "inputmode"), "decimal");
+    assert.equal(attrOf("f-frequency", "inputmode"), "numeric");
+  });
+
+  test("every field the map or the focus order names has a message slot and a text", () => {
+    const slots = new Set([...TEMPLATE.matchAll(/data-err="([A-Za-z]+)"/g)].map((m) => m[1]));
+    const start = TEMPLATE.indexOf("const FIELD_TEXT = {");
+    const textBlock = TEMPLATE.slice(start, TEMPLATE.indexOf("};", start));
+    const texts = new Set([...textBlock.matchAll(/^\s+(\w+):/gm)].map((m) => m[1]));
+    for (const name of FIELD_ORDER) {
+      assert.ok(slots.has(name), `data-err="${name}"`);
+      assert.ok(texts.has(name), `FIELD_TEXT.${name}`);
+    }
+    for (const [, name] of SERVER_FIELDS) assert.ok(FIELD_ORDER.includes(name), name);
+  });
+
+  test("the texts name the same limits", () => {
+    assert.match(TEMPLATE, new RegExp(`id="hint-sizes">[^<]*Up to ${RULES.sizesMax} sizes`));
+    // SIZE_PATTERN allows 1 + {0,N} digits on each side (width, height)
+    const [width, height, ...rest] = [...SIZE_PATTERN.matchAll(/\{0,(\d+)\}/g)].map((m) =>
+      Number(m[1]),
+    );
+    assert.ok(
+      width !== undefined && height !== undefined && rest.length === 0,
+      "SIZE_PATTERN no longer has one {0,N} quantifier per side",
+    );
+    assert.equal(width, height, "the message names one limit for both sides");
+    const digits = 1 + width;
+    assert.ok(
+      TEMPLATE.includes(`each side 1–${"9".repeat(digits)}.`),
+      "the largest side in the sizes message",
+    );
+  });
+
+  test("a size passes in the browser exactly when it passes on the server", () => {
+    const server = new RegExp(SIZE_PATTERN);
+    const samples = ["300x250", "1x1", "99999x99999", "300X250", "0x0", "300x0", "100000x1"];
+    for (const size of [...samples, "01x5", "300 x 250", "x250", "300x", "3e2x250", "-1x5"]) {
+      assert.equal(SIZE_RE.test(size), server.test(size), size);
+    }
+  });
+});
+
+describe("what the form lets through, the server accepts", () => {
+  const MAX_CPM = 10;
+  const schema = lineItemBodySchema(MAX_CPM);
+  /** The server's verdict on these form fields (the multipart route parses them this way). */
+  const serverAccepts = (fields: Record<string, string>) => {
+    try {
+      return Value.Check(
+        schema,
+        formToBody({ name: "a", sizes: "1x1", adType: "banner", ...fields }),
+      );
+    } catch (error) {
+      // Only the server's own refusal (a 400) counts; any other error is a broken test
+      if ((error as { statusCode?: number }).statusCode === 400) return false;
+      throw error;
+    }
+  };
+
+  test("CPM: a decimal comma is read as a dot; the form refuses anything odd (stricter than the server)", () => {
+    const accepted = ["1,5", "1.5", ".5", "1.", "5", "0", "", " 2 ", "10"];
+    const refused = ["1,000", "1,555", "abc", "-1", "1e1", "10.01", "0x5"];
+    for (const typed of [...accepted, ...refused]) {
+      const sent = V.normaliseNumber(typed);
+      const ok = V.decimalOk(sent, MAX_CPM);
+      assert.equal(ok, accepted.includes(typed), typed);
+      if (ok) assert.ok(serverAccepts({ minCpm: sent }), `server refuses "${sent}"`);
+    }
+  });
+
+  test("frequency cap: whole numbers up to the limit", () => {
+    const accepted = ["0", "3", String(RULES.frequencyMax), "", " 7 "];
+    const refused = [String(RULES.frequencyMax + 1), "1.5", "1,5", "-1", "abc", "1e2"];
+    for (const typed of [...accepted, ...refused]) {
+      const sent = V.normaliseNumber(typed);
+      const ok = V.wholeOk(sent, RULES.frequencyMax);
+      assert.equal(ok, accepted.includes(typed), typed);
+      if (ok) assert.ok(serverAccepts({ frequencyPerDay: sent }), `server refuses "${sent}"`);
+    }
+  });
+
+  test("values over the limits are refused by both", () => {
+    for (const typed of ["10.01", "11"]) {
+      assert.equal(V.decimalOk(typed, MAX_CPM), false, typed);
+      assert.equal(serverAccepts({ minCpm: typed }), false, typed);
+    }
+    const over = String(RULES.frequencyMax + 1);
+    assert.equal(V.wholeOk(over, RULES.frequencyMax), false);
+    assert.equal(serverAccepts({ frequencyPerDay: over }), false);
+  });
+
+  test("each number field gets its own rule", () => {
+    assert.equal(V.numberOk("frequencyPerDay", "1.5", MAX_CPM), false);
+    assert.equal(V.numberOk("minCpm", "1.5", MAX_CPM), true);
+    assert.equal(V.numberOk("maxCpm", "1.5", MAX_CPM), true);
+    assert.equal(V.numberOk("frequencyPerDay", String(MAX_CPM + 1), MAX_CPM), true);
+    assert.equal(V.numberOk("maxCpm", String(MAX_CPM + 1), MAX_CPM), false);
+  });
+
+  test("Max CPM below Min CPM: the same verdict as the server", () => {
+    const pairs: Array<[string, string]> = [
+      ["5", "2"],
+      ["2", "5"],
+      ["2", "2"],
+      ["", "2"],
+      ["5", ""],
+      ["0.5", "0.25"],
+    ];
+    for (const [min, max] of pairs) {
+      let server = true;
+      try {
+        // The same parsing as the multipart route: formToBody, then the CPM order check
+        const body = formToBody({ minCpm: min, maxCpm: max });
+        validateCpm(body.minCpm as number | undefined, body.maxCpm as number | undefined);
+      } catch {
+        server = false;
+      }
+      assert.equal(V.cpmOrderOk(min, max), server, `${min} / ${max}`);
+    }
+  });
+
+  test("sizes and countries: the same verdict as the server", () => {
+    const sizes = [
+      "300x250",
+      "300x250, 728X90",
+      "300x250,300x250",
+      " 300x250 , ",
+      Array.from({ length: 10 }, (_, i) => `${i + 1}x1`).join(","),
+      Array.from({ length: 11 }, (_, i) => `${i + 1}x1`).join(","),
+      "300 x 250",
+      "0x0",
+      "1x1,".repeat(60),
+    ];
+    for (const typed of sizes) {
+      assert.equal(V.sizeListOk(typed), serverAccepts({ sizes: typed.trim() }), typed);
+    }
+    const geo = [
+      "",
+      "us, ua",
+      "U",
+      "USAAAAAA",
+      "USAAAAAAA",
+      Array(20).fill("US").join(","),
+      Array(21).fill("US").join(","),
+    ];
+    for (const typed of geo) {
+      const sent = V.normaliseGeo(typed);
+      assert.equal(V.geoListOk(sent), serverAccepts({ geo: sent }), typed);
+    }
+  });
+});
+
+describe("the form's map of server errors", () => {
+  let app: FastifyInstance;
+  let cookie: string;
+  let seq = 0;
+  const maxCpm = () => app.config.MAX_LINE_ITEM_CPM;
+
+  before(async () => {
+    app = await createTestApp();
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/auth/register",
+      payload: { email: "form-contract@example.com", password: "password-123" },
+    });
+    cookie = `token=${res.cookies.find((c) => c.name === "token")?.value ?? ""}`;
+  });
+  after(() => closeTestApp(app));
+
+  const create = (fields: Record<string, string>, file?: Buffer) => {
+    seq += 1;
+    const body = multipart(
+      { name: `Ad ${seq}`, sizes: "300x250", adType: "banner", ...fields },
+      file && { name: "ad.png", type: "image/png", bytes: file },
+    );
+    return app.inject({
+      method: "POST",
+      url: "/api/ads/lineitems",
+      headers: { ...body.headers, cookie },
+      payload: body.payload,
+    });
+  };
+
+  // [case, fields, image?, the field the message goes under]
+  const cases: Array<[string, Record<string, string>, Buffer | undefined, string]> = [
+    ["blank name", { name: "   " }, PNG_1X1, "name"],
+    ["zero size", { sizes: "0x0" }, PNG_1X1, "sizes"],
+    [
+      "11 sizes",
+      { sizes: Array.from({ length: 11 }, (_, i) => `${i + 1}x1`).join(",") },
+      PNG_1X1,
+      "sizes",
+    ],
+    ["sizes field too long", { sizes: "1x1,".repeat(60) }, PNG_1X1, "sizes"],
+    ["negative Min CPM", { minCpm: "-1" }, PNG_1X1, "minCpm"],
+    ["Max CPM over the ceiling", { maxCpm: "OVER" }, PNG_1X1, "maxCpm"],
+    ["Max CPM below Min CPM", { minCpm: "5", maxCpm: "2" }, PNG_1X1, "maxCpm"],
+    ["a one-letter country", { geo: "U" }, PNG_1X1, "geo"],
+    ["21 countries", { geo: Array(21).fill("US").join(",") }, PNG_1X1, "geo"],
+    ["fractional frequency cap", { frequencyPerDay: "1.5" }, PNG_1X1, "frequencyPerDay"],
+    ["unknown ad type", { adType: "popup" }, PNG_1X1, "adType"],
+    ["no creative", {}, undefined, "creative"],
+    ["a file that is not an image", {}, Buffer.from("%PDF-1.4 not an image"), "creative"],
+    ["HTML with nothing allowed", { html: "<script>alert(1)</script>" }, undefined, "html"],
+    ["HTML over the length", { html: `<b>${"x".repeat(20_001)}</b>` }, undefined, "html"],
+  ];
+
+  for (const [name, fields, file, expected] of cases) {
+    test(`${name} → under ${expected}`, async () => {
+      const resolved = { ...fields };
+      if (resolved.maxCpm === "OVER") resolved.maxCpm = String(maxCpm() + 1);
+      const res = await create(resolved, file);
+      assert.equal(res.statusCode, 400, res.body);
+      const body = res.json<{ error?: string; message?: string }>();
+      const text = body.error ?? body.message ?? "";
+      assert.equal(fieldOf(text), expected, `server text: ${text}`);
+    });
+  }
+
+  test("HTML that fits the counter is not refused for its line breaks (sent as CRLF)", async () => {
+    // 100 lines of 199 characters: 19,999 as typed, 20,098 with CRLF line breaks
+    const html = Array(100)
+      .fill(`<b>${"a".repeat(192)}</b>`)
+      .join("\r\n");
+    const res = await create({ html });
+    assert.equal(res.statusCode, 201, res.body);
+  });
+
+  test("a 400 that is not about a field goes above the button", async () => {
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/ads/lineitems",
+      headers: { cookie, "content-type": "application/json" },
+      payload: "{}",
+    });
+    assert.equal(res.statusCode, 400);
+    assert.equal(fieldOf(res.json<{ error: string }>().error), null);
+  });
+});
+
+describe("the server answers the form's session renewal relies on", () => {
+  let app: FastifyInstance;
+  before(async () => {
+    app = await createTestApp();
+  });
+  after(() => closeTestApp(app));
+
+  const body = () =>
+    multipart(
+      { name: "Renewed", sizes: "300x250", adType: "banner" },
+      {
+        name: "ad.png",
+        type: "image/png",
+        bytes: PNG_1X1,
+      },
+    );
+  const create = (cookie: string) => {
+    const b = body();
+    return app.inject({
+      method: "POST",
+      url: "/api/ads/lineitems",
+      headers: { ...b.headers, cookie },
+      payload: b.payload,
+    });
+  };
+
+  test("an expired access token: 401, one refresh, then the same request succeeds", async () => {
+    const reg = await app.inject({
+      method: "POST",
+      url: "/api/auth/register",
+      payload: { email: "form-renew@example.com", password: "password-123" },
+    });
+    const refresh = reg.cookies.find((c) => c.name === "refresh")?.value ?? "";
+    assert.ok(refresh, "registration sets the refresh cookie");
+
+    // The browser drops the access cookie when it expires; the refresh cookie stays
+    assert.equal((await create("")).statusCode, 401);
+    const renewed = await app.inject({
+      method: "POST",
+      url: "/api/auth/refresh",
+      headers: { cookie: `refresh=${refresh}` },
+    });
+    assert.equal(renewed.statusCode, 200);
+    const token = renewed.cookies.find((c) => c.name === "token")?.value ?? "";
+    assert.equal((await create(`token=${token}`)).statusCode, 201);
+  });
+
+  test("no refresh cookie: the refresh answers 401 (the form then says the session expired)", async () => {
+    const res = await app.inject({ method: "POST", url: "/api/auth/refresh" });
+    assert.equal(res.statusCode, 401);
+  });
+});
