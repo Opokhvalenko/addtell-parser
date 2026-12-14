@@ -121,7 +121,8 @@ Vercel with the new value; then remove (or empty) `EDGE_PROXY_SECRET_PREVIOUS` o
 
 ### Feed
 - `GET /api/feed` — news feed (cached, RSS parsed)
-- `GET /api/article?url=...` — single article with sanitized HTML
+- `GET /api/article/:id` — public: the article of a feed item with sanitized HTML. Only items the feed serves (fresh, from a configured source); the server fetches the item's stored link, never a URL from the caller. 400 bad id or unsafe link, 404 not a feed article, 429 over `ARTICLE_RATE_LIMIT_MAX` per minute (default 30), 503 over `ARTICLE_MAX_IN_FLIGHT` fetches at once (default 8), 502 the site failed
+- `GET /api/article?url=...` — the same for signed-in users by URL; only the link of a served feed item (404 otherwise), with the same limits (own per-client counter, shared fetch cap). Kept until the site uses `/article/:id`
 
 ### Ad Server
 - `POST /api/adserver/line-items` — create a line item (JSON, requires auth)

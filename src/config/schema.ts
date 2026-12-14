@@ -119,6 +119,10 @@ export const EnvSchema = {
     MAX_CREATIVE_IMAGE_BYTES: { type: "integer", minimum: 1024, maximum: 1048576, default: 204800 },
     // Line item creations per client address per minute
     AD_CREATE_RATE_LIMIT_MAX: { type: "integer", minimum: 1, default: 10 },
+    // Article pages per client address per minute (public: each one fetches another site)
+    ARTICLE_RATE_LIMIT_MAX: { type: "integer", minimum: 1, default: 30 },
+    // Article fetches running at once on this server, whoever asks; over it the route answers 503
+    ARTICLE_MAX_IN_FLIGHT: { type: "integer", minimum: 1, default: 8 },
     // Registrations per client address per day (kept in memory: a restart resets the count)
     REGISTER_PER_IP_DAILY_MAX: { type: "integer", minimum: 1, default: 20 },
   },

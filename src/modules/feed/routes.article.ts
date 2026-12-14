@@ -1,24 +1,67 @@
 import type { FastifyPluginAsync } from "fastify";
+import { articleRateLimit } from "../../plugins/rate-limit.plugin.js";
 import { UnsafeUrlError, UpstreamError } from "../../utils/safe-fetch.js";
-import { parseArticleByUrl } from "./articleService.js";
-import { ArticleQuerySchema } from "./schemas.js";
+import { type ParsedArticle, parseArticleByUrl } from "./articleService.js";
+import { findServedItem, findServedItemByUrl, type ServedItem } from "./feedService.js";
+import { type ArticleParams, ArticleParamsSchema, ArticleQuerySchema } from "./schemas.js";
+import { allowedFeedUrls } from "./sources.js";
 
+const NOT_SERVED = "Not a feed article";
+const BUSY = "Too many articles are loading, try again shortly";
+
+/**
+ * Article pages. The server only fetches links that its own feed sync stored from configured
+ * sources, never a URL the caller makes up, so the routes cannot be used as a fetch proxy.
+ */
 const routes: FastifyPluginAsync = async (app) => {
   app.log.info("Registering article routes");
+  const allowedFeeds = allowedFeedUrls(app.config);
+  // Fetches running now on this server: each may take 8 s and 2 MB, and the per-client limit
+  // does not bound the total
+  let inFlight = 0;
+
+  async function fetchServed(item: ServedItem | null): Promise<ParsedArticle> {
+    if (!item) throw app.httpErrors.notFound(NOT_SERVED);
+    if (inFlight >= app.config.ARTICLE_MAX_IN_FLIGHT) throw app.httpErrors.serviceUnavailable(BUSY);
+    inFlight += 1;
+    try {
+      return await parseArticleByUrl(app, item.link, app.articleFetchOptions);
+    } catch (error) {
+      if (error instanceof UnsafeUrlError) throw app.httpErrors.badRequest(error.message);
+      // The site failed, not the caller; its own error (hostnames, statuses) stays in the log
+      if (error instanceof UpstreamError) throw app.httpErrors.badGateway(error.message);
+      throw error;
+    } finally {
+      inFlight -= 1;
+    }
+  }
+
+  app.get(
+    "/article/:id",
+    {
+      // Guests read articles too; HEAD would start the same fetch, so it is not exposed
+      config: { public: true, rateLimit: articleRateLimit(app) },
+      exposeHeadRoute: false,
+      schema: { params: ArticleParamsSchema },
+    },
+    async (req) => {
+      const { id } = req.params as ArticleParams;
+      return fetchServed(await findServedItem(app, allowedFeeds, id));
+    },
+  );
+
   app.get(
     "/article",
-    // Signed-in users only: the server fetches the URL on the caller's behalf
-    { schema: { querystring: ArticleQuerySchema } },
+    // Signed-in users only, and only for a link the feed serves. Kept until the site has moved
+    // to `/article/:id`, then removed. Same limits as the new route
+    {
+      config: { rateLimit: articleRateLimit(app) },
+      exposeHeadRoute: false,
+      schema: { querystring: ArticleQuerySchema },
+    },
     async (req) => {
       const { url } = req.query as { url: string };
-      try {
-        return await parseArticleByUrl(app, url);
-      } catch (error) {
-        if (error instanceof UnsafeUrlError) throw app.httpErrors.badRequest(error.message);
-        // The site failed, not the caller; its own error (hostnames, statuses) stays in the log
-        if (error instanceof UpstreamError) throw app.httpErrors.badGateway(error.message);
-        throw error;
-      }
+      return fetchServed(await findServedItemByUrl(app, allowedFeeds, url));
     },
   );
   app.log.info("Article routes registered");

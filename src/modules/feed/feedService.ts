@@ -63,6 +63,66 @@ function itemsByAge(cutoff: Date, op: "gte" | "lt"): Prisma.FeedItemWhereInput {
   };
 }
 
+/**
+ * The items the feed serves: from a configured feed and not expired, the same rule as
+ * `readStoredFeed`. The feed list also stops at `FEED_RESPONSE_LIMIT`; that cut is for the
+ * list only, so a fresh item past it can still be read.
+ */
+function servedItemsWhere(
+  app: FastifyInstance,
+  allowedFeeds: ReadonlySet<string>,
+  now: Date,
+): Prisma.FeedItemWhereInput {
+  return {
+    feed: { url: { in: [...allowedFeeds] } },
+    ...itemsByAge(freshCutoff(now, app.config.FEEDS_MAX_AGE_DAYS), "gte"),
+  };
+}
+
+export type ServedItem = { link: string };
+
+/** The served item with this id, or null when it is unknown, expired or from a removed feed. */
+export function findServedItem(
+  app: FastifyInstance,
+  allowedFeeds: ReadonlySet<string>,
+  id: string,
+  now: Date = new Date(),
+): Promise<ServedItem | null> {
+  return getPrisma(app).feedItem.findFirst({
+    where: { id, ...servedItemsWhere(app, allowedFeeds, now) },
+    select: { link: true },
+  });
+}
+
+function canonicalHref(value: string): string | null {
+  try {
+    return new URL(value).href;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The served item whose link names the same URL as `url` once both are normalised. The site
+ * sends `new URL(link).href`, while a feed may store `https://site.com` or an uppercase host,
+ * so a plain string match would miss them. Reads every served link (at most
+ * `FEEDS_KEEP_PER_FEED` per configured feed); only the old `?url=` route uses it.
+ */
+export async function findServedItemByUrl(
+  app: FastifyInstance,
+  allowedFeeds: ReadonlySet<string>,
+  url: string,
+  now: Date = new Date(),
+): Promise<ServedItem | null> {
+  const wanted = canonicalHref(url);
+  if (wanted === null) return null;
+  const items = await getPrisma(app).feedItem.findMany({
+    where: servedItemsWhere(app, allowedFeeds, now),
+    select: { link: true },
+  });
+  return items.find((item) => canonicalHref(item.link) === wanted) ?? null;
+}
+
 /** A date from the feed, or null when it is missing or not a date ("Invalid Date" breaks the write). */
 function toValidDate(value: string | undefined): Date | null {
   if (!value) return null;

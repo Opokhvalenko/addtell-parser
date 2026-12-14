@@ -5,6 +5,7 @@ import type { Registry, Counter } from "prom-client";
 import type { Config } from "../config/schema";
 import type { createReporter } from "../modules/analytics/service";
 import type { FeedRefresher } from "../modules/feed/feedRefresh.js";
+import type { SafeFetchOptions } from "../utils/safe-fetch.js";
 
 declare module "fastify" {
   interface FastifyInstance {
@@ -18,6 +19,8 @@ declare module "fastify" {
     };
     prisma: PrismaClient;
     feedRefresher: FeedRefresher;
+    /** Options for the article fetch; only tests change them (see `feed.plugin.ts`). */
+    articleFetchOptions: Omit<SafeFetchOptions, "accept">;
 
     authenticate: (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
 

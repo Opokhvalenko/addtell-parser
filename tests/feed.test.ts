@@ -321,8 +321,16 @@ describe("Feed module", () => {
     assert.equal(response.statusCode, 400);
   });
 
-  test("GET /api/article/:id answers 404 for an unknown article", async () => {
+  test("GET /api/article/:id answers 400 for an id that is not an ObjectId", async () => {
     const response = await app.inject({ method: "GET", url: "/api/article/non-existent-id" });
+    assert.equal(response.statusCode, 400);
+  });
+
+  test("GET /api/article/:id answers 404 for an unknown article", async () => {
+    const response = await app.inject({
+      method: "GET",
+      url: "/api/article/0123456789abcdef01234567",
+    });
     assert.equal(response.statusCode, 404);
   });
 });

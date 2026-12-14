@@ -20,6 +20,7 @@ const TEST_DEFAULTS = {
   AUTH_RATE_LIMIT_MAX: "1000",
   REGISTER_PER_IP_DAILY_MAX: "1000",
   AD_CREATE_RATE_LIMIT_MAX: "1000",
+  ARTICLE_RATE_LIMIT_MAX: "1000",
 };
 
 for (const [key, value] of Object.entries(TEST_DEFAULTS)) {

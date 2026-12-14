@@ -37,6 +37,13 @@ export function authRateLimit(app: FastifyInstance) {
   return { max: configured ?? DEFAULT_AUTH_MAX, timeWindow: AUTH_WINDOW };
 }
 
+const ARTICLE_WINDOW = "1 minute";
+
+/** Article pages per client: public, and each one makes the server fetch another site. */
+export function articleRateLimit(app: FastifyInstance) {
+  return { max: app.config.ARTICLE_RATE_LIMIT_MAX, timeWindow: ARTICLE_WINDOW };
+}
+
 const DEFAULT_LOGIN_PER_EMAIL_MAX = 10;
 const LOGIN_PER_EMAIL_WINDOW = "15 minutes";
 /**
