@@ -48,11 +48,14 @@ export async function warmUpLoginTiming(): Promise<void> {
   await getDummyPasswordHash();
 }
 
-/** Case-insensitive lookup: accounts created before e-mails were normalized keep working. */
+/**
+ * Exact lookup on the normalized email, which is how every account is stored. Never a
+ * case-insensitive filter: on MongoDB Prisma sends that as a regex built from the typed text,
+ * so `v.ctim@x.com` would find `victim@x.com`. Rows stored before normalization are lowercased
+ * by `npm run migrate:lowercase-emails`.
+ */
 async function findUserByEmail(app: FastifyInstance, email: string) {
-  return app.prisma.user.findFirst({
-    where: { email: { equals: normalizeEmail(email), mode: "insensitive" } },
-  });
+  return app.prisma.user.findUnique({ where: { email: normalizeEmail(email) } });
 }
 
 export async function registerUser(
