@@ -44,6 +44,23 @@ export function articleRateLimit(app: FastifyInstance) {
   return { max: app.config.ARTICLE_RATE_LIMIT_MAX, timeWindow: ARTICLE_WINDOW };
 }
 
+type LimitCheck = ReturnType<FastifyInstance["createRateLimit"]>;
+/** An `onRequest`/`preHandler` hook: passes, or answers 429 with `retry-after`. */
+export type LimitHook = (req: FastifyRequest, reply: FastifyReply) => Promise<void>;
+
+/**
+ * Turns a `createRateLimit` check into a hook. The 429 goes through the error handler (JSON
+ * `{ error, statusCode }`) and, unlike a route's `config.rateLimit`, sends no `x-ratelimit-*`.
+ */
+export function limitOrThrow(app: FastifyInstance, check: LimitCheck, message: string): LimitHook {
+  return async (req, reply) => {
+    const result = await check(req);
+    if (result.isAllowed || !result.isExceeded) return;
+    reply.header("retry-after", result.ttlInSeconds);
+    throw app.httpErrors.tooManyRequests(message);
+  };
+}
+
 const DEFAULT_LOGIN_PER_EMAIL_MAX = 10;
 const LOGIN_PER_EMAIL_WINDOW = "15 minutes";
 /**
@@ -72,13 +89,11 @@ export function loginPerEmailLimit(app: FastifyInstance, emailOf: (req: FastifyR
     cache: LOGIN_PER_EMAIL_TRACKED,
     keyGenerator: (req) => `login-email:${emailOf(req)}`,
   };
-  const check = app.createRateLimit(options);
-  return async (req: FastifyRequest, reply: FastifyReply) => {
-    const result = await check(req);
-    if (result.isAllowed || !result.isExceeded) return;
-    reply.header("retry-after", result.ttlInSeconds);
-    throw app.httpErrors.tooManyRequests("Too many login attempts, try again later");
-  };
+  return limitOrThrow(
+    app,
+    app.createRateLimit(options),
+    "Too many login attempts, try again later",
+  );
 }
 
 const REGISTER_WINDOW = "1 day";
@@ -94,12 +109,7 @@ export function registerPerIpLimit(app: FastifyInstance) {
     timeWindow: REGISTER_WINDOW,
     keyGenerator: (req) => `register-ip:${clientKey(req)}`,
   });
-  return async (req: FastifyRequest, reply: FastifyReply) => {
-    const result = await check(req);
-    if (result.isAllowed || !result.isExceeded) return;
-    reply.header("retry-after", result.ttlInSeconds);
-    throw app.httpErrors.tooManyRequests("Too many new accounts from this address today");
-  };
+  return limitOrThrow(app, check, "Too many new accounts from this address today");
 }
 
 const SITE_FALLBACK = "visitors of the site share the bucket of a Vercel address";

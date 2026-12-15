@@ -1,17 +1,21 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyBaseLogger, FastifyInstance } from "fastify";
 import fp from "fastify-plugin";
 import {
   STATS_CACHE_MAX_KEYS,
   TINYBIRD_FAILURE_CACHE_MS,
   TINYBIRD_MIN_SUMMARY_CACHE_MS,
 } from "../../config/analytics.js";
+import { type LimitHook, limitOrThrow } from "../../plugins/rate-limit.plugin.js";
 import { analyticsEventTtl, ensureTtlIndex } from "../../utils/mongo-ttl.js";
+import { exportColumns, exportFileName, statsToCsv } from "./csv.js";
 import { createLoadCache } from "./load-cache.js";
 import { createReadBudget, type ReadBudget, ReadBudgetExceededError } from "./read-budget.js";
 import {
   EVENTS_BODY_LIMIT_BYTES,
   EventsBodySchema,
   type IncomingEvent,
+  StatsExportQuerySchema,
+  type StatsExportQueryString,
   StatsQuerySchema,
   type StatsQueryString,
   SUMMARY_WINDOW_DAYS,
@@ -32,7 +36,14 @@ import {
   toAudienceSummary,
   toRow,
 } from "./service.js";
-import { type AnalyticsStore, clickhouseStore, mongoStore, tinybirdStore } from "./store.js";
+import {
+  type AnalyticsStore,
+  clickhouseStore,
+  mongoStore,
+  type StatsRequest,
+  tinybirdStore,
+} from "./store.js";
+import type { StatRow } from "./types.js";
 import { createWriteHealth } from "./write-health.js";
 
 /**
@@ -45,6 +56,21 @@ const STATS_UNAVAILABLE = "Stats are temporarily unavailable";
 const EVENTS_RATE_LIMIT = { max: 120, timeWindow: RATE_WINDOW };
 /** Per client IP. The cache, not this limit, bounds the database load. */
 const SUMMARY_RATE_LIMIT = { max: 60, timeWindow: RATE_WINDOW };
+/** Excel reads a CSV as UTF-8 only with it; other readers skip it. */
+const UTF8_BOM = "\uFEFF";
+const ROW_LIMIT_HEADER = "x-row-limit-reached";
+
+/**
+ * Per client, for `/stats` and the export together (Tinybird: each read is counted). Its own
+ * store, keyed like every limit (`clientKey` of the global plugin).
+ */
+function sharedStatsLimit(app: FastifyInstance): LimitHook {
+  const check = app.createRateLimit({
+    max: app.config.ANALYTICS_STATS_RATE_LIMIT_MAX,
+    timeWindow: RATE_WINDOW,
+  });
+  return limitOrThrow(app, check, "Too many stats requests, try again later");
+}
 
 /** The start-up check (`checkAnalyticsConfig`) has already refused a blank token. */
 function requiredToken(name: string, value: string | undefined): string {
@@ -132,40 +158,78 @@ export default fp(
       keepFailure: isWorthKeeping,
       maxKeys: STATS_CACHE_MAX_KEYS,
     });
-    // Each Tinybird read counts against the daily limit: one per client per few seconds at most
-    const statsRateLimit = onTinybird
-      ? { max: app.config.ANALYTICS_STATS_RATE_LIMIT_MAX, timeWindow: RATE_WINDOW }
-      : undefined;
+    // Each Tinybird read counts against the daily limit: one per client per few seconds at most.
+    // One limiter for `/stats` and the export together: a route's own `config.rateLimit` gets
+    // its own counter, so two routes would double a client's reads. It replaces the global
+    // limit there (as the per-route limit did), so stats calls do not spend the shared bucket
+    const statsHooks = onTinybird
+      ? { onRequest: sharedStatsLimit(app), config: { rateLimit: false as const } }
+      : {};
+
+    /** The rows of a stats query: validated, cached, and every failure mapped to 400 / 503. */
+    async function loadStats(
+      raw: StatsQueryString,
+      log: FastifyBaseLogger,
+    ): Promise<{ query: StatsRequest; rows: StatRow[] }> {
+      try {
+        const query = parseStatsQuery(raw);
+        const rows = await statsCache.get(statsCacheKey(query), () => store.stats(query, "stats"));
+        return { query, rows };
+      } catch (error) {
+        if (error instanceof InvalidStatsQueryError) throw app.httpErrors.badRequest(error.message);
+        // On Tinybird a failed read is an outage or a spent budget, not a bug: 503, reason logged
+        if (error instanceof ReadBudgetExceededError || onTinybird) {
+          log[readFailureLevel(error, "warn")]({ err: error }, "analytics: stats unavailable");
+          throw app.httpErrors.serviceUnavailable(STATS_UNAVAILABLE);
+        }
+        throw error;
+      }
+    }
 
     app.get("/api/analytics/health", { config: { public: true, rateLimit: false } }, async () => ({
       status: "ok",
     }));
 
     // Signed-in users only: aggregated over the whole site (the public demo dashboard). Ingest is
-    // public and unsigned, so these are demo-traffic numbers, not audited ones
+    // public and unsigned, so these are demo-traffic numbers, not audited ones. No HEAD: it would
+    // run the same read, and on Tinybird each read is counted
     app.get<{ Querystring: StatsQueryString }>(
       "/api/analytics/stats",
+      { exposeHeadRoute: false, schema: { querystring: StatsQuerySchema }, ...statsHooks },
+      async (req) => (await loadStats(req.query, req.log)).rows,
+    );
+
+    // The same query as a CSV file. Same cache key as `/stats`, so exporting what is on screen
+    // costs no extra read. Headers are set only once the rows are there: an error stays JSON
+    app.get<{ Querystring: StatsExportQueryString }>(
+      "/api/analytics/stats/export",
       {
-        schema: { querystring: StatsQuerySchema },
-        ...(statsRateLimit && { config: { rateLimit: statsRateLimit } }),
+        exposeHeadRoute: false,
+        schema: {
+          summary: "Stats of a query as a CSV file",
+          tags: ["analytics"],
+          querystring: StatsExportQuerySchema,
+          response: {
+            200: {
+              description: "CSV with a UTF-8 BOM; header = group keys, then metrics",
+              content: { "text/csv": { schema: { type: "string" } } },
+            },
+          },
+        },
+        ...statsHooks,
       },
-      async (req) => {
-        try {
-          const query = parseStatsQuery(req.query);
-          return await statsCache.get(statsCacheKey(query), () => store.stats(query, "stats"));
-        } catch (error) {
-          if (error instanceof InvalidStatsQueryError)
-            throw app.httpErrors.badRequest(error.message);
-          // On Tinybird a failed read is an outage or a spent budget, not a bug: 503, reason logged
-          if (error instanceof ReadBudgetExceededError || onTinybird) {
-            req.log[readFailureLevel(error, "warn")](
-              { err: error },
-              "analytics: stats unavailable",
-            );
-            throw app.httpErrors.serviceUnavailable(STATS_UNAVAILABLE);
-          }
-          throw error;
-        }
+      async (req, reply) => {
+        // `format` has one value today (the schema refuses others); `parseStatsQuery` ignores it
+        const { query, rows } = await loadStats(req.query, req.log);
+        const body = UTF8_BOM + statsToCsv(rows, exportColumns(query));
+        return (
+          reply
+            .header("content-type", "text/csv; charset=utf-8")
+            .header("content-disposition", `attachment; filename="${exportFileName(query)}"`)
+            // a full page (`limit` rows): the query may have more rows than the file holds
+            .header(ROW_LIMIT_HEADER, String(rows.length >= query.limit))
+            .send(body)
+        );
       },
     );
 
