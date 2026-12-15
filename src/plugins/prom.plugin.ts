@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import fp from "fastify-plugin";
 import client from "prom-client";
+import { READ_SHARES } from "../modules/analytics/read-budget.js";
 import { methodLabel, routeLabel } from "../telemetry/labels.js";
 
 declare module "fastify" {
@@ -56,6 +57,18 @@ export default fp(
       registers: [register],
       labelNames: ["method", "route", "status"],
       buckets: DURATION_BUCKETS,
+    });
+    // Read when scraped; only Tinybird has a read budget, other stores report nothing
+    new client.Gauge({
+      name: "analytics_read_budget_used",
+      help: "Tinybird reads counted today (UTC), by share",
+      registers: [register],
+      labelNames: ["share"],
+      collect() {
+        const budget = app.analyticsReadBudget;
+        if (!budget) return;
+        for (const share of READ_SHARES) this.set({ share }, budget.used(share));
+      },
     });
     app.decorate("metrics", { register, ingestCounter, droppedCounter });
 

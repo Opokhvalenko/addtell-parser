@@ -3,7 +3,9 @@ import type { PrismaClient } from "@prisma/client";
 import type { ClickHouseClient } from "@clickhouse/client";
 import type { Registry, Counter } from "prom-client";
 import type { Config } from "../config/schema";
+import type { ReadBudget } from "../modules/analytics/read-budget";
 import type { createReporter } from "../modules/analytics/service";
+import type { WriteHealth } from "../modules/analytics/write-health";
 import type { FeedRefresher } from "../modules/feed/feedRefresh.js";
 import type { SafeFetchOptions } from "../utils/safe-fetch.js";
 
@@ -12,6 +14,10 @@ declare module "fastify" {
     config: Config;
     clickhouse?: ClickHouseClient;
     analyticsReporter: ReturnType<typeof createReporter>;
+    /** Only on `ANALYTICS_STORE=tinybird`: `/health` reads it instead of calling Tinybird. */
+    analyticsWriteHealth?: WriteHealth;
+    /** Only on `ANALYTICS_STORE=tinybird`: today's counted reads, for `/metrics`. */
+    analyticsReadBudget?: ReadBudget;
     metrics?: {
       register: Registry;
       ingestCounter: Counter<string>;

@@ -53,6 +53,13 @@ async function probePrisma(app: FastifyInstance, timeoutMs: number) {
   return { ok: false, error: "unknown client" };
 }
 
+function tinybirdWrites(app: FastifyInstance): { ok: boolean; error?: string } {
+  const writes = app.analyticsWriteHealth;
+  if (!writes) return { ok: false, error: "missing" };
+  if (!writes.ok()) return { ok: false, error: "last write failed" };
+  return { ok: true };
+}
+
 /* plugin */
 export default fp(
   async (app) => {
@@ -69,6 +76,11 @@ export default fp(
         checks.clickhouse = hasClickHouse(app)
           ? await withTimeout(app.clickhouse.ping(), timeoutMs)
           : { ok: false, error: "missing" };
+      }
+      // No live call: each Tinybird request counts against the daily limit, and this route is
+      // public. The state comes from the writes the app makes anyway
+      if (app.config.ANALYTICS_STORE === "tinybird") {
+        checks.tinybird = tinybirdWrites(app);
       }
 
       const ok = Object.values(checks).every((c) => c.ok);

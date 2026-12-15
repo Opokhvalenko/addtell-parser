@@ -1,0 +1,27 @@
+DESCRIPTION >
+    Prebid analytics events written by the AdTell API (ANALYTICS_STORE=tinybird).
+    One row per AnalyticsRow; the API writes through the Events API and reads with SQL
+    over the ClickHouse interface. Keep the columns in step with AnalyticsRow
+    (tests/tinybird-datafile.test.ts checks them).
+
+TOKEN adtell_api_append APPEND
+TOKEN adtell_api_read READ
+
+SCHEMA >
+    `ts` DateTime `json:$.ts`,
+    `event` String `json:$.event`,
+    `adapter` String `json:$.adapter`,
+    `adUnitCode` String `json:$.adUnitCode`,
+    `bidder` String `json:$.bidder`,
+    `creativeId` String `json:$.creativeId`,
+    `cpm` Float64 `json:$.cpm`,
+    `cur` LowCardinality(String) `json:$.cur`,
+    `uid` String `json:$.uid`,
+    `sid` String `json:$.sid`,
+    `page` String `json:$.page`,
+    `ref` String `json:$.ref`,
+    `adomain` Array(String) `json:$.adomain[:]`
+
+ENGINE "MergeTree"
+ENGINE_SORTING_KEY "ts, event, adapter"
+ENGINE_TTL "ts + toIntervalDay(8)"

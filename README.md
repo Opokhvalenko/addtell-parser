@@ -9,7 +9,7 @@ Backend service for a news platform with programmatic ad serving, real-time anal
 ## Tech Stack
 
 **Runtime:** Fastify v5, TypeScript, Node.js 20
-**Database:** MongoDB + Prisma ORM; analytics in MongoDB (TTL) or ClickHouse (`ANALYTICS_STORE=clickhouse`)
+**Database:** MongoDB + Prisma ORM; analytics in MongoDB (TTL), ClickHouse (`ANALYTICS_STORE=clickhouse`) or Tinybird (`ANALYTICS_STORE=tinybird`, the live site)
 **Auth:** Argon2, JWT, HttpOnly signed cookies
 **Observability:** OpenTelemetry (traces, metrics, logs), Pino
 **Ads:** Custom ad server with bid auction, frequency capping, SSR creatives
@@ -20,7 +20,7 @@ Backend service for a news platform with programmatic ad serving, real-time anal
 - **RSS Feed Aggregation** — cron-based feed sync, article extraction with HTML sanitization (DOMPurify)
 - **Ad Server** — line item management, bid endpoint with filtering pipeline (size, geo, floor CPM, frequency cap)
 - **Header Bidding Support** — bid/win endpoints for Prebid.js integration
-- **Analytics Pipeline** — validated, rate-limited event ingestion → bounded in-memory batching → MongoDB (8-day TTL, capped row count) or ClickHouse → aggregated stats for signed-in users
+- **Analytics Pipeline** — validated, rate-limited event ingestion → bounded in-memory batching → MongoDB (8-day TTL, capped row count), ClickHouse or Tinybird → aggregated stats for signed-in users
 - **Auth System** — Argon2 password hashing, JWT in HttpOnly signed cookies, role-based route guards
 - **OpenTelemetry** — distributed tracing, HTTP/DB metrics, structured logging with correlation IDs
 - **Security** — CSP, HSTS, X-Frame-Options, rate limiting, input validation (Zod)
@@ -38,7 +38,7 @@ src/
 │   │   ├── pipeline/     # Filter chain: active, adType, floor, geo, size
 │   │   ├── repo/         # Data access (line items, impressions)
 │   │   └── ssr/          # Server-rendered pages
-│   └── analytics/        # Event ingestion and stats (MongoDB, optional ClickHouse)
+│   └── analytics/        # Event ingestion and stats (MongoDB, ClickHouse or Tinybird)
 ├── plugins/              # Fastify plugins (auth, jwt, cors, rate limits, headers, swagger, otel, schedule, …)
 ├── telemetry/            # OpenTelemetry setup, exported only when configured (see below)
 ├── config/               # Env validation (JSON Schema)
@@ -110,7 +110,7 @@ Vercel with the new value; then remove (or empty) `EDGE_PROXY_SECRET_PREVIOUS` o
 ## API Endpoints
 
 ### Health
-- `GET /health` — server and database status
+- `GET /health` — server and database status; on Tinybird `checks.tinybird` comes from the app's own writes (a failed write marks it down until the next success or 15 min), never from a call to Tinybird
 
 ### Auth
 - `POST /api/auth/register` — create user (Argon2 hash)
@@ -131,9 +131,25 @@ Vercel with the new value; then remove (or empty) `EDGE_PROXY_SECRET_PREVIOUS` o
 - `GET /create-lineitem` — the server-rendered "Create ad" form (requires auth)
 
 ### Analytics
-- `POST /api/analytics/events` — public: a batch of up to 50 events, body ≤ 64 KB (schema-validated, rate-limited per IP). Only `pageLoad` and the 12 relayed Prebid events are stored, with strings cut to fixed byte budgets; a global budget (`ANALYTICS_GLOBAL_EVENTS_PER_MINUTE`) and a stored-row cap (`ANALYTICS_MAX_STORED_EVENTS`) bound the collection. Dropped events still get `204` and are counted in `analytics_events_dropped_total{reason}`
-- `GET /api/analytics/summary` — public: site-wide audience totals of the last 7 days (cached)
-- `GET /api/analytics/stats?from=YYYY-MM-DD&to=YYYY-MM-DD&groupBy=day,event,adapter&metrics=count,wins,cpmAvg` — requires a session, range ≤ 90 days
+- `POST /api/analytics/events` — public: a batch of up to 50 events, body ≤ 64 KB (schema-validated, rate-limited per IP). Only `pageLoad` and the 12 relayed Prebid events are stored, with strings cut to fixed byte budgets; a global budget (`ANALYTICS_GLOBAL_EVENTS_PER_MINUTE`) and, on MongoDB and ClickHouse, a stored-row cap (`ANALYTICS_MAX_STORED_EVENTS`) bound the collection. Dropped events still get `204` and are counted in `analytics_events_dropped_total{reason}` (`unknown_event`, `rate`, `stored_cap`, `buffer`, `write_failed`: the store refused a batch, which and the rest of that flush are lost)
+- `GET /api/analytics/summary` — public: site-wide audience totals of the last 7 days (cached; on a failed read the last good totals of the same UTC day are served; 503 when there are none)
+- `GET /api/analytics/stats?from=YYYY-MM-DD&to=YYYY-MM-DD&groupBy=day,event,adapter&metrics=count,wins,cpmAvg` — requires a session, range ≤ 90 days; equal queries are cached for `ANALYTICS_STATS_CACHE_MS` (default 60 s). On Tinybird: 429 over `ANALYTICS_STATS_RATE_LIMIT_MAX` per minute per client (default 20), 503 once today's stats reads are spent
+
+### Analytics on Tinybird
+
+The live site stores analytics in [Tinybird](https://www.tinybird.co) (free plan). Its limits shape the code:
+
+- **1,000 requests a day** for the whole organization; reads count (SQL), Events API writes do not. Reads are split into two daily shares counted in memory per process: the summary (`TINYBIRD_DAILY_SUMMARY_READS`, default 300; the summary cache is at least 5 min there, ≤ 288 reads a day) and `/stats` (`TINYBIRD_DAILY_STATS_READS`, default 300). The start refuses shares above 700 in total, leaving 300 for restarts, the CLI and the UI. A failed read is kept for 60 s, so an outage does not spend a read per request. `/metrics` shows `analytics_read_budget_used{share}`.
+- **10 GB storage.** Rows are kept 8 days (TTL in the datafile) and are at most 2.3 KB, so the start refuses an `ANALYTICS_GLOBAL_EVENTS_PER_MINUTE` whose worst case passes 6 GB (about 226 a minute; Render uses 200).
+- **Writes** go to the Events API (`/v0/events`, NDJSON) with the append token; **reads** go to the ClickHouse HTTP interface with the read token and `param_*` query parameters. A reply that reports quarantined rows counts as a failed write. Errors carry only the operation and the HTTP status, never a token, a URL or a reply body.
+- There is no fallback to MongoDB: a missing token stops the start.
+- Not used on Tinybird: `ANALYTICS_MAX_STORED_EVENTS` (counting rows would be a counted read each time; the per-minute budget and the storage check bound it instead) and `ANALYTICS_RETENTION_DAYS` (the TTL is in the datafile). Render sets `ANALYTICS_FLUSH_MS=10000`, so writes are batched.
+- `checks.tinybird` in `/health` shows only whether writes work; a wrong read token or SQL URL shows as 503 on `/stats` and `/summary`, not there.
+- `/stats` on Tinybird answers 503 for any failed read (an outage, Tinybird's 429 or a spent share); the reason goes to the log.
+
+Variables (names only; values live in Render): `ANALYTICS_STORE=tinybird`, `TINYBIRD_APPEND_TOKEN`, `TINYBIRD_READ_TOKEN`, optional `TINYBIRD_API_URL`, `TINYBIRD_SQL_URL` (https only, no credentials, query or fragment), `TINYBIRD_DATASOURCE`, the two read shares, `ANALYTICS_STATS_CACHE_MS`, `ANALYTICS_STATS_RATE_LIMIT_MAX`.
+
+Deploy the datasource (`tinybird/datasources/analytics_events.datasource`) with the [`tb` CLI](https://www.tinybird.co/docs/forward) after `tb login`: `npm run tb:check`, then `npm run tb:deploy`. The deploy creates the `adtell_api_append` and `adtell_api_read` tokens. **Rollback:** set `ANALYTICS_STORE=mongo` on Render; events written to Tinybird stay there until the TTL removes them.
 
 ## Docker
 
@@ -155,6 +171,8 @@ npm run prisma:generate # Generate Prisma client
 npm run db:push        # Push schema to MongoDB and restore the TTL indexes it drops
                        # (another host than localhost: npm run db:push -- --yes)
 npm run test:db        # Local Mongo replica set for tests and dev (port 27019)
+npm run tb:check       # Validate the Tinybird datafiles (tb CLI, after tb login)
+npm run tb:deploy      # Deploy them to the Tinybird workspace
 ```
 
 Use `db:push`, not the raw `prisma:push`: `prisma db push` drops the TTL indexes Prisma cannot

@@ -443,6 +443,8 @@ describe("client address when the edge secret is not usable", () => {
 });
 
 describe("request log", () => {
+  const BEARER_SECRET = "bearer-secret-in-a-log-test";
+  const COOKIE_SECRET = "cookie-secret-in-a-log-test";
   /** Visitor addresses as proxies may spell them: IPv4, IPv6, hex-mapped, zone id, private. */
   const FORWARDED_SPELLINGS = [
     "93.184.216.42",
@@ -478,6 +480,8 @@ describe("request log", () => {
         remoteAddress: egress,
         headers: {
           [EDGE_SECRET_HEADER]: EDGE_SECRET,
+          authorization: `Bearer ${BEARER_SECRET}`,
+          cookie: `token=${COOKIE_SECRET}`,
           accept: "*/*",
           // The last entry equals the peer (`req.ip`), which marks it with `*`
           "x-forwarded-for": [...FORWARDED_SPELLINGS, egress].join(", "),
@@ -490,11 +494,21 @@ describe("request log", () => {
         lines.every((line) => !line.includes(EDGE_SECRET)),
         "the secret is never printed",
       );
+      for (const secret of [BEARER_SECRET, COOKIE_SECRET]) {
+        assert.ok(
+          lines.every((line) => !line.includes(secret)),
+          "a token is never printed",
+        );
+      }
       const entries = lines.map((line): LogLine => JSON.parse(line));
       const byMessage = (msg: string) => entries.find((entry) => entry.msg === msg);
       assert.equal(byMessage("top")?.headers?.[EDGE_SECRET_HEADER], "[Redacted]");
       assert.equal(byMessage("top")?.headers?.accept, "*/*", "other headers stay");
       assert.equal(byMessage("nested")?.request?.headers[EDGE_SECRET_HEADER], "[Redacted]");
+      for (const name of ["authorization", "cookie"]) {
+        assert.equal(byMessage("top")?.headers?.[name], "[Redacted]", name);
+        assert.equal(byMessage("nested")?.request?.headers[name], "[Redacted]", name);
+      }
       const incoming = byMessage("incoming request")?.req;
       assert.equal(incoming?.clientIp, VISITOR_A);
       assert.equal(incoming?.remoteAddress, egress);

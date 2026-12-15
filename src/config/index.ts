@@ -6,6 +6,7 @@ import type { AjvLike } from "../plugins/ajv-formats.plugin.js";
 import { ajvFormatsPlugin } from "../plugins/ajv-formats.plugin.js";
 
 import { assertDemoIsNotOperator } from "./accounts.js";
+import { checkAnalyticsConfig } from "./analytics.js";
 import type { Config } from "./schema.js";
 import { EnvSchema } from "./schema.js";
 
@@ -23,6 +24,7 @@ declare module "fastify" {
 export function loadConfig(): Config {
   const config = loadEnvKeys<Config>(EnvSchema.properties, EnvSchema.required);
   assertDemoIsNotOperator(config);
+  checkAnalyticsConfig(config);
   return config;
 }
 
