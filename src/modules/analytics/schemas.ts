@@ -110,6 +110,15 @@ export const StatsQuerySchema = {
   },
 } as const;
 
+/** `/stats` filters plus the file format; `csv` is the only one today. */
+export const StatsExportQuerySchema = {
+  ...StatsQuerySchema,
+  properties: {
+    ...StatsQuerySchema.properties,
+    format: { type: "string", enum: ["csv"], default: "csv" },
+  },
+} as const;
+
 export type IncomingEvent = {
   event: string;
   adapter?: string | null;
@@ -132,3 +141,5 @@ export type StatsQueryString = {
   metrics?: string;
   limit?: number;
 };
+
+export type StatsExportQueryString = StatsQueryString & { format?: "csv" };

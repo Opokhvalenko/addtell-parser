@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { after, afterEach, before, describe, type TestContext, test } from "node:test";
+import { after, afterEach, before, beforeEach, describe, type TestContext, test } from "node:test";
 import Fastify, { type FastifyInstance } from "fastify";
 import client from "prom-client";
 import { makeLogger } from "../src/app.js";
@@ -557,5 +557,146 @@ describe("pickStore on Tinybird", () => {
     assert.throws(() => pickStore(app), /TINYBIRD_READ_TOKEN is required/);
     const withToken = { config: { ...config, TINYBIRD_READ_TOKEN: "t" } };
     assert.equal(pickStore(withToken as unknown as FastifyInstance).store.name, "tinybird");
+  });
+});
+
+const exportUrl = (limit: number) =>
+  `/api/analytics/stats/export?from=${today()}&to=${today()}&limit=${limit}`;
+
+/** JSONEachRow, as Tinybird answers a stats query. */
+const rowsAnswer =
+  (rows: ReadonlyArray<Record<string, string | number>>): Answer =>
+  () =>
+    new Response(rows.map((row) => JSON.stringify(row)).join("\n"), { status: HTTP_OK });
+
+describe("/stats/export on Tinybird: shares the cache with /stats, maps failures", () => {
+  let app: FastifyInstance;
+  let cookie: string;
+  before(async () => {
+    // A share no test here can spend: a refused read would pass every "503" test below
+    app = await tinybirdApp({ TINYBIRD_DAILY_STATS_READS: "50" });
+    cookie = await signIn(app, `tb-export-${Date.now()}@example.com`);
+  });
+  beforeEach(() => {
+    sqlCalls = 0;
+    sqlAnswer = EMPTY_RESULT;
+  });
+  after(async () => closeTinybirdApp(app));
+
+  test("exporting the query /stats just loaded reads Tinybird once", async () => {
+    assert.equal((await getAs(app, cookie, statsUrl(31))).statusCode, HTTP_OK);
+    const res = await getAs(app, cookie, exportUrl(31));
+    assert.equal(res.statusCode, HTTP_OK);
+    assert.equal(res.headers["content-type"], "text/csv; charset=utf-8");
+    assert.equal(sqlCalls, 1);
+    assert.equal(app.analyticsReadBudget?.used("stats"), 1);
+  });
+
+  test("rows from Tinybird: a CSV with them, and the row-limit header on a full page", async () => {
+    sqlAnswer = rowsAnswer([
+      { day: today(), count: 3 },
+      { day: "=1+1", count: 1 },
+    ]);
+    const res = await getAs(app, cookie, exportUrl(2));
+    assert.equal(res.statusCode, HTTP_OK);
+    assert.equal(res.body, `\uFEFFday,count\r\n${today()},3\r\n'=1+1,1`);
+    assert.equal(res.headers["x-row-limit-reached"], "true");
+    assert.equal(sqlCalls, 1);
+  });
+
+  test("a failed /stats read kept by the cache fails the same export without a new read", async () => {
+    sqlAnswer = () => new Response("", { status: HTTP_SERVER_ERROR });
+    assert.equal((await getAs(app, cookie, statsUrl(32))).statusCode, 503);
+    const res = await getAs(app, cookie, exportUrl(32));
+    assert.equal(res.statusCode, 503);
+    assert.equal(res.headers["content-disposition"], undefined);
+    assert.equal(sqlCalls, 1);
+  });
+
+  for (const [label, status] of [
+    ["an outage (HTTP 500)", HTTP_SERVER_ERROR],
+    ["Tinybird's own 429", HTTP_TOO_MANY],
+  ] as const) {
+    test(`${label} on the export is a 503 JSON`, async () => {
+      sqlAnswer = () => new Response("", { status });
+      const res = await getAs(app, cookie, exportUrl(status + 1));
+      assert.equal(res.statusCode, 503);
+      assert.deepEqual(res.json(), { error: "Service Unavailable", statusCode: 503 });
+      assert.equal(sqlCalls, 1, "Tinybird was asked: the 503 is its answer, not a spent share");
+    });
+  }
+
+  test("an invalid query is a 400 JSON and reads nothing", async () => {
+    const res = await getAs(
+      app,
+      cookie,
+      `/api/analytics/stats/export?from=${today()}&to=${today()}&format=xlsx`,
+    );
+    assert.equal(res.statusCode, 400);
+    assert.equal(res.json().statusCode, 400);
+    assert.equal(sqlCalls, 0);
+  });
+});
+
+describe("/stats/export on Tinybird: a spent stats share", () => {
+  const SHARE = 2;
+  let app: FastifyInstance;
+  let cookie: string;
+  before(async () => {
+    app = await tinybirdApp({ TINYBIRD_DAILY_STATS_READS: String(SHARE) });
+    cookie = await signIn(app, `tb-export-spent-${Date.now()}@example.com`);
+  });
+  after(async () => closeTinybirdApp(app));
+
+  test("once /stats has spent the share the export is a 503 JSON and reads nothing", async () => {
+    for (let i = 0; i < SHARE; i++) {
+      assert.equal((await getAs(app, cookie, statsUrl(40 + i))).statusCode, HTTP_OK);
+    }
+    assert.equal(app.analyticsReadBudget?.used("stats"), SHARE);
+    sqlCalls = 0;
+    const res = await getAs(app, cookie, exportUrl(99));
+    assert.equal(res.statusCode, 503);
+    assert.deepEqual(res.json(), { error: "Service Unavailable", statusCode: 503 });
+    assert.equal(sqlCalls, 0);
+  });
+});
+
+describe("/stats and /stats/export on Tinybird: one per-client limit", () => {
+  const LIMIT = 3;
+  let app: FastifyInstance;
+  let cookie: string;
+  before(async () => {
+    app = await tinybirdApp({ ANALYTICS_STATS_RATE_LIMIT_MAX: String(LIMIT) });
+    cookie = await signIn(app, `tb-shared-limit-${Date.now()}@example.com`);
+  });
+  after(async () => closeTinybirdApp(app));
+
+  test(`${LIMIT} requests split across both routes, then either one is a 429`, async () => {
+    const ip = "198.51.100.22";
+    assert.equal((await getAs(app, cookie, statsUrl(10), ip)).statusCode, HTTP_OK);
+    assert.equal((await getAs(app, cookie, exportUrl(10), ip)).statusCode, HTTP_OK);
+    assert.equal((await getAs(app, cookie, statsUrl(10), ip)).statusCode, HTTP_OK);
+    const refused = await getAs(app, cookie, exportUrl(10), ip);
+    assert.equal(refused.statusCode, HTTP_TOO_MANY);
+    assert.match(String(refused.headers["retry-after"]), /^\d+$/);
+    assert.equal(refused.headers["content-disposition"], undefined);
+    assert.deepEqual(refused.json(), {
+      error: "Too many stats requests, try again later",
+      statusCode: HTTP_TOO_MANY,
+    });
+    assert.equal((await getAs(app, cookie, statsUrl(10), ip)).statusCode, HTTP_TOO_MANY);
+  });
+
+  test("another client still has its own count", async () => {
+    assert.equal((await getAs(app, cookie, exportUrl(10), "198.51.100.23")).statusCode, HTTP_OK);
+  });
+
+  test("guests are refused before the limit counts them", async () => {
+    const ip = "198.51.100.24";
+    for (let i = 0; i < LIMIT + 2; i++) {
+      const guest = await app.inject({ method: "GET", url: exportUrl(10), remoteAddress: ip });
+      assert.equal(guest.statusCode, HTTP_UNAUTHORIZED);
+    }
+    assert.equal((await getAs(app, cookie, exportUrl(10), ip)).statusCode, HTTP_OK);
   });
 });

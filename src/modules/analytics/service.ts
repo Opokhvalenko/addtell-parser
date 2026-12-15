@@ -23,6 +23,7 @@ import {
   TinybirdRateLimitedError,
   WIN_EVENTS,
 } from "./store.js";
+import { LONE_SURROGATE, REPLACEMENT_CHAR } from "./text.js";
 import type { StatRow } from "./types.js";
 
 const DAY_MS = 86_400_000;
@@ -37,10 +38,6 @@ const LAST_STATS_DAY = "2106-02-06";
 export const MAX_BUFFERED_EVENTS = 5000;
 
 export class InvalidStatsQueryError extends Error {}
-
-/** A UTF-16 surrogate without its pair: not valid text, and not storable as UTF-8. */
-const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
-const REPLACEMENT_CHAR = "\uFFFD";
 
 /**
  * `value` cut to at most `maxBytes` of UTF-8, never inside a character. A lone surrogate is
