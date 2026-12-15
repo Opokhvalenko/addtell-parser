@@ -1,5 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { withTimeout } from "../../utils/with-timeout.js";
+import { createLoadCache } from "./load-cache.js";
+import { ReadBudgetExceededError } from "./read-budget.js";
 import {
   ANALYTICS_EVENTS,
   type IncomingEvent,
@@ -14,15 +16,23 @@ import {
   type AnalyticsStore,
   GROUP_KEYS,
   type GroupKey,
+  isTinybirdAuthFailure,
   METRIC_KEYS,
   type MetricKey,
   type StatsRequest,
+  TinybirdRateLimitedError,
   WIN_EVENTS,
 } from "./store.js";
 import type { StatRow } from "./types.js";
 
 const DAY_MS = 86_400_000;
 const DEFAULT_STATS_LIMIT = 100;
+/**
+ * Days a stats query may name: ClickHouse/Tinybird `DateTime` holds 1970-01-01 to 2106-02-07, and
+ * a date outside would spend a counted read only to fail.
+ */
+const FIRST_STATS_DAY = "1970-01-01";
+const LAST_STATS_DAY = "2106-02-06";
 /** Upper bound of events waiting in memory; beyond it new events are dropped, not queued. */
 export const MAX_BUFFERED_EVENTS = 5000;
 
@@ -82,7 +92,7 @@ export function toRow(e: IncomingEvent, now = new Date()): AnalyticsRow {
   };
 }
 
-export type DropReason = "unknown_event" | "rate" | "stored_cap" | "buffer";
+export type DropReason = "unknown_event" | "rate" | "stored_cap" | "buffer" | "write_failed";
 
 const MINUTE_MS = 60_000;
 /** How often the stored-row count is read again. */
@@ -232,7 +242,13 @@ export function createDropLog(
 export function createReporter(
   app: FastifyInstance,
   store: AnalyticsStore,
-  opts: { batchSize: number; flushMs: number; maxBuffered?: number },
+  opts: {
+    batchSize: number;
+    flushMs: number;
+    maxBuffered?: number;
+    /** Called after each insert with whether it was stored. */
+    onWrite?: (ok: boolean) => void;
+  },
 ) {
   const maxBuffered = opts.maxBuffered ?? MAX_BUFFERED_EVENTS;
   let buf: AnalyticsRow[] = [];
@@ -240,12 +256,41 @@ export function createReporter(
   let flushing: Promise<void> | null = null;
   let dropped = 0;
 
-  async function write(rows: AnalyticsRow[]) {
+  /** A broken callback must not abort the flush and lose the batches after it. */
+  function reportWrite(ok: boolean) {
+    try {
+      opts.onWrite?.(ok);
+    } catch (err) {
+      app.log.error({ err }, "analytics onWrite callback failed");
+    }
+  }
+
+  /** Whether the rows were stored. */
+  async function write(rows: AnalyticsRow[]): Promise<boolean> {
     try {
       await store.insert(rows);
-      app.metrics?.ingestCounter.inc({ source: store.name }, rows.length);
     } catch (err) {
       app.log.error({ err, n: rows.length, store: store.name }, "analytics insert failed, dropped");
+      reportWrite(false);
+      return false;
+    }
+    // After the try: an error here must not report stored rows as a failed insert
+    app.metrics?.ingestCounter.inc({ source: store.name }, rows.length);
+    reportWrite(true);
+    return true;
+  }
+
+  /** Writes batch by batch; after a failed batch, that batch and the rest count as dropped. */
+  async function writeAll(rows: AnalyticsRow[]): Promise<void> {
+    for (let i = 0; i < rows.length; i += opts.batchSize) {
+      if (await write(rows.slice(i, i + opts.batchSize))) continue;
+      const lost = rows.length - i;
+      app.metrics?.droppedCounter.inc({ reason: "write_failed" satisfies DropReason }, lost);
+      const rest = lost - opts.batchSize;
+      if (rest > 0) {
+        app.log.warn({ dropped: rest }, "analytics write failed, rest of the buffer dropped");
+      }
+      return;
     }
   }
 
@@ -264,9 +309,18 @@ export function createReporter(
       app.log.warn({ dropped }, "analytics buffer full, events dropped");
       dropped = 0;
     }
-    flushing = write(rows);
-    await flushing;
-    flushing = null;
+    // One insert per batch: a full buffer in one request could pass the Events API's 10 MB.
+    // After a failed batch the rest is dropped: against a store that is down, each further batch
+    // would wait for its own timeout while shutdown waits for the flush. Never rejects, and is
+    // always cleared, so one thrown callback cannot stop every later flush
+    flushing = writeAll(rows).catch((err: unknown) => {
+      app.log.error({ err }, "analytics flush failed");
+    });
+    try {
+      await flushing;
+    } finally {
+      flushing = null;
+    }
   }
 
   function enqueue(rows: AnalyticsRow[]) {
@@ -301,6 +355,9 @@ export function parseStatsQuery(q: StatsQueryString): StatsRequest {
     !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === raw;
   if (!isReal(from, q.from) || !isReal(to, q.to)) {
     throw new InvalidStatsQueryError("from and to must be real dates (YYYY-MM-DD)");
+  }
+  if (q.from < FIRST_STATS_DAY || q.to > LAST_STATS_DAY) {
+    throw new InvalidStatsQueryError(`Dates must be from ${FIRST_STATS_DAY} to ${LAST_STATS_DAY}`);
   }
   if (from > to) throw new InvalidStatsQueryError("from must not be after to");
   const days = (to.getTime() - from.getTime()) / DAY_MS + 1;
@@ -392,35 +449,83 @@ export function toAudienceSummary(rows: StatRow[], window: SummaryWindow): Audie
 }
 
 /**
- * Reuses one summary for `ttlMs` and for the same UTC day. Concurrent callers share the load in
- * flight; a failed load is not kept, so the next call tries again.
+ * Whether a failed read is worth keeping in a cache. A read the local share refused cost nothing,
+ * and keeping it would only push good results out of the cache; every other failure, Tinybird's
+ * own 429 included, reached Tinybird, so retrying it at once would spend another request.
+ */
+export function isWorthKeeping(err: unknown): boolean {
+  return err instanceof TinybirdRateLimitedError || !(err instanceof ReadBudgetExceededError);
+}
+
+/**
+ * How loud a failed read is logged. A spent budget is expected and can repeat on every request
+ * until UTC midnight: warn. A refused token needs a person: error. Anything else is an outage,
+ * logged at `outage`: warn on Tinybird `/stats`, where an outage is not a bug; error elsewhere.
+ */
+export function readFailureLevel(err: unknown, outage: "warn" | "error"): "warn" | "error" {
+  if (isTinybirdAuthFailure(err)) return "error";
+  if (err instanceof ReadBudgetExceededError) return "warn";
+  return outage;
+}
+
+/** Serving a stale summary is logged at most this often. */
+export const STALE_REPORT_INTERVAL_MS = 60_000;
+
+/**
+ * Reuses one summary for `ttlMs` and for the same UTC day; concurrent callers share the load in
+ * flight. A failed load is kept for `failureTtlMs` (0 = the next call tries again) unless
+ * `keepFailure` says otherwise. On a failed load the last good summary of the same UTC day is
+ * served instead, so a spent read budget or a short outage does not blank the page; yesterday's
+ * summary is never served.
  */
 export function createSummaryCache(
   load: (window: SummaryWindow) => Promise<AudienceSummary>,
-  opts: { ttlMs: number; now?: () => Date },
+  opts: {
+    ttlMs: number;
+    failureTtlMs?: number;
+    keepFailure?: (err: unknown) => boolean;
+    now?: () => Date;
+    onStaleServed?: (err: unknown) => void;
+  },
 ): () => Promise<AudienceSummary> {
   const now = opts.now ?? (() => new Date());
-  let cached: { day: string; expiresAt: number; value: Promise<AudienceSummary> } | undefined;
+  const cache = createLoadCache<AudienceSummary>({
+    ttlMs: opts.ttlMs,
+    failureTtlMs: opts.failureTtlMs ?? 0,
+    ...(opts.keepFailure && { keepFailure: opts.keepFailure }),
+    maxKeys: 1,
+    now: () => now().getTime(),
+  });
+  let lastGood: { day: string; value: AudienceSummary } | undefined;
+  // During an outage every request fails: report at most once per interval, not per request
+  let reportedAt = Number.NEGATIVE_INFINITY;
 
-  return () => {
-    const at = now();
-    const window = summaryWindow(at);
-    if (cached && cached.day === window.toDay && at.getTime() < cached.expiresAt) {
-      return cached.value;
+  return async () => {
+    const window = summaryWindow(now());
+    try {
+      const value = await cache.get(window.toDay, () => load(window));
+      lastGood = { day: window.toDay, value };
+      return value;
+    } catch (err) {
+      if (lastGood?.day !== window.toDay) throw err;
+      const at = now().getTime();
+      if (at - reportedAt >= STALE_REPORT_INTERVAL_MS) {
+        reportedAt = at;
+        opts.onStaleServed?.(err);
+      }
+      return lastGood.value;
     }
-    const value = load(window);
-    // Callers share a load in flight, but at most for the cache time (a hung query must not
-    // block the route for good); after a success the cache time starts again
-    const entry = { day: window.toDay, expiresAt: at.getTime() + opts.ttlMs, value };
-    cached = entry;
-    value.then(
-      () => {
-        entry.expiresAt = now().getTime() + opts.ttlMs;
-      },
-      () => {
-        if (cached === entry) cached = undefined;
-      },
-    );
-    return value;
   };
+}
+
+/** The cache key of a stats request: equal requests give equal keys. */
+export function statsCacheKey(q: StatsRequest): string {
+  return JSON.stringify([
+    q.from.toISOString(),
+    q.toExclusive.toISOString(),
+    q.groupBy,
+    q.metrics,
+    q.limit,
+    q.events ?? null,
+  ]);
 }

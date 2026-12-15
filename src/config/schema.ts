@@ -40,8 +40,12 @@ export const EnvSchema = {
     // Set by Render to the deployed commit; `/health` shows its short form as `version`
     RENDER_GIT_COMMIT: { type: "string", pattern: "^([0-9a-f]{7,40})?$" },
 
-    /** Where ad analytics events go; ClickHouse needs the CLICKHOUSE_* settings below. */
-    ANALYTICS_STORE: { type: "string", enum: ["mongo", "clickhouse"], default: "mongo" },
+    /** Where ad analytics events go; ClickHouse and Tinybird need their settings below. */
+    ANALYTICS_STORE: {
+      type: "string",
+      enum: ["mongo", "clickhouse", "tinybird"],
+      default: "mongo",
+    },
     // Mongo store: events expire after this many days (8 = the 7-day summary window + 1 day for
     // the TTL monitor). At most 30: the stored cap below is sized for a short retention
     ANALYTICS_RETENTION_DAYS: { type: "integer", minimum: 1, maximum: 30, default: 8 },
@@ -59,6 +63,26 @@ export const EnvSchema = {
     ANALYTICS_FLUSH_MS: { type: "integer", minimum: 100, default: 1000 },
     // How long the public audience summary is reused before the store is read again (0 = never)
     ANALYTICS_SUMMARY_CACHE_MS: { type: "integer", minimum: 0, maximum: 3600000, default: 60000 },
+    // How long a `/stats` answer is reused for the same query (0 = never)
+    ANALYTICS_STATS_CACHE_MS: { type: "integer", minimum: 0, maximum: 3600000, default: 60000 },
+    // `/stats` requests per minute per client on the Tinybird store (each miss is a counted read)
+    ANALYTICS_STATS_RATE_LIMIT_MAX: { type: "integer", minimum: 1, maximum: 1000, default: 20 },
+
+    // Tinybird store: writes go to the Events API, reads to the ClickHouse interface. The start
+    // fails without both tokens, on a URL with credentials, or on limits checkAnalyticsConfig
+    // rejects (src/config/analytics.ts)
+    TINYBIRD_API_URL: { $ref: "#/$defs/url", default: "https://api.tinybird.co" },
+    TINYBIRD_SQL_URL: { $ref: "#/$defs/url", default: "https://clickhouse.tinybird.co" },
+    TINYBIRD_DATASOURCE: {
+      type: "string",
+      pattern: "^[A-Za-z_][A-Za-z0-9_]{0,63}$",
+      default: "analytics_events",
+    },
+    TINYBIRD_APPEND_TOKEN: { type: "string" },
+    TINYBIRD_READ_TOKEN: { type: "string" },
+    // Reads a day for the public summary and for `/stats`, each refused (503) once spent
+    TINYBIRD_DAILY_SUMMARY_READS: { type: "integer", minimum: 0, maximum: 1000, default: 300 },
+    TINYBIRD_DAILY_STATS_READS: { type: "integer", minimum: 0, maximum: 1000, default: 300 },
 
     CLICKHOUSE_SKIP_DDL: { type: "string", default: "true" },
     CLICKHOUSE_URL: { type: "string", default: "http://127.0.0.1:8123" },

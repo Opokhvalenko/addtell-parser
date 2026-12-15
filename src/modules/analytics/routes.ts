@@ -1,6 +1,13 @@
 import type { FastifyInstance } from "fastify";
 import fp from "fastify-plugin";
+import {
+  STATS_CACHE_MAX_KEYS,
+  TINYBIRD_FAILURE_CACHE_MS,
+  TINYBIRD_MIN_SUMMARY_CACHE_MS,
+} from "../../config/analytics.js";
 import { analyticsEventTtl, ensureTtlIndex } from "../../utils/mongo-ttl.js";
+import { createLoadCache } from "./load-cache.js";
+import { createReadBudget, type ReadBudget, ReadBudgetExceededError } from "./read-budget.js";
 import {
   EVENTS_BODY_LIMIT_BYTES,
   EventsBodySchema,
@@ -17,37 +24,74 @@ import {
   createSummaryCache,
   InvalidStatsQueryError,
   isAnalyticsEvent,
+  isWorthKeeping,
   parseStatsQuery,
+  readFailureLevel,
+  statsCacheKey,
   summaryStatsRequest,
   toAudienceSummary,
   toRow,
 } from "./service.js";
-import { type AnalyticsStore, clickhouseStore, mongoStore } from "./store.js";
+import { type AnalyticsStore, clickhouseStore, mongoStore, tinybirdStore } from "./store.js";
+import { createWriteHealth } from "./write-health.js";
 
 /**
  * Per client IP. The frontend flushes up to 50 events every 1.5 s (40 requests/min per tab), but
  * a full queue is sent at once, retries count again, and several tabs share one address; a
  * beacon on page hide cannot see a 429, so those events would be lost. 120 = three tabs.
  */
-const EVENTS_RATE_LIMIT = { max: 120, timeWindow: "1 minute" };
+const RATE_WINDOW = "1 minute";
+const STATS_UNAVAILABLE = "Stats are temporarily unavailable";
+const EVENTS_RATE_LIMIT = { max: 120, timeWindow: RATE_WINDOW };
 /** Per client IP. The cache, not this limit, bounds the database load. */
-const SUMMARY_RATE_LIMIT = { max: 60, timeWindow: "1 minute" };
+const SUMMARY_RATE_LIMIT = { max: 60, timeWindow: RATE_WINDOW };
 
-function pickStore(app: FastifyInstance): AnalyticsStore {
-  if (app.config.ANALYTICS_STORE === "clickhouse") {
-    if (app.clickhouse) return clickhouseStore(app, app.clickhouse);
+/** The start-up check (`checkAnalyticsConfig`) has already refused a blank token. */
+function requiredToken(name: string, value: string | undefined): string {
+  if (!value?.trim()) throw new Error(`${name} is required when ANALYTICS_STORE=tinybird`);
+  return value;
+}
+
+type PickedStore = { store: AnalyticsStore; readBudget?: ReadBudget };
+
+/** Tinybird never falls back to MongoDB: a missing setting stops the start instead. */
+export function pickStore(app: FastifyInstance): PickedStore {
+  const { config } = app;
+  if (config.ANALYTICS_STORE === "tinybird") {
+    const budget = createReadBudget({
+      summary: config.TINYBIRD_DAILY_SUMMARY_READS,
+      stats: config.TINYBIRD_DAILY_STATS_READS,
+    });
+    const store = tinybirdStore(
+      {
+        apiUrl: config.TINYBIRD_API_URL,
+        sqlUrl: config.TINYBIRD_SQL_URL,
+        datasource: config.TINYBIRD_DATASOURCE,
+        appendToken: requiredToken("TINYBIRD_APPEND_TOKEN", config.TINYBIRD_APPEND_TOKEN),
+        readToken: requiredToken("TINYBIRD_READ_TOKEN", config.TINYBIRD_READ_TOKEN),
+      },
+      budget,
+    );
+    return { store, readBudget: budget };
+  }
+  if (config.ANALYTICS_STORE === "clickhouse") {
+    if (app.clickhouse) return { store: clickhouseStore(app, app.clickhouse) };
     app.log.warn("ANALYTICS_STORE=clickhouse but no ClickHouse client, using MongoDB");
   }
-  return mongoStore(app);
+  return { store: mongoStore(app) };
 }
 
 export default fp(
   async function analyticsRoutes(app: FastifyInstance) {
-    const store = pickStore(app);
+    const { store, readBudget } = pickStore(app);
+    const writeHealth = store.name === "tinybird" ? createWriteHealth() : undefined;
     const reporter = createReporter(app, store, {
       batchSize: app.config.ANALYTICS_BATCH_SIZE,
       flushMs: app.config.ANALYTICS_FLUSH_MS,
+      ...(writeHealth && { onWrite: (ok: boolean) => writeHealth.record(ok) }),
     });
+    if (writeHealth) app.decorate("analyticsWriteHealth", writeHealth);
+    if (readBudget) app.decorate("analyticsReadBudget", readBudget);
     app.addHook("onClose", async () => reporter.flush());
     const recordDropped = createDropLog(app);
     const budget = createIngestBudget({
@@ -79,6 +123,19 @@ export default fp(
       });
     }
     app.log.info({ store: store.name }, "analytics store");
+    const onTinybird = store.name === "tinybird";
+    // Only a counted store keeps failures: on MongoDB/ClickHouse the next request tries again
+    const failureTtlMs = onTinybird ? TINYBIRD_FAILURE_CACHE_MS : 0;
+    const statsCache = createLoadCache<Awaited<ReturnType<AnalyticsStore["stats"]>>>({
+      ttlMs: app.config.ANALYTICS_STATS_CACHE_MS,
+      failureTtlMs,
+      keepFailure: isWorthKeeping,
+      maxKeys: STATS_CACHE_MAX_KEYS,
+    });
+    // Each Tinybird read counts against the daily limit: one per client per few seconds at most
+    const statsRateLimit = onTinybird
+      ? { max: app.config.ANALYTICS_STATS_RATE_LIMIT_MAX, timeWindow: RATE_WINDOW }
+      : undefined;
 
     app.get("/api/analytics/health", { config: { public: true, rateLimit: false } }, async () => ({
       status: "ok",
@@ -88,21 +145,42 @@ export default fp(
     // public and unsigned, so these are demo-traffic numbers, not audited ones
     app.get<{ Querystring: StatsQueryString }>(
       "/api/analytics/stats",
-      { schema: { querystring: StatsQuerySchema } },
+      {
+        schema: { querystring: StatsQuerySchema },
+        ...(statsRateLimit && { config: { rateLimit: statsRateLimit } }),
+      },
       async (req) => {
         try {
-          return await store.stats(parseStatsQuery(req.query));
+          const query = parseStatsQuery(req.query);
+          return await statsCache.get(statsCacheKey(query), () => store.stats(query, "stats"));
         } catch (error) {
           if (error instanceof InvalidStatsQueryError)
             throw app.httpErrors.badRequest(error.message);
+          // On Tinybird a failed read is an outage or a spent budget, not a bug: 503, reason logged
+          if (error instanceof ReadBudgetExceededError || onTinybird) {
+            req.log[readFailureLevel(error, "warn")](
+              { err: error },
+              "analytics: stats unavailable",
+            );
+            throw app.httpErrors.serviceUnavailable(STATS_UNAVAILABLE);
+          }
           throw error;
         }
       },
     );
 
     const audienceSummary = createSummaryCache(
-      async (window) => toAudienceSummary(await store.stats(summaryStatsRequest(window)), window),
-      { ttlMs: app.config.ANALYTICS_SUMMARY_CACHE_MS },
+      async (window) =>
+        toAudienceSummary(await store.stats(summaryStatsRequest(window), "summary"), window),
+      {
+        ttlMs: onTinybird
+          ? Math.max(app.config.ANALYTICS_SUMMARY_CACHE_MS, TINYBIRD_MIN_SUMMARY_CACHE_MS)
+          : app.config.ANALYTICS_SUMMARY_CACHE_MS,
+        failureTtlMs,
+        keepFailure: isWorthKeeping,
+        onStaleServed: (err) =>
+          app.log.warn({ err }, "analytics: summary failed, serving today's last good one"),
+      },
     );
 
     // Public: totals of the last SUMMARY_WINDOW_DAYS days for the Advertise page (no per-visitor
@@ -125,7 +203,7 @@ export default fp(
         try {
           return await audienceSummary();
         } catch (err) {
-          app.log.error({ err }, "analytics: summary failed");
+          app.log[readFailureLevel(err, "error")]({ err }, "analytics: summary failed");
           throw app.httpErrors.serviceUnavailable("Summary unavailable");
         }
       },

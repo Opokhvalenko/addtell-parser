@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { after, before, beforeEach, describe, test } from "node:test";
+import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import type { FastifyInstance } from "fastify";
 import {
   type AudienceSummary,
@@ -100,17 +100,6 @@ describe("audience summary route", () => {
     assert.equal(body.to, w.toDay);
   });
 
-  test("a malformed count from the store is a 503, not zero", async () => {
-    const restore = stubQuery(app.prisma.analyticsEvent, "aggregateRaw", () =>
-      Promise.resolve([{ event: "pageLoad", count: { $numberLong: "5" }, wins: 0 }]),
-    );
-    try {
-      assert.equal((await summary()).statusCode, 503);
-    } finally {
-      restore();
-    }
-  });
-
   test("made-up event names cannot push the real ones out of the totals", async () => {
     // The ingest route is public: anyone can store events with any name
     const decoys = Array.from({ length: DECOY_EVENTS }, (_, i) => `a${String(i).padStart(3, "0")}`);
@@ -123,6 +112,38 @@ describe("audience summary route", () => {
   test("any query parameter is a 400", async () => {
     for (const query of ["?days=365", "?from=2020-01-01", "?x"]) {
       assert.equal((await summary(query)).statusCode, 400, query);
+    }
+  });
+
+  test(`more than ${SUMMARY_RATE_LIMIT} requests a minute from one address get 429`, async () => {
+    const ip = "198.51.100.99";
+    for (let i = 0; i < SUMMARY_RATE_LIMIT; i++) {
+      assert.equal((await summary("", ip)).statusCode, 200, `request ${i + 1}`);
+    }
+    assert.equal((await summary("", ip)).statusCode, 429);
+  });
+});
+
+/**
+ * The route serves today's last good summary when a load fails, so these start from an app that
+ * has not served one yet.
+ */
+describe("audience summary route with no good summary yet today", () => {
+  beforeEach(async () => {
+    app = await createTestAppWithEnv({ ANALYTICS_SUMMARY_CACHE_MS: "0" });
+  });
+  afterEach(async () => {
+    await closeTestApp(app);
+  });
+
+  test("a malformed count from the store is a 503, not zero", async () => {
+    const restore = stubQuery(app.prisma.analyticsEvent, "aggregateRaw", () =>
+      Promise.resolve([{ event: "pageLoad", count: { $numberLong: "5" }, wins: 0 }]),
+    );
+    try {
+      assert.equal((await summary()).statusCode, 503);
+    } finally {
+      restore();
     }
   });
 
@@ -139,13 +160,29 @@ describe("audience summary route", () => {
       restore();
     }
   });
+});
 
-  test(`more than ${SUMMARY_RATE_LIMIT} requests a minute from one address get 429`, async () => {
-    const ip = "198.51.100.99";
-    for (let i = 0; i < SUMMARY_RATE_LIMIT; i++) {
-      assert.equal((await summary("", ip)).statusCode, 200, `request ${i + 1}`);
+describe("audience summary route after a good summary today", () => {
+  before(async () => {
+    app = await createTestAppWithEnv({ ANALYTICS_SUMMARY_CACHE_MS: "0" });
+  });
+  after(async () => {
+    await closeTestApp(app);
+  });
+
+  test("a failed load serves the last good summary", async () => {
+    const good = await summary();
+    assert.equal(good.statusCode, 200);
+    const restore = stubQuery(app.prisma.analyticsEvent, "aggregateRaw", () =>
+      Promise.reject(new Error("down")),
+    );
+    try {
+      const res = await summary();
+      assert.equal(res.statusCode, 200);
+      assert.deepEqual(res.json(), good.json());
+    } finally {
+      restore();
     }
-    assert.equal((await summary("", ip)).statusCode, 429);
   });
 });
 
@@ -270,6 +307,81 @@ describe("createSummaryCache", () => {
     now = new Date("2026-12-13T10:01:01Z");
     await get();
     assert.equal(loads, 2);
+  });
+
+  /** Succeeds on the loads listed in `good` (1-based), fails on the others. */
+  function flaky(good: number[], clock: () => Date, extra: { failureTtlMs?: number } = {}) {
+    let loads = 0;
+    const stale: unknown[] = [];
+    const get = createSummaryCache(
+      async (window) => {
+        loads += 1;
+        if (!good.includes(loads)) throw new Error(`down ${loads}`);
+        return { ...value(window.toDay), pageViews: loads };
+      },
+      { ttlMs: 60_000, now: clock, onStaleServed: (err) => stale.push(err), ...extra },
+    );
+    return { get, loads: () => loads, stale };
+  }
+
+  test("a failed load after the cache time serves today's last good summary", async () => {
+    let now = new Date("2026-12-13T10:00:00Z");
+    const c = flaky([1], () => now);
+    assert.equal((await c.get()).pageViews, 1);
+    now = new Date("2026-12-13T10:05:00Z");
+    assert.equal((await c.get()).pageViews, 1);
+    assert.equal(c.loads(), 2);
+    assert.equal(c.stale.length, 1);
+  });
+
+  test("yesterday's good summary is never served on a new day", async () => {
+    let now = new Date("2026-12-13T23:59:00Z");
+    const c = flaky([1], () => now);
+    await c.get();
+    now = new Date("2026-12-14T00:01:00Z");
+    await assert.rejects(c.get(), /down 2/);
+  });
+
+  test("with no good summary yet the failure reaches the caller", async () => {
+    const c = flaky([], () => new Date("2026-12-13T10:00:00Z"));
+    await assert.rejects(c.get(), /down 1/);
+    assert.equal(c.stale.length, 0);
+  });
+
+  test("a kept failure is not loaded again, and serving it is reported once a minute", async () => {
+    let now = new Date("2026-12-13T10:00:00Z");
+    const c = flaky([1, 3], () => now, { failureTtlMs: 60_000 });
+    await c.get();
+    now = new Date("2026-12-13T10:01:00Z");
+    for (let i = 0; i < 3; i++) assert.equal((await c.get()).pageViews, 1);
+    assert.equal(c.loads(), 2);
+    assert.equal(c.stale.length, 1);
+    now = new Date("2026-12-13T10:02:00Z");
+    assert.equal((await c.get()).pageViews, 3);
+  });
+
+  test("failures that are not kept are still reported at most once a minute", async () => {
+    let now = new Date("2026-12-13T10:00:00Z");
+    const c = flaky([1], () => now);
+    await c.get();
+    now = new Date("2026-12-13T10:01:00Z");
+    for (let i = 0; i < 3; i++) await c.get();
+    assert.equal(c.loads(), 4);
+    assert.equal(c.stale.length, 1);
+    now = new Date("2026-12-13T10:02:00Z");
+    await c.get();
+    assert.equal(c.stale.length, 2);
+  });
+
+  test("a kept failure from yesterday is not served on a new day", async () => {
+    let now = new Date("2026-12-13T23:58:00Z");
+    const c = flaky([1, 3], () => now, { failureTtlMs: 60_000 });
+    await c.get();
+    now = new Date("2026-12-13T23:59:30Z");
+    await c.get(); // load 2 fails and is kept until 00:00:30; today's good one is served
+    now = new Date("2026-12-14T00:00:01Z");
+    assert.equal((await c.get()).to, "2026-12-14");
+    assert.equal(c.loads(), 3);
   });
 });
 

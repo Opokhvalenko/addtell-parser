@@ -7,3 +7,7 @@ docker-compose.yml
 *.log
 .env
 .env.*
+# Tinybird: the CLI login file holds the admin token; datafiles are not needed at runtime
+.tinyb
+tinybird
+tinybird.config.json

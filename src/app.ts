@@ -41,8 +41,16 @@ function serializeRequest(request: FastifyRequest): Record<string, string | numb
   };
 }
 
-/** No log line ever carries the edge secret, even one that logs request headers on purpose. */
-const LOG_REDACT_PATHS = [`headers["${EDGE_SECRET_HEADER}"]`, `*.headers["${EDGE_SECRET_HEADER}"]`];
+/**
+ * Headers that carry a secret: the edge secret, a bearer token (the metrics scrape; Tinybird
+ * calls if an error ever carried its request) and the session cookie. No log line ever prints
+ * them, even one that logs request headers on purpose.
+ */
+const SECRET_HEADERS = [EDGE_SECRET_HEADER, "authorization", "cookie"];
+const LOG_REDACT_PATHS = SECRET_HEADERS.flatMap((name) => [
+  `headers["${name}"]`,
+  `*.headers["${name}"]`,
+]);
 
 export function makeLogger(usePretty: boolean, level: Config["LOG_LEVEL"] = "info") {
   const shared = { level, redact: LOG_REDACT_PATHS, serializers: { req: serializeRequest } };
