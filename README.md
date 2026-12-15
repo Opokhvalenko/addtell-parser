@@ -22,7 +22,7 @@ Backend service for a news platform with programmatic ad serving, real-time anal
 - **Header Bidding Support** — bid/win endpoints for Prebid.js integration
 - **Analytics Pipeline** — validated, rate-limited event ingestion → bounded in-memory batching → MongoDB (8-day TTL, capped row count), ClickHouse or Tinybird → aggregated stats for signed-in users, CSV export and per-user saved views (slice templates)
 - **Auth System** — Argon2 password hashing, JWT in HttpOnly signed cookies, role-based route guards
-- **OpenTelemetry** — distributed tracing, HTTP/DB metrics, structured logging with correlation IDs
+- **OpenTelemetry** — traces (HTTP requests with their Prisma queries), request metrics, Pino logs with trace ids; production sends them to Grafana Cloud with personal data stripped (see Observability)
 - **Security** — CSP, HSTS, X-Frame-Options, rate limiting, input validation (Zod)
 - **SSR Pages** — server-rendered ad creation form with Tailwind CSS
 
@@ -73,7 +73,7 @@ DEMO_ACCOUNT_EMAIL=demo@example.com
 # Pages that may embed /create-lineitem (default 'self': the site embeds it through its own domain)
 FRAME_ANCESTORS='self'
 # OpenTelemetry: nothing is exported unless one of the standard variables is set, e.g.
-# OTEL_EXPORTER_OTLP_ENDPOINT=https://collector.example:4318 (or OTEL_TRACES_EXPORTER=console locally)
+# OTEL_EXPORTER_OTLP_ENDPOINT=https://collector.example/otlp (or OTEL_TRACES_EXPORTER=console locally)
 ```
 
 See `.env.example` for all available options.
@@ -162,6 +162,44 @@ The live site stores analytics in [Tinybird](https://www.tinybird.co) (free plan
 Variables (names only; values live in Render): `ANALYTICS_STORE=tinybird`, `TINYBIRD_APPEND_TOKEN`, `TINYBIRD_READ_TOKEN`, optional `TINYBIRD_API_URL`, `TINYBIRD_SQL_URL` (https only, no credentials, query or fragment), `TINYBIRD_DATASOURCE`, the two read shares, `ANALYTICS_STATS_CACHE_MS`, `ANALYTICS_STATS_RATE_LIMIT_MAX`.
 
 Deploy the datasource (`tinybird/datasources/analytics_events.datasource`) with the [`tb` CLI](https://www.tinybird.co/docs/forward) after `tb login`: `npm run tb:check`, then `npm run tb:deploy`. The deploy creates the `adtell_api_append` and `adtell_api_read` tokens. **Rollback:** set `ANALYTICS_STORE=mongo` on Render; events written to Tinybird stay there until the TTL removes them.
+
+## Observability
+
+OpenTelemetry starts first in `src/index.ts` (before the app's modules load) and only when one
+of the standard variables is set; tests, CI and a plain `npm run dev` export nothing.
+
+| Signal | What | Where in production |
+|---|---|---|
+| Traces | One span per HTTP request, named `METHOD /route`, with its Prisma queries and outgoing calls (Tinybird, feeds) as children | Grafana Cloud Tempo |
+| Logs | Pino lines with `trace_id` / `span_id` | Grafana Cloud Loki (and Render's log) |
+| Metrics | `http_requests_total`, `http_request_duration_ms` (by method, route pattern, status), `memory_usage_bytes` | Grafana Cloud (Prometheus) |
+
+**Not exported:** query strings (in spans and in every logged URL), IP addresses and ports,
+headers and cookies, user agents, database queries and their values, error messages that quote
+values, URLs or addresses (only the error class and the call sites stay, also for messages logged
+as plain strings), the path of outgoing calls (only scheme and host: the URL may be one a user
+chose), host, OS and process details of the server, spans of health checks (`/health`,
+`/api/health`) and of `/metrics`, traces of queries outside a request (startup, cron). Email and IP
+addresses (`name@domain.tld`) quoted in any other log string are replaced too; such strings are cut
+to 2048 characters first. Field names are not rewritten. The rules live in
+`src/telemetry/sanitize.ts` and run in front of every exporter. File system calls are not traced.
+Outgoing calls carry a W3C `traceparent` header (a random trace id, nothing else), feed hosts
+included. A span is marked failed only when the client gets a 5xx (a 409 conflict is not).
+
+Health checks also write no access line to Render's log: the route logs at `warn`, so a failed
+check still shows. `/metrics` exists only with `METRICS_TOKEN` (off in production); a scrape
+writes access lines and log records like any request. Render's own log keeps the full lines otherwise (with the client IP, without
+the query string).
+
+Production settings (Render, values never in git): `OTEL_EXPORTER_OTLP_ENDPOINT`,
+`OTEL_EXPORTER_OTLP_HEADERS` (a write-only token), `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`
+(traces and logs always use http/protobuf; this one sets it for metrics),
+`OTEL_SERVICE_NAME`, `OTEL_EXPORTER_OTLP_TIMEOUT` (below the 4 s telemetry share of the shutdown),
+`OTEL_METRIC_EXPORT_INTERVAL`. Exporters per signal: `otlp`, `console` or `none`
+(`OTEL_TRACES_EXPORTER`, `OTEL_LOGS_EXPORTER`); a per-signal endpoint
+(`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` etc.) also turns its signal on. To see spans locally, run with
+`OTEL_TRACES_EXPORTER=console OTEL_LOGS_EXPORTER=console OTEL_METRICS_EXPORTER=none`.
+To switch the export off in production, remove `OTEL_EXPORTER_OTLP_ENDPOINT` and redeploy.
 
 ## Docker
 

@@ -1,5 +1,3 @@
-import "./telemetry/index.js";
-
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,6 +10,7 @@ import Fastify, {
 } from "fastify";
 import configPlugin, { loadConfig } from "./config/index.js";
 import type { Config } from "./config/schema.js";
+import { pathOf } from "./telemetry/labels.js";
 import { EDGE_SECRET_HEADER } from "./utils/client-ip.js";
 import { forwardedShape } from "./utils/forwarded-shape.js";
 import { isPublicAddress } from "./utils/safe-fetch.js";
@@ -23,7 +22,8 @@ export type AppOptions = Partial<FastifyServerOptions>;
 /**
  * Fastify's request log fields plus `clientIp`: `remoteAddress` is Render's internal hop, the
  * same for every request; `clientIp` is the address rate limits count (`client-ip.ts`).
- * `forwardedShape` shows the forwarding headers as address classes, never addresses.
+ * `forwardedShape` shows the forwarding headers as address classes, never addresses. The URL
+ * goes without its query string: queries may carry tokens or personal data (`?url=`, `?email=`).
  */
 function serializeRequest(request: FastifyRequest): Record<string, string | number> {
   // The type says a socket is always there; Fastify's own serializer still guards it
@@ -31,7 +31,7 @@ function serializeRequest(request: FastifyRequest): Record<string, string | numb
   const version = request.headers["accept-version"];
   return {
     method: request.method,
-    url: request.url,
+    url: pathOf(request.url),
     ...(typeof version === "string" ? { version } : {}),
     host: request.host,
     remoteAddress: request.ip,

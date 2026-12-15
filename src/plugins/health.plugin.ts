@@ -1,6 +1,8 @@
 import type { ClickHouseClient } from "@clickhouse/client";
+import { context } from "@opentelemetry/api";
+import { suppressTracing } from "@opentelemetry/core";
 import type { PrismaClient } from "@prisma/client";
-import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest, LogLevel } from "fastify";
 import fp from "fastify-plugin";
 import { deployedVersion } from "../config/version.js";
 
@@ -60,6 +62,31 @@ function tinybirdWrites(app: FastifyInstance): { ok: boolean; error?: string } {
   return { ok: true };
 }
 
+/** Pino's levels, least to most strict. */
+const LOG_LEVEL_ORDER: readonly LogLevel[] = [
+  "trace",
+  "debug",
+  "info",
+  "warn",
+  "error",
+  "fatal",
+  "silent",
+];
+const HEALTH_LOG_LEVEL: LogLevel = "warn";
+const rank = (level: LogLevel): number => LOG_LEVEL_ORDER.indexOf(level);
+
+/**
+ * Public, no rate limit (the platform checks every few seconds). Log level "warn": no access log
+ * line per check, while a failed check (`req.log.warn`) is still logged. A route level replaces
+ * the app's, so an app set stricter ("error", "silent") keeps its own: never louder than the app.
+ */
+export function healthRouteOptions(appLevel: string) {
+  const app = LOG_LEVEL_ORDER.find((level) => level === appLevel);
+  const stricter = app !== undefined && rank(app) > rank(HEALTH_LOG_LEVEL);
+  const logLevel: LogLevel = stricter ? app : HEALTH_LOG_LEVEL;
+  return { config: { public: true, rateLimit: false as const }, logLevel };
+}
+
 /* plugin */
 export default fp(
   async (app) => {
@@ -95,7 +122,8 @@ export default fp(
     }
 
     const handler = async (req: FastifyRequest, reply: FastifyReply) => {
-      const res = await probe();
+      // The DB ping every few seconds is not a trace worth keeping (the http span is ignored too)
+      const res = await context.with(suppressTracing(context.active()), probe);
       const failures = Object.entries(res.checks).filter(([, check]) => !check.ok);
       if (failures.length > 0) req.log.warn({ failures }, "health check failed");
       // Public endpoint: report only up/down, error texts (hosts, drivers) go to the logs
@@ -105,9 +133,9 @@ export default fp(
       reply.code(res.status === "down" ? 503 : 200).send({ ...res, checks });
     };
 
-    const routeOpts = { config: { public: true, rateLimit: false } } as const;
-    app.get("/health", routeOpts, handler);
-    app.get("/api/health", routeOpts, handler);
+    const options = healthRouteOptions(app.log.level);
+    app.get("/health", options, handler);
+    app.get("/api/health", options, handler);
   },
   { name: "health" },
 );
