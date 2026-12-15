@@ -476,7 +476,7 @@ describe("request log", () => {
       const egress = "76.76.21.200";
       const res = await logged.inject({
         method: "GET",
-        url: "/logs-headers",
+        url: "/logs-headers?token=s3cr3t&email=a%40b.c",
         remoteAddress: egress,
         headers: {
           [EDGE_SECRET_HEADER]: EDGE_SECRET,
@@ -512,7 +512,7 @@ describe("request log", () => {
       const incoming = byMessage("incoming request")?.req;
       assert.equal(incoming?.clientIp, VISITOR_A);
       assert.equal(incoming?.remoteAddress, egress);
-      assert.equal(incoming?.url, "/logs-headers");
+      assert.equal(incoming?.url, "/logs-headers", "the query string is never logged");
       assert.equal(
         incoming?.forwardedShape,
         "xff=pub,pub,pub,ll,p10,pub* peer=pub=ip edge=1 cfray=0 vid=0 proto=-",

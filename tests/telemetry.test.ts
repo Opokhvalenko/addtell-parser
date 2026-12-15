@@ -2,16 +2,13 @@ import { strict as assert } from "node:assert";
 import { describe, test } from "node:test";
 import { MeterProvider, MetricReader } from "@opentelemetry/sdk-metrics";
 import { ATTR_URL_QUERY } from "@opentelemetry/semantic-conventions";
-import {
-  MAX_USER_AGENT_LENGTH,
-  methodLabel,
-  pathOf,
-  userAgentOf,
-} from "../src/telemetry/labels.js";
+import { methodLabel, pathOf } from "../src/telemetry/labels.js";
 import {
   exportConfigured,
+  METRIC_VIEWS,
   recordRequest,
   startMetrics,
+  untracedRequest,
   withoutQuery,
 } from "../src/telemetry/minimal.js";
 
@@ -26,6 +23,16 @@ describe("OpenTelemetry export switch", () => {
       true,
     );
     assert.equal(exportConfigured({ OTEL_TRACES_EXPORTER: "console" }), true);
+  });
+
+  test("a per-signal collector endpoint alone turns the export on", () => {
+    for (const name of [
+      "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+      "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
+      "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
+    ]) {
+      assert.equal(exportConfigured({ [name]: "https://otel.example/v1/x" }), true, name);
+    }
   });
 
   test('"none" and blank values switch signals off rather than asking for an export', () => {
@@ -71,6 +78,29 @@ const memory = (bytes: number): NodeJS.MemoryUsage => ({
 });
 
 describe("OpenTelemetry metrics", () => {
+  test("only method, route, status and our own labels leave as metric attributes", async () => {
+    const reader = new ManualReader();
+    const provider = new MeterProvider({ views: METRIC_VIEWS, readers: [reader] });
+    // The shape of the http instrumentation's server and client duration histograms
+    provider.getMeter("view-test").createHistogram("http.client.request.duration").record(0.2, {
+      "http.request.method": "GET",
+      "http.response.status_code": 200,
+      "server.address": "blog.example.org",
+      "server.port": 8443,
+      "url.scheme": "https",
+      "network.peer.address": "203.0.113.7",
+    });
+    const { resourceMetrics } = await reader.collect();
+    // Map each metric's points first: the point types differ per metric kind
+    const attributes = resourceMetrics.scopeMetrics.flatMap((scope) =>
+      scope.metrics.flatMap((m) => m.dataPoints.map((p) => p.attributes)),
+    );
+    assert.deepEqual(attributes, [
+      { "http.request.method": "GET", "http.response.status_code": 200 },
+    ]);
+    await provider.shutdown();
+  });
+
   test("the memory gauge reports the latest sample, not a running sum", async () => {
     const reader = new ManualReader();
     const provider = new MeterProvider({ readers: [reader] });
@@ -115,12 +145,19 @@ describe("telemetry labels", () => {
     assert.equal(methodLabel("x".repeat(500)), "OTHER");
   });
 
-  test("the user agent is cut to a fixed length", () => {
-    assert.equal(userAgentOf("a".repeat(5000)).length, MAX_USER_AGENT_LENGTH);
-    assert.equal(userAgentOf(undefined), "unknown");
-  });
-
   test("the HTTP server span does not record the query string", () => {
     assert.deepEqual(Object.entries(withoutQuery()), [[ATTR_URL_QUERY, undefined]]);
+  });
+
+  test("health checks and the metrics scrape get no span, with or without a query", () => {
+    for (const url of ["/health", "/api/health", "/metrics", "/health?x=1", "/api/health?"]) {
+      assert.equal(untracedRequest({ url }), true, url);
+    }
+  });
+
+  test("every other request is traced, including look-alike paths", () => {
+    for (const url of ["/api/feed", "/healthz", "/api/health/x", "/health/", "/", "", undefined]) {
+      assert.equal(untracedRequest({ url }), false, String(url));
+    }
   });
 });

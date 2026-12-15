@@ -1,4 +1,7 @@
 import { lookup as dnsLookup, type LookupAddress } from "node:dns";
+// Default imports on purpose: OpenTelemetry's http instrumentation replaces `request` and `get`
+// on the module object (when a CommonJS module first requires http: Fastify does at start), so
+// `http.request(...)` read at call time is traced; a named import would keep the original
 import http, { type IncomingMessage } from "node:http";
 import https from "node:https";
 import { BlockList, isIP } from "node:net";

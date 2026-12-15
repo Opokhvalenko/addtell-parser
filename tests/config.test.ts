@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { execFile, spawn } from "node:child_process";
+import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -11,12 +11,16 @@ import { serverOptions } from "../src/app.js";
 import { loadConfig } from "../src/config/index.js";
 import { EnvSchema } from "../src/config/schema.js";
 import { analyticsEventTtl, impressionTtl, ttlIndexSpecs } from "../src/utils/mongo-ttl.js";
+import { stopAfterStart } from "./fixtures/server-process.js";
 import { closeTestApp, createTestApp, createTestAppWithEnv } from "./setup.js";
 
 const run = promisify(execFile);
 const BACKEND_ROOT = join(import.meta.dirname, "..");
 const COMMIT = "0123456789abcdef0123456789abcdef01234567";
-const POLL_MS = 200;
+/** The exporter's own timeout in the collector test, below the 4 s telemetry share of index.ts. */
+const COLLECTOR_TIMEOUT_MS = 1_000;
+/** index.ts exits on its own after 10 s whatever happens: a clean stop must come well before. */
+const SHUTDOWN_BUDGET_MS = 8_000;
 
 /** Runs `node --import tsx <args>` in the backend folder; resolves with exit code and output. */
 async function node(args: string[], env: Record<string, string>) {
@@ -162,56 +166,32 @@ describe("signal handlers", () => {
   });
 
   test("the server process closes once on SIGTERM and exits 0", async () => {
-    // PORT must be >= 1 in the schema: take a free port from the OS
-    const probe = createServer();
-    await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
-    const address = probe.address();
-    const port = typeof address === "object" && address ? address.port : 0;
-    await new Promise<void>((resolve) => probe.close(() => resolve()));
-    const child = spawn(process.execPath, ["--import", "tsx", "src/index.ts"], {
-      cwd: BACKEND_ROOT,
-      env: {
-        PATH: process.env.PATH ?? "",
-        NODE_ENV: "test",
-        DATABASE_URL: process.env.DATABASE_URL ?? "",
-        JWT_SECRET: process.env.JWT_SECRET ?? "",
-        COOKIE_SECRET: process.env.COOKIE_SECRET ?? "",
-        PORT: String(port),
-        HOST: "127.0.0.1",
-        LOG_LEVEL: "info",
-        CRON_ENABLE: "false",
-        OTEL_SDK_DISABLED: "true",
-        // @fastify/autoload loads the .ts plugins only when told it runs under a TS loader
-        FASTIFY_AUTOLOAD_TYPESCRIPT: "1",
-      },
+    const { code, output } = await stopAfterStart({ OTEL_SDK_DISABLED: "true" });
+    assert.equal(code, 0, output);
+    assert.equal(output.split("shutting down").length - 1, 1, output);
+  });
+
+  test("a collector that never answers does not hold up the shutdown or fail it", async () => {
+    // Accepts connections and never replies: the exporter waits for its own timeout
+    const sockets: import("node:net").Socket[] = [];
+    const silent = createServer((socket) => {
+      sockets.push(socket);
     });
-    let output = "";
-    const collect = (chunk: Buffer) => {
-      output += chunk.toString();
-    };
-    child.stdout.on("data", collect);
-    child.stderr.on("data", collect);
-    const exited = new Promise<number | null>((resolve) => child.on("exit", resolve));
-    let exitedEarly = false;
-    void exited.then(() => {
-      exitedEarly = true;
-    });
+    await new Promise<void>((resolve) => silent.listen(0, "127.0.0.1", resolve));
+    const address = silent.address();
+    const collector = typeof address === "object" && address ? address.port : 0;
     try {
-      // Up when /health answers (the pretty log transport flushes "server started" late)
-      for (;;) {
-        if (exitedEarly) assert.fail(`exited before start:\n${output}`);
-        const ok = await fetch(`http://127.0.0.1:${port}/health`).then(
-          (res) => res.ok,
-          () => false,
-        );
-        if (ok) break;
-        await new Promise((resolve) => setTimeout(resolve, POLL_MS));
-      }
-      child.kill("SIGTERM");
-      assert.equal(await exited, 0, output);
-      assert.equal(output.split("shutting down").length - 1, 1, output);
+      const { code, output, ms } = await stopAfterStart({
+        OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${collector}`,
+        OTEL_EXPORTER_OTLP_TIMEOUT: String(COLLECTOR_TIMEOUT_MS),
+        OTEL_METRICS_EXPORTER: "none",
+      });
+      assert.equal(code, 0, output);
+      assert.ok(ms < SHUTDOWN_BUDGET_MS, `took ${ms} ms\n${output}`);
+      assert.ok(sockets.length > 0, "the exporter tried to reach the collector");
     } finally {
-      if (child.exitCode === null) child.kill("SIGKILL");
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>((resolve) => silent.close(() => resolve()));
     }
   });
 

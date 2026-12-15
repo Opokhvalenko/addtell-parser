@@ -6,18 +6,36 @@ import {
   type Meter,
   metrics,
   SeverityNumber,
-  trace,
 } from "@opentelemetry/api";
 import { getNodeAutoInstrumentations } from "@opentelemetry/auto-instrumentations-node";
-import { defaultResource, resourceFromAttributes } from "@opentelemetry/resources";
+import {
+  defaultResource,
+  resourceAttributesEnvDetector,
+  resourceFromAttributes,
+  serviceInstanceIdDetector,
+  serviceNameEnvDetector,
+} from "@opentelemetry/resources";
+import { createAllowListAttributesProcessor } from "@opentelemetry/sdk-metrics";
 import { NodeSDK } from "@opentelemetry/sdk-node";
-import { ATTR_URL_QUERY, SemanticResourceAttributes } from "@opentelemetry/semantic-conventions";
+import {
+  ATTR_SERVICE_NAME,
+  ATTR_SERVICE_VERSION,
+  ATTR_URL_QUERY,
+} from "@opentelemetry/semantic-conventions";
+import { PrismaInstrumentation } from "@prisma/instrumentation";
+import { deployedVersion } from "../config/version.js";
+import { pathOf } from "./labels.js";
+import { logProcessorsFromEnv, spanProcessorsFromEnv } from "./pipeline.js";
 
 let sdk: NodeSDK | null = null;
 
-const SERVICE_NAME = process.env.OTEL_SERVICE_NAME ?? "adtell-backend";
-const SERVICE_VERSION = process.env.npm_package_version ?? "1.0.0";
+// A blank value is unset, like the other OTEL_* settings
+const SERVICE_NAME = process.env.OTEL_SERVICE_NAME || "adtell-api";
+// Telemetry starts before the config is read: the same short SHA as `/health`, from the raw env
+const SERVICE_VERSION = deployedVersion({ RENDER_GIT_COMMIT: process.env.RENDER_GIT_COMMIT });
 const ENV = process.env.NODE_ENV ?? "development";
+/** Stable semconv key; the constant is only in the incubating entry point. */
+const ATTR_DEPLOYMENT_ENVIRONMENT_NAME = "deployment.environment.name";
 
 // Logs and traces go through proxies that pick up the SDK once it starts; metrics do not:
 // instruments created before `sdk.start()` stay no-ops for good, so they are made in startMetrics
@@ -53,9 +71,18 @@ export function startMetrics(
 
 /**
  * Leaves the query string out of the HTTP server span (`url.query`): queries may carry tokens or
- * personal data. An attribute set to undefined is dropped when the span starts.
+ * personal data. An attribute set to undefined is dropped when the span starts. The exporter's
+ * sanitizer drops `url.*` again; this keeps the query out of the span in memory as well.
  */
 export const withoutQuery = () => ({ [ATTR_URL_QUERY]: undefined });
+
+/**
+ * Requests that get no span: the platform's health checks (Render every few seconds, Docker's
+ * HEALTHCHECK) and the Prometheus scrape. Matched on the path, so a query does not get through.
+ */
+const UNTRACED_PATHS = new Set(["/health", "/api/health", "/metrics"]);
+export const untracedRequest = (req: { url?: string | undefined }): boolean =>
+  UNTRACED_PATHS.has(pathOf(req.url ?? ""));
 
 /**
  * Where telemetry goes is set with the standard variables: a collector
@@ -67,14 +94,45 @@ export const withoutQuery = () => ({ [ATTR_URL_QUERY]: undefined });
 const EXPORTER_SETTINGS = ["OTEL_TRACES_EXPORTER", "OTEL_METRICS_EXPORTER", "OTEL_LOGS_EXPORTER"];
 const NO_EXPORTER = "none";
 
+/** The shared collector endpoint and the per-signal ones: any of them asks for an export. */
+const ENDPOINT_SETTINGS = [
+  "OTEL_EXPORTER_OTLP_ENDPOINT",
+  "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+  "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
+  "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
+];
+
 export function exportConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
-  if ((env.OTEL_EXPORTER_OTLP_ENDPOINT ?? "").trim() !== "") return true;
+  if (ENDPOINT_SETTINGS.some((name) => (env[name] ?? "").trim() !== "")) return true;
   // "none" switches a signal off; it does not ask for an export
   return EXPORTER_SETTINGS.some((name) => {
     const value = (env[name] ?? "").trim().toLowerCase();
     return value !== "" && value !== NO_EXPORTER;
   });
 }
+
+/**
+ * Metric attributes that may leave: method, route, status and our own labels. The http
+ * instrumentation's duration histograms also carry the server's address and port (the caller's
+ * Host header, or the host of a user's feed): each value a new series, and personal data.
+ */
+const METRIC_ATTRIBUTES = [
+  "http.request.method",
+  "http.response.status_code",
+  "http.route",
+  "error.type",
+  // recordRequest and the memory gauge (startMetrics)
+  "method",
+  "path",
+  "status_code",
+  "type",
+];
+export const METRIC_VIEWS = [
+  {
+    instrumentName: "*",
+    attributesProcessors: [createAllowListAttributesProcessor(METRIC_ATTRIBUTES)],
+  },
+];
 
 export function initializeTelemetry(): void {
   // Standard OpenTelemetry switch; tests set it so exporters and timers do not keep the process alive
@@ -83,26 +141,52 @@ export function initializeTelemetry(): void {
 
   const resource = defaultResource().merge(
     resourceFromAttributes({
-      [SemanticResourceAttributes.SERVICE_NAME]: SERVICE_NAME,
-      [SemanticResourceAttributes.SERVICE_VERSION]: SERVICE_VERSION,
-      [SemanticResourceAttributes.DEPLOYMENT_ENVIRONMENT]: ENV,
+      [ATTR_SERVICE_NAME]: SERVICE_NAME,
+      [ATTR_SERVICE_VERSION]: SERVICE_VERSION,
+      [ATTR_DEPLOYMENT_ENVIRONMENT_NAME]: ENV,
     }),
   );
+
+  // The SDK's default detectors also send the host name, OS, process owner, command line and
+  // executable path. Only a random instance id and the standard OTEL_* variables are kept; an
+  // explicit list also means OTEL_NODE_RESOURCE_DETECTORS cannot switch the others back on
+  const resourceDetectors = [
+    serviceInstanceIdDetector,
+    resourceAttributesEnvDetector,
+    serviceNameEnvDetector,
+  ];
 
   const instrumentations = [
     getNodeAutoInstrumentations({
       // A span per file read or write is noise, not insight, for this service
       "@opentelemetry/instrumentation-fs": { enabled: false },
       // No fastify entry: the package dropped it (deprecated upstream); plugins/otel.plugin.ts
-      // already opens one span per request with the route
-      "@opentelemetry/instrumentation-http": { enabled: true, startIncomingSpanHook: withoutQuery },
-      "@opentelemetry/instrumentation-mongodb": { enabled: true },
+      // names the http server span after the route
+      "@opentelemetry/instrumentation-http": {
+        enabled: true,
+        startIncomingSpanHook: withoutQuery,
+        ignoreIncomingRequestHook: untracedRequest,
+      },
+      // A socket and a DNS span per outgoing call, with local and peer addresses: noise
+      "@opentelemetry/instrumentation-net": { enabled: false },
+      "@opentelemetry/instrumentation-dns": { enabled: false },
+      // The app reaches MongoDB through Prisma's engine, never through the driver
+      "@opentelemetry/instrumentation-mongodb": { enabled: false },
       "@opentelemetry/instrumentation-pino": { enabled: true },
     }),
+    // Prisma queries as child spans of the request (tracing is GA since Prisma 6.1)
+    new PrismaInstrumentation(),
   ];
 
-  // Exporters, metric reader and log processor come from the OTEL_* variables
-  sdk = new NodeSDK({ resource, instrumentations });
+  // Spans and logs pass the sanitizer (pipeline.ts); the metric reader comes from OTEL_* itself
+  sdk = new NodeSDK({
+    resource,
+    resourceDetectors,
+    views: METRIC_VIEWS,
+    instrumentations,
+    spanProcessors: spanProcessorsFromEnv(),
+    logRecordProcessors: logProcessorsFromEnv(),
+  });
   sdk.start();
 
   logger.emit({
@@ -125,33 +209,6 @@ export function recordRequest(
   instruments?.requestDuration.record(durationMs, attributes);
 }
 
-export function createCustomTrace(
-  name: string,
-  attributes?: Record<string, string | number | boolean>,
-) {
-  const tracer = trace.getTracer(SERVICE_NAME, SERVICE_VERSION);
-  const span = tracer.startSpan(name);
-  if (attributes) span.setAttributes(attributes);
-  return span;
-}
-
-export function logWithContext(
-  level: "info" | "warn" | "error",
-  message: string,
-  attributes?: Record<string, unknown>,
-) {
-  const map: Record<string, SeverityNumber> = {
-    info: SeverityNumber.INFO,
-    warn: SeverityNumber.WARN,
-    error: SeverityNumber.ERROR,
-  };
-  logger.emit({
-    severityNumber: map[level] ?? SeverityNumber.INFO,
-    body: message,
-    attributes: { service: SERVICE_NAME, ts: new Date().toISOString(), ...attributes },
-  });
-}
-
 export async function shutdownTelemetry(): Promise<void> {
   if (!sdk) return;
   try {
@@ -166,7 +223,5 @@ export async function shutdownTelemetry(): Promise<void> {
   }
 }
 
-// No signal handlers here: src/index.ts owns shutdown and calls shutdownTelemetry() before
-// app.close(), so each runs once
-
-initializeTelemetry();
+// No signal handlers here: src/index.ts owns shutdown (server first, then telemetry), and
+// src/telemetry/start.ts owns the start, so each runs once
