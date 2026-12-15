@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
+import { OBJECT_ID } from "../../../utils/object-id.js";
 
-const OBJECT_ID = /^[a-f0-9]{24}$/i;
 /** An owner has at most MAX_LINE_ITEMS_PER_USER (≤ 1000); the list is one page. */
 const LIST_LIMIT = 1000;
 

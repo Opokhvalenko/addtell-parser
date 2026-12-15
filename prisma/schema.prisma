@@ -19,6 +19,7 @@ model User {
   creatives     Creative[]
   lineItems     LineItem[]
   refreshTokens RefreshToken[]
+  savedViews    SavedView[]
 }
 
 /// One row per issued refresh token. Only the SHA-256 hash is stored; a token is
@@ -145,4 +146,25 @@ model AnalyticsEvent {
   adomain    String[]
 
   @@index([event, ts])
+}
+
+/// A named slice of the stats grid, owned by one user (spec 32 «slice templates»).
+/// The unique index is also created at startup (saved-views.plugin), because only
+/// `prisma db push` creates it otherwise.
+model SavedView {
+  id        String   @id @default(auto()) @map("_id") @db.ObjectId
+  userId    String   @db.ObjectId
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// Trimmed, NFC; 1–60 code points
+  name      String
+  /// nameKeyOf(name): every space as " ", lower case, NFC; one name per user, case ignored
+  nameKey   String
+  /// GROUP_KEYS, 1–3, no repeats, order kept
+  groupBy   String[]
+  /// METRIC_KEYS, 0–3, no repeats, order kept
+  metrics   String[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, nameKey])
 }

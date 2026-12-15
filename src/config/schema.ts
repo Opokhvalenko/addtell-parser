@@ -1,4 +1,8 @@
 import type { FromSchema } from "json-schema-to-ts";
+
+/** Highest allowed MAX_SAVED_VIEWS_PER_USER: the saved-views list returns up to this many in one page. */
+export const SAVED_VIEWS_HARD_MAX = 100;
+
 export const EnvSchema = {
   $id: "EnvSchema",
   type: "object",
@@ -140,6 +144,13 @@ export const EnvSchema = {
     MAX_LINE_ITEMS_PER_USER: { type: "integer", minimum: 1, maximum: 1000, default: 20 },
     MAX_CREATIVES_PER_USER: { type: "integer", minimum: 1, maximum: 1000, default: 20 },
     // Largest uploaded image in bytes: images are stored in the database (free Atlas tier, 512 MB)
+    // Saved views (stats slice templates) per account; at least the 2 demo sample views
+    MAX_SAVED_VIEWS_PER_USER: {
+      type: "integer",
+      minimum: 2,
+      maximum: SAVED_VIEWS_HARD_MAX,
+      default: 20,
+    },
     MAX_CREATIVE_IMAGE_BYTES: { type: "integer", minimum: 1024, maximum: 1048576, default: 204800 },
     // Line item creations per client address per minute
     AD_CREATE_RATE_LIMIT_MAX: { type: "integer", minimum: 1, default: 10 },

@@ -1,4 +1,5 @@
 import { type Static, Type } from "@sinclair/typebox";
+import { ID_PARAM_MAX_LENGTH, OBJECT_ID_LENGTH } from "../../utils/object-id.js";
 import { MAX_CREATIVE_HTML_LENGTH } from "./creative.js";
 
 /** "300x250": each side 1-99999 px; an upper case X is accepted and lowered later. */
@@ -7,7 +8,6 @@ const MAX_SIZES = 10;
 const MAX_GEO = 20;
 const MAX_NAME_LENGTH = 200;
 const MAX_FREQUENCY_PER_DAY = 1000;
-const OBJECT_ID_LENGTH = 24;
 
 /**
  * Body of a new line item. Built from the configured CPM ceiling, so one schema serves the JSON
@@ -41,7 +41,7 @@ export type LineItemBody = Static<ReturnType<typeof lineItemBodySchema>>;
 
 export const LineItemParams = Type.Object(
   // Any short string: a malformed id gets the same 404 as another owner's id
-  { id: Type.String({ minLength: 1, maxLength: 64 }) },
+  { id: Type.String({ minLength: 1, maxLength: ID_PARAM_MAX_LENGTH }) },
   { additionalProperties: false },
 );
 export type LineItemParams = Static<typeof LineItemParams>;

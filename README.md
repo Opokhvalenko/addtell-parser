@@ -20,7 +20,7 @@ Backend service for a news platform with programmatic ad serving, real-time anal
 - **RSS Feed Aggregation** — cron-based feed sync, article extraction with HTML sanitization (DOMPurify)
 - **Ad Server** — line item management, bid endpoint with filtering pipeline (size, geo, floor CPM, frequency cap)
 - **Header Bidding Support** — bid/win endpoints for Prebid.js integration
-- **Analytics Pipeline** — validated, rate-limited event ingestion → bounded in-memory batching → MongoDB (8-day TTL, capped row count), ClickHouse or Tinybird → aggregated stats for signed-in users
+- **Analytics Pipeline** — validated, rate-limited event ingestion → bounded in-memory batching → MongoDB (8-day TTL, capped row count), ClickHouse or Tinybird → aggregated stats for signed-in users, CSV export and per-user saved views (slice templates)
 - **Auth System** — Argon2 password hashing, JWT in HttpOnly signed cookies, role-based route guards
 - **OpenTelemetry** — distributed tracing, HTTP/DB metrics, structured logging with correlation IDs
 - **Security** — CSP, HSTS, X-Frame-Options, rate limiting, input validation (Zod)
@@ -135,6 +135,17 @@ Vercel with the new value; then remove (or empty) `EDGE_PROXY_SECRET_PREVIOUS` o
 - `GET /api/analytics/summary` — public: site-wide audience totals of the last 7 days (cached; on a failed read the last good totals of the same UTC day are served; 503 when there are none)
 - `GET /api/analytics/stats?from=YYYY-MM-DD&to=YYYY-MM-DD&groupBy=day,event,adapter&metrics=count,wins,cpmAvg` — requires a session, range ≤ 90 days; equal queries are cached for `ANALYTICS_STATS_CACHE_MS` (default 60 s). On Tinybird: 429 over `ANALYTICS_STATS_RATE_LIMIT_MAX` per minute per client (default 20, one count for `/stats` and the export together), 503 once today's stats reads are spent. No `HEAD`
 - `GET /api/analytics/stats/export?from=…&to=…&groupBy=…&metrics=…&limit=…&format=csv` — requires a session; the same query, cache, read share and limits as `/stats`, as a CSV file (`text/csv`, UTF-8 BOM so Excel reads it, CRLF, `attachment; filename="stats_<from>_<to>.csv"`). Columns: the group keys, then the metrics, in request order; no rows → the header row only. Text cells that a spreadsheet would run as a formula (`= + - @`, tab, CR) start with `'`; control characters become `U+FFFD`. `X-Row-Limit-Reached: true` when the file has `limit` rows (there may be more). Errors stay JSON. No `HEAD`
+
+### Saved views (stats slice templates)
+Each signed-in user keeps named slices of the stats grid (spec 32). A view is `{ id, name, groupBy, metrics, createdAt, updatedAt }`; `groupBy` is 1–3 of `day, event, adapter`, `metrics` is 0–3 of `count, wins, cpmAvg`, no repeats, order kept. All four routes require a session.
+- `GET /api/analytics/saved-views` — `{ items }`, oldest first (ties by id)
+- `POST /api/analytics/saved-views` — body `{ name, groupBy, metrics }` → `201`
+- `PUT /api/analytics/saved-views/:id` — the same body, a full replace → `200`
+- `DELETE /api/analytics/saved-views/:id` → `204`
+
+Rules: the name is trimmed and stored in NFC, 1–60 characters, with at least one visible character and no control, zero-width (so no joined emoji sequences and no ZWJ/ZWNJ), bidi, private-use, blank-filler or broken (lone surrogate) characters (`400`). One name per user, case and the kind of space ignored (`409`; a unique index, created at startup, holds under parallel saves). At most `MAX_SAVED_VIEWS_PER_USER` views (2–100, default 20; `409` with a limit message; the count is checked again after the save, so parallel saves cannot pass the cap: a save that finds itself over it removes itself and gets the same `409`; on the demo account the oldest visitor views make room instead, and demo saves in one instance run one at a time; after a database error in that check the row is removed too; if that removal fails as well, it is logged and the row can stay until the user deletes a view). Another user's id, an unknown id and a malformed id all get the same `404`. Writes: `AD_CREATE_RATE_LIMIT_MAX` per minute per client on each route (`429`). Views never read analytics data, so they cost no Tinybird read.
+
+Demo account: every demo sign-in puts back the 2 sample views («Daily auctions», «Wins by adapter») and removes visitor views not changed for 2 hours; at the cap a new view replaces the oldest visitor view, never a sample.
 
 ### Analytics on Tinybird
 

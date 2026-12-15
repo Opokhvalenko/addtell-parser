@@ -14,3 +14,9 @@ export function normalizeError(e: unknown): NormalizedError {
   }
   return { message: String(e) };
 }
+
+/** Prisma's unique-constraint violation (a parallel write took the same unique value). */
+export function isUniqueViolation(e: unknown): boolean {
+  // By shape, not `instanceof`: the runtime class can be loaded twice (ESM and CJS copies)
+  return !!e && typeof e === "object" && "code" in e && e.code === "P2002";
+}
