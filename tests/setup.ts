@@ -30,6 +30,7 @@ export async function createTestApp(): Promise<FastifyInstance> {
   await app.prisma.feedItem.deleteMany();
   await app.prisma.feed.deleteMany();
   await app.prisma.refreshToken.deleteMany();
+  await app.prisma.savedView.deleteMany();
   await app.prisma.user.deleteMany();
 
   return app;

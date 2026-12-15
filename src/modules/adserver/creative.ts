@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { imageSize } from "image-size";
 import DOMPurify from "isomorphic-dompurify";
+import { OBJECT_ID } from "../../utils/object-id.js";
 import { makeRoomForCreative } from "./service/quota.js";
 
 /**
@@ -48,8 +49,6 @@ const IMAGE_TYPES: Record<string, { mime: string }> = {
   gif: { mime: "image/gif" },
   webp: { mime: "image/webp" },
 };
-
-const OBJECT_ID = /^[a-f0-9]{24}$/i;
 
 /** Public path of a stored image; relative, so the site reaches it through its `/api/*` rewrite. */
 export const CREATIVE_IMAGE_PATH = "/api/creative-images/";

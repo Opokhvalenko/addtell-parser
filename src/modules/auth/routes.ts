@@ -5,6 +5,7 @@ import {
   registerPerIpLimit,
 } from "../../plugins/rate-limit.plugin.js";
 import { restoreDemoAdsForSignIn } from "../adserver/demo-ads.js";
+import { restoreDemoSavedViewsForSignIn } from "../saved-views/demo.js";
 import {
   DemoBodySchema,
   type LoginBody,
@@ -98,8 +99,12 @@ const routes: FastifyPluginAsync = async (app) => {
       if (!demo) return reply.notFound();
       await startSession(app, reply, demo);
       await trimDemoSessions(app, demo.id);
-      // Awaited, so «My ads» is full on the first fetch; bounded and never throws
-      await restoreDemoAdsForSignIn(app, demo.id, req.log);
+      // Awaited, so «My ads» and the saved views are full on the first fetch; both are bounded,
+      // never throw and run together, so the sign-in waits at most one timeout
+      await Promise.all([
+        restoreDemoAdsForSignIn(app, demo.id, req.log),
+        restoreDemoSavedViewsForSignIn(app, demo.id, req.log),
+      ]);
       return demo;
     },
   );
