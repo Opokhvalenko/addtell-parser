@@ -1,4 +1,7 @@
 import assert from "node:assert";
+import { randomUUID } from "node:crypto";
+import { rm, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import type { FastifyInstance } from "fastify";
 import { closeTestApp, createTestApp } from "./setup.js";
@@ -67,6 +70,40 @@ describe("Plugins Tests", () => {
     assert.strictEqual(response.statusCode, 200);
     assert.match(String(response.headers["content-type"]), /^text\/css/);
   });
+
+  test("Static Plugin - serves a file written after startup", async () => {
+    const name = `runtime-${randomUUID()}.txt`;
+    const file = path.join(process.cwd(), "public", "assets", name);
+    try {
+      await writeFile(file, "written at runtime");
+      const response = await app.inject({ method: "GET", url: `/public/assets/${name}` });
+
+      assert.strictEqual(response.statusCode, 200);
+      assert.strictEqual(response.body, "written at runtime");
+    } finally {
+      await rm(file, { force: true });
+    }
+  });
+
+  // A plain "../" is collapsed by the URL parser before routing, so only encoded separators reach
+  // the static handler. A directory without an index is refused rather than listed; 403 is what
+  // @fastify/static 10.x returns, so a major upgrade (11.x) may need this status re-checked.
+  for (const { url, status } of [
+    { url: "/public/assets/does-not-exist.css", status: 404 },
+    { url: "/public/%2e%2e%2fpackage.json", status: 404 },
+    { url: "/public/..%2fpackage.json", status: 404 },
+    { url: "/public/assets/%2e%2e%2f%2e%2e%2fpackage.json", status: 404 },
+    { url: "/public/assets/", status: 403 },
+  ]) {
+    test(`Static Plugin - refuses ${url} with ${status}`, async () => {
+      const response = await app.inject({ method: "GET", url });
+
+      assert.strictEqual(response.statusCode, status);
+      for (const packageJsonKey of ['"lint-staged"', '"tw:embed"']) {
+        assert.ok(!response.body.includes(packageJsonKey), "package.json content leaked");
+      }
+    });
+  }
 
   test("Swagger Plugin - should serve API documentation", async () => {
     const response = await app.inject({
