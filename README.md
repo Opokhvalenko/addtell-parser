@@ -172,7 +172,7 @@ of the standard variables is set; tests, CI and a plain `npm run dev` export not
 |---|---|---|
 | Traces | One span per HTTP request, named `METHOD /route`, with its Prisma queries and outgoing calls (Tinybird, feeds) as children | Grafana Cloud Tempo |
 | Logs | Pino lines with `trace_id` / `span_id` | Grafana Cloud Loki (and Render's log) |
-| Metrics | `http_requests_total`, `http_request_duration_ms` (by method, route pattern, status), `memory_usage_bytes` | Grafana Cloud (Prometheus) |
+| Metrics | `http_requests_total`, `http_request_duration_ms` (by method, route pattern, status; in Grafana `http_request_duration_ms_milliseconds_*`), `memory_usage_bytes` | Grafana Cloud (Prometheus) |
 
 **Not exported:** query strings (in spans and in every logged URL), IP addresses and ports,
 headers and cookies, user agents, database queries and their values, error messages that quote
@@ -200,6 +200,21 @@ Production settings (Render, values never in git): `OTEL_EXPORTER_OTLP_ENDPOINT`
 (`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` etc.) also turns its signal on. To see spans locally, run with
 `OTEL_TRACES_EXPORTER=console OTEL_LOGS_EXPORTER=console OTEL_METRICS_EXPORTER=none`.
 To switch the export off in production, remove `OTEL_EXPORTER_OTLP_ENDPOINT` and redeploy.
+
+### Dashboard
+
+`observability/grafana-dashboard.json` is the Grafana dashboard for the service, built only from
+the three metrics above. Panels: **Requests / s**, **5xx share**, **p95 latency**, **RSS now**,
+**Requests / s by status code**, **Latency p50 / p95 / p99**, **Top routes**,
+**Slowest routes (p95)**, **Memory**. Health checks and the scrape (`/health`, `/api/health`,
+`/metrics`) are left out of every HTTP panel. Metrics are pushed every 60 s, so rates use at least
+a 5-minute window; data appears a few minutes after the first requests. Colours: p95 latency
+turns orange at 500 ms and red at 1000 ms, RSS at 300 MiB and 400 MiB, 5xx share at 1 % and 5 %.
+
+To import: Grafana → Dashboards → New → Import → upload the file → pick the stack's Prometheus
+datasource. The file holds no datasource id, host or token; re-importing it replaces the
+dashboard (same `uid`). `tests/grafana-dashboard.test.ts` checks that every query keeps the
+health filter, the `job` variable and the datasource input.
 
 ## Docker
 
