@@ -55,6 +55,12 @@ model FeedItem {
   content   String?
   pubDate   DateTime?
   createdAt DateTime  @default(now())
+  // Story image (absolute https URL). Written by the sync (RSS) or the image lookup, never reset
+  image          String?
+  // Image lookup bookkeeping, written by the lookup only. Optional: rows stored before this
+  // field existed have none, and a required Int would not read them as 0
+  imageCheckedAt DateTime?
+  imageAttempts  Int?
 
   @@unique([feedId, link])
   @@index([feedId])

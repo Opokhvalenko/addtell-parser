@@ -4,6 +4,7 @@ import { normalizeError } from "../../utils/errors.js";
 import { getPrisma } from "../../utils/prisma.js";
 import { withRetry } from "../../utils/retry.js";
 import { parseFeed } from "./feedParser.js";
+import { storyImageOf } from "./storyImage.js";
 
 const PARSE_RETRIES = 3;
 const PARSE_RETRY_MIN_TIMEOUT_MS = 700;
@@ -19,6 +20,10 @@ export type ParsedFeed = {
     "content:encoded"?: string;
     pubDate?: string;
     guid?: string;
+    // rss-parser shapes, read only by `storyImageOf`
+    mediaContent?: unknown;
+    mediaThumbnail?: unknown;
+    enclosure?: unknown;
   }>;
 };
 export type FeedParser = (app: FastifyInstance, url: string) => Promise<ParsedFeed>;
@@ -31,6 +36,7 @@ type FeedItemData = {
   content: string | null;
   pubDate: Date | null;
   guid: string | null;
+  image: string | null;
 };
 
 /** `updatedAt` of a feed row whose first sync has not finished: older than any stale window. */
@@ -38,7 +44,7 @@ export const NEVER_SYNCED = new Date(0);
 
 // Newest first; items without a date sort last (MongoDB orders null lowest). `id` breaks ties
 // (one batch shares `createdAt`), so a read and a prune agree on which items are the newest.
-const NEWEST_FIRST = [{ pubDate: "desc" }, { createdAt: "desc" }, { id: "desc" }] as const;
+export const NEWEST_FIRST = [{ pubDate: "desc" }, { createdAt: "desc" }, { id: "desc" }] as const;
 
 /** The oldest moment a news item may come from and still be served: `maxAgeDays` before `now`. */
 export function freshCutoff(now: Date, maxAgeDays: number): Date {
@@ -52,7 +58,7 @@ export function freshCutoff(now: Date, maxAgeDays: number): Date {
  * field, and Prisma's MongoDB date comparison counts both as older than any date.
  * Both sides are written out rather than negated, so no row can match both or neither.
  */
-function itemsByAge(cutoff: Date, op: "gte" | "lt"): Prisma.FeedItemWhereInput {
+export function itemsByAge(cutoff: Date, op: "gte" | "lt"): Prisma.FeedItemWhereInput {
   const stored = { createdAt: { [op]: cutoff } };
   return {
     OR: [
@@ -147,7 +153,12 @@ function byNewest(a: FeedItemData, b: FeedItemData): number {
  * keyed by link), not dated before `cutoff`, at most `keep`, newest first. A large feed (up to
  * the 2 MB fetch limit) would otherwise be written in full and then mostly pruned.
  */
-export function toItemData(raw: ParsedFeed, keep: number, cutoff: Date): FeedItemData[] {
+export function toItemData(
+  raw: ParsedFeed,
+  keep: number,
+  cutoff: Date,
+  feedUrl?: string,
+): FeedItemData[] {
   const out: FeedItemData[] = [];
   const seen = new Set<string>();
   for (const item of raw.items ?? []) {
@@ -161,6 +172,8 @@ export function toItemData(raw: ParsedFeed, keep: number, cutoff: Date): FeedIte
       content: item["content:encoded"] ?? item.content ?? null,
       pubDate,
       guid: item.guid ?? null,
+      // Relative media URLs resolve against the feed URL; without one they are refused
+      image: storyImageOf(item, feedUrl),
     });
   }
   return out.sort(byNewest).slice(0, keep);
@@ -228,7 +241,7 @@ export async function syncFeed(
   const keep = app.config.FEEDS_KEEP_PER_FEED;
   const cutoff = freshCutoff(now, app.config.FEEDS_MAX_AGE_DAYS);
   const raw = await withRetry(() => parse(app, url), PARSE_RETRIES, PARSE_RETRY_MIN_TIMEOUT_MS);
-  const items = toItemData(raw, keep, cutoff);
+  const items = toItemData(raw, keep, cutoff, url);
 
   // Atomic, so parallel creators get one row. The empty update leaves `updatedAt` as it is (it is
   // bumped below, after the items); a new row counts as never synced, so a failed sync is retried
@@ -248,6 +261,9 @@ export async function syncFeed(
           content: item.content,
           pubDate: item.pubDate,
           guid: item.guid,
+          // Only a valid RSS image replaces the stored one: a picture found by the image
+          // lookup is never reset to null by a later sync
+          ...(item.image ? { image: item.image } : {}),
         },
         create: { ...item, feedId: feed.id },
       });

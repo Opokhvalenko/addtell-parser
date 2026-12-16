@@ -112,6 +112,8 @@ export const EnvSchema = {
     FEEDS_STALE_MINUTES: { type: "integer", minimum: 1, maximum: 1440, default: 30 },
     // Items in one `GET /api/feed` response, newest first
     FEED_RESPONSE_LIMIT: { type: "integer", minimum: 1, maximum: 200, default: 50 },
+    // Story pages read per feed per refresh to find a picture (og:image); 0 turns the step off
+    FEED_IMAGE_LOOKUPS: { type: "integer", minimum: 0, maximum: 100, default: 20 },
     // Impressions older than this are deleted (TTL index); 0 would delete them after 1 s and turn
     // the frequency cap off
     FREQUENCY_WINDOW_HOURS: { type: "integer", minimum: 1, maximum: 8760, default: 24 },

@@ -606,6 +606,7 @@ describe("Feed schedule", () => {
             isSyncing: () => false,
             refreshIfStale: () => false,
             idle: async () => {},
+            close: () => {},
           });
         },
         { name: "feed" },

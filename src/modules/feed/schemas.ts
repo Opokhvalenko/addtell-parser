@@ -20,6 +20,9 @@ export const FeedItemSchema = Type.Object(
     // ISO 8601; absent when the source gave no (valid) date
     pubDate: Type.Optional(Type.String({ format: "date-time" })),
     createdAt: Type.String({ format: "date-time" }),
+    // Always present (a missing key would be dropped by the serializer): an absolute https
+    // URL of the story's picture, or null
+    image: Type.Union([Type.String(), Type.Null()]),
   },
   { additionalProperties: false },
 );
