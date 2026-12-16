@@ -75,6 +75,15 @@ jobs:
           node-version: 22
           cache: npm
 
+      # The Redis cache tests (password = tests/redis-test-url.ts; a test value, not a secret)
+      - name: Start Redis
+        run: |
+          docker run -d --name redis -p 6380:6379 redis:7-alpine --requirepass adtell-test-only
+          for i in $(seq 1 30); do
+            docker exec redis redis-cli -a adtell-test-only --no-auth-warning ping | grep -q PONG && break
+            sleep 1
+          done
+
       # Prisma needs a replica set on MongoDB (service containers cannot pass --replSet)
       - name: Start MongoDB (single-node replica set)
         run: |

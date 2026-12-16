@@ -1,7 +1,9 @@
 /**
- * Pure check with no app imports, so `test-env.mjs` can run it before any test file
- * (and therefore before Prisma) is loaded.
+ * Pure checks, so `test-env.mjs` can run them before any test file (and therefore before Prisma)
+ * is loaded. The only app import is the Redis URL parser, which has no runtime dependencies.
  */
+import { parseRedisUrl } from "../src/config/redis.js";
+
 const LOCAL_HOSTS: ReadonlySet<string> = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const MONGODB_SCHEME = "mongodb://";
 
@@ -63,5 +65,26 @@ export function assertLocalTestDatabase(
     throw new Error(
       `${REFUSAL_PREFIX}: DATABASE_URL must point to localhost (got host=${remote.join(",")})`,
     );
+  }
+}
+
+/**
+ * Tests write and delete Redis keys, so they must never reach Upstash or any shared Redis.
+ * The URL is parsed by the parser the app's client uses, so the host checked here is the host
+ * the client connects to. The error names the host only: the URL carries the password.
+ */
+export function assertLocalRedis(redisTestUrl: string | undefined): void {
+  let host: string;
+  try {
+    const target = parseRedisUrl(redisTestUrl);
+    if (target === null) throw new Error("empty");
+    host = target.host;
+  } catch {
+    throw new Error(`${REFUSAL_PREFIX}: REDIS_TEST_URL is not a plain redis:// URL`);
+  }
+  // The parser drops IPv6 brackets; LOCAL_HOSTS keeps them, as the Mongo URLs write them
+  const listed = host.includes(":") ? `[${host}]` : host;
+  if (!LOCAL_HOSTS.has(listed)) {
+    throw new Error(`${REFUSAL_PREFIX}: REDIS_TEST_URL must point to localhost (got host=${host})`);
   }
 }

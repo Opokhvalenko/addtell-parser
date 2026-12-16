@@ -134,6 +134,13 @@ export const METRIC_VIEWS = [
   },
 ];
 
+/**
+ * The statement recorded on a Redis span: the command name only («get», «set»). The default
+ * records the arguments too (the key, and for SET the cached value); the exporter's sanitizer
+ * drops `db.query.text` anyway, and this keeps them out of the span in memory as well.
+ */
+export const redisStatement = (commandName: string): string => commandName;
+
 export function initializeTelemetry(): void {
   // Standard OpenTelemetry switch; tests set it so exporters and timers do not keep the process alive
   if (process.env.OTEL_SDK_DISABLED === "true" || !exportConfigured()) return;
@@ -173,6 +180,12 @@ export function initializeTelemetry(): void {
       // The app reaches MongoDB through Prisma's engine, never through the driver
       "@opentelemetry/instrumentation-mongodb": { enabled: false },
       "@opentelemetry/instrumentation-pino": { enabled: true },
+      // The analytics cache (plugins/redis.plugin.ts): a CLIENT span per command, only inside a
+      // request (requireParentSpan stays at its default, true: no spans for connect or AUTH)
+      "@opentelemetry/instrumentation-ioredis": {
+        enabled: true,
+        dbStatementSerializer: redisStatement,
+      },
     }),
     // Prisma queries as child spans of the request (tracing is GA since Prisma 6.1)
     new PrismaInstrumentation(),

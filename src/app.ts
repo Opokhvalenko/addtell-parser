@@ -128,12 +128,14 @@ export async function buildApp(options: AppOptions = {}): Promise<FastifyInstanc
   await app.register((await import("./plugins/cookie.plugin.js")).default);
   await app.register((await import("./plugins/auth.plugin.js")).default);
   await app.register((await import("./plugins/clickhouse.plugin.js")).default);
+  // Before analytics: its routes use the client, and their close hook runs before Redis closes
+  await app.register((await import("./plugins/redis.plugin.js")).default);
   await app.register((await import("./plugins/analytics.plugin.js")).default);
 
   await app.register(AutoLoad, {
     dir: join(__dirname, "plugins"),
     ignorePattern:
-      /^(error-handling|otel|health|security-headers|rate-limit|jwt|auth|clickhouse|analytics|cookie|swagger)\.plugin\.(js|mjs|cjs|ts|mts|cts)$/i,
+      /^(error-handling|otel|health|security-headers|rate-limit|jwt|auth|clickhouse|redis|analytics|cookie|swagger)\.plugin\.(js|mjs|cjs|ts|mts|cts)$/i,
     encapsulate: true,
   });
 

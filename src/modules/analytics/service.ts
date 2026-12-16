@@ -473,7 +473,9 @@ export const STALE_REPORT_INTERVAL_MS = 60_000;
  * flight. A failed load is kept for `failureTtlMs` (0 = the next call tries again) unless
  * `keepFailure` says otherwise. On a failed load the last good summary of the same UTC day is
  * served instead, so a spent read budget or a short outage does not blank the page; yesterday's
- * summary is never served.
+ * summary is never served. Without one in memory (a restart), `fallback` may give one (the
+ * Redis cache's kept entry of the day): it is asked once per failure and, when found, becomes
+ * the last good summary and is served the same way.
  */
 export function createSummaryCache(
   load: (window: SummaryWindow) => Promise<AudienceSummary>,
@@ -483,6 +485,7 @@ export function createSummaryCache(
     keepFailure?: (err: unknown) => boolean;
     now?: () => Date;
     onStaleServed?: (err: unknown) => void;
+    fallback?: (window: SummaryWindow) => Promise<AudienceSummary | undefined>;
   },
 ): () => Promise<AudienceSummary> {
   const now = opts.now ?? (() => new Date());
@@ -496,6 +499,16 @@ export function createSummaryCache(
   let lastGood: { day: string; value: AudienceSummary } | undefined;
   // During an outage every request fails: report at most once per interval, not per request
   let reportedAt = Number.NEGATIVE_INFINITY;
+  // A failure kept by the cache is the same error object on every call: ask the fallback once
+  let fallbackAskedFor: unknown;
+
+  async function fromFallback(window: SummaryWindow, err: unknown) {
+    if (!opts.fallback || fallbackAskedFor === err) return undefined;
+    fallbackAskedFor = err;
+    const value = await opts.fallback(window).catch(() => undefined);
+    if (value) lastGood = { day: window.toDay, value };
+    return value;
+  }
 
   return async () => {
     const window = summaryWindow(now());
@@ -504,13 +517,15 @@ export function createSummaryCache(
       lastGood = { day: window.toDay, value };
       return value;
     } catch (err) {
-      if (lastGood?.day !== window.toDay) throw err;
+      const served =
+        lastGood?.day === window.toDay ? lastGood.value : await fromFallback(window, err);
+      if (!served) throw err;
       const at = now().getTime();
       if (at - reportedAt >= STALE_REPORT_INTERVAL_MS) {
         reportedAt = at;
         opts.onStaleServed?.(err);
       }
-      return lastGood.value;
+      return served;
     }
   };
 }

@@ -34,7 +34,7 @@
     "test": "tsx --import ./tests/test-env.mjs --test --test-concurrency=1 --test-timeout=20000 'tests/**/*.test.ts'",
     "test:coverage": "tsx --import ./tests/test-env.mjs --test --experimental-test-coverage --test-concurrency=1 --test-timeout=20000 'tests/**/*.test.ts'",
     "test:watch": "tsx --import ./tests/test-env.mjs --test --test-concurrency=1 --watch 'tests/**/*.test.ts'",
-    "test:db": "docker rm -f adtell-test-mongo >/dev/null 2>&1; docker run -d --rm --name adtell-test-mongo -p 27019:27017 mongo:7 --replSet rs0 --bind_ip_all && sleep 3 && docker exec adtell-test-mongo mongosh --quiet --eval 'rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"localhost:27017\"}]})'"
+    "test:db": "docker rm -f adtell-test-mongo adtell-test-redis >/dev/null 2>&1; docker run -d --rm --name adtell-test-redis -p 6380:6379 redis:7-alpine --requirepass adtell-test-only && docker run -d --rm --name adtell-test-mongo -p 27019:27017 mongo:7 --replSet rs0 --bind_ip_all && sleep 3 && docker exec adtell-test-mongo mongosh --quiet --eval 'rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"localhost:27017\"}]})'"
   },
   "dependencies": {
     "@clickhouse/client": "^1.12.1",
@@ -72,6 +72,7 @@
     "fastify": "^5.12.7",
     "fastify-plugin": "^5.1.0",
     "image-size": "^2.0.4",
+    "ioredis": "^6.1.1",
     "isomorphic-dompurify": "^2.36.0",
     "json-schema-to-ts": "^3.1.1",
     "prom-client": "^15.1.3",

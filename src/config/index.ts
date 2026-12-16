@@ -7,6 +7,7 @@ import { ajvFormatsPlugin } from "../plugins/ajv-formats.plugin.js";
 
 import { assertDemoIsNotOperator } from "./accounts.js";
 import { checkAnalyticsConfig } from "./analytics.js";
+import { checkRedisConfig } from "./redis.js";
 import type { Config } from "./schema.js";
 import { EnvSchema } from "./schema.js";
 
@@ -25,6 +26,7 @@ export function loadConfig(): Config {
   const config = loadEnvKeys<Config>(EnvSchema.properties, EnvSchema.required);
   assertDemoIsNotOperator(config);
   checkAnalyticsConfig(config);
+  checkRedisConfig(config);
   return config;
 }
 
