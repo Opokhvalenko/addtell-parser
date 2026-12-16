@@ -11,10 +11,23 @@ export type RssItem = {
   guid?: string;
 };
 
-// Only parses strings: network access goes through safeFetch
-const parser = new Parser();
+// Only parses strings: network access goes through safeFetch. The media fields feed the story
+// image (`storyImageOf`); `enclosure` is parsed by rss-parser already
+const parser = new Parser({
+  customFields: {
+    item: [
+      ["media:content", "mediaContent", { keepArray: true }],
+      ["media:thumbnail", "mediaThumbnail", { keepArray: true }],
+    ],
+  },
+});
 
 const FEED_ACCEPT = "application/rss+xml, application/xml;q=0.9, */*;q=0.8";
+
+/** Parses feed XML that was already fetched (no network). */
+export function parseFeedXml(xml: string) {
+  return parser.parseString(xml);
+}
 
 /** Fetches through the SSRF guard (no direct `parseURL`), then parses the XML. */
 export async function parseFeed(app: FastifyInstance, url: string) {
@@ -26,7 +39,7 @@ export async function parseFeed(app: FastifyInstance, url: string) {
     if (res.status < 200 || res.status >= 300) {
       throw new UpstreamError(`Upstream responded ${res.status}`);
     }
-    const feed = await parser.parseString(res.body);
+    const feed = await parseFeedXml(res.body);
     const count = Array.isArray(feed.items) ? feed.items.length : 0;
     app.log.info({ url, items: count, ms: Date.now() - startedAt }, "parseFeed: done");
     return feed;

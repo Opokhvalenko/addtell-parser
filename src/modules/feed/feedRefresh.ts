@@ -3,6 +3,7 @@ import type { FastifyInstance } from "fastify";
 import { normalizeError } from "../../utils/errors.js";
 import { parseFeed } from "./feedParser.js";
 import { type FeedParser, syncFeed } from "./feedService.js";
+import { createLimiter, LOOKUP_CONCURRENCY, type LookupContext } from "./imageLookup.js";
 import { allowedFeedUrls } from "./sources.js";
 
 const MS_PER_MINUTE = 60_000;
@@ -27,11 +28,22 @@ export type FeedRefresher = {
    * Returns at once; true when a refresh was started.
    */
   refreshIfStale(updatedAt: Date): boolean;
-  /** Resolves when no refresh is running, or after `maxWaitMs` (a hung source must not block shutdown). */
+  /**
+   * Resolves when no refresh or image lookup is running, or after `maxWaitMs` (a hung source
+   * must not block shutdown).
+   */
   idle(maxWaitMs?: number): Promise<void>;
+  /** Shutdown: no new image lookup starts, and running ones stop before their next fetch or write. */
+  close(): void;
 };
 
-type RefresherDeps = { parse?: FeedParser; now?: () => number };
+/** The image lookup of one feed; the real one is `lookupStoryImages` (wired by feed.plugin). */
+export type LookupImages = (url: string, ctx: LookupContext) => Promise<unknown>;
+
+type RefresherDeps = { parse?: FeedParser; now?: () => number; lookupImages?: LookupImages };
+
+// The default: tests that build a refresher without a lookup make no page request
+const noLookup: LookupImages = async () => undefined;
 
 /**
  * The free Render instance sleeps after ~15 minutes idle, and a sleeping instance runs no cron.
@@ -40,18 +52,51 @@ type RefresherDeps = { parse?: FeedParser; now?: () => number };
  */
 export function createFeedRefresher(
   app: FastifyInstance,
-  { parse = parseFeed, now = Date.now }: RefresherDeps = {},
+  { parse = parseFeed, now = Date.now, lookupImages = noLookup }: RefresherDeps = {},
 ): FeedRefresher {
   let running: Promise<FeedRefreshResult[]> | null = null;
   let lastStartedAt = Number.NEGATIVE_INFINITY;
+  let closing = false;
   const syncing = new Map<string, Promise<void>>();
+  const looking = new Map<string, Promise<void>>();
+  // One limiter for every feed: at most LOOKUP_CONCURRENCY page fetches in the process
+  const limiter = createLimiter(LOOKUP_CONCURRENCY);
+
+  /** Starts the image lookup of a synced feed in the background. Never throws, never awaited. */
+  function startLookup(url: string): void {
+    try {
+      // A lookup of this feed still running covers it: the next sync starts a new one
+      if (closing || looking.has(url)) return;
+      const ctx: LookupContext = { now: new Date(now()), limiter, isClosing: () => closing };
+      const started = Promise.resolve()
+        .then(() => lookupImages(url, ctx))
+        .then(
+          () => undefined,
+          (error: unknown) => {
+            // The name only: a message can carry the story URL
+            app.log.warn({ url, err: normalizeError(error).name }, "feed image: lookup failed");
+          },
+        )
+        .finally(() => {
+          looking.delete(url);
+        });
+      looking.set(url, started);
+    } catch (error: unknown) {
+      app.log.warn({ url, err: normalizeError(error).name }, "feed image: lookup not started");
+    }
+  }
 
   function syncOnce(url: string): Promise<void> {
     const current = syncing.get(url);
     if (current) return current;
-    const started = syncFeed(app, url, parse, new Date(now())).finally(() => {
-      syncing.delete(url);
-    });
+    // The promise is the sync only: a first `/api/feed` read never waits for the lookup
+    const started = syncFeed(app, url, parse, new Date(now()))
+      .then(() => {
+        startLookup(url);
+      })
+      .finally(() => {
+        syncing.delete(url);
+      });
     syncing.set(url, started);
     return started;
   }
@@ -99,7 +144,7 @@ export function createFeedRefresher(
 
   async function idle(maxWaitMs = SHUTDOWN_WAIT_MS): Promise<void> {
     // `syncing` also holds first reads that no run started
-    const pending: Promise<unknown>[] = [...syncing.values()];
+    const pending: Promise<unknown>[] = [...syncing.values(), ...looking.values()];
     if (running) pending.push(running);
     if (pending.length === 0) return;
     const settled = Promise.allSettled(pending);
@@ -112,5 +157,14 @@ export function createFeedRefresher(
     }
   }
 
-  return { refreshAll, syncOnce, isSyncing: (url) => syncing.has(url), refreshIfStale, idle };
+  return {
+    refreshAll,
+    syncOnce,
+    isSyncing: (url) => syncing.has(url),
+    refreshIfStale,
+    idle,
+    close: () => {
+      closing = true;
+    },
+  };
 }

@@ -13,6 +13,7 @@ import {
   FeedResponseSchema,
 } from "./schemas.js";
 import { allowedFeedUrls } from "./sources.js";
+import { toStoryImageUrl } from "./storyImage.js";
 
 /** API shape of a stored item: ISO 8601 dates (`String(date)` gave "Sun Oct 05 2025 ..."). */
 export function toFeedItemResponse(item: FeedItem): FeedItemResponse {
@@ -22,6 +23,9 @@ export function toFeedItemResponse(item: FeedItem): FeedItemResponse {
     title: item.title ?? "",
     link: item.link,
     createdAt: item.createdAt.toISOString(),
+    // Checked again on the way out: a stored value edited by hand or by old code is served
+    // as null. No base, so a relative value is refused
+    image: toStoryImageUrl(item.image),
   };
   if (item.pubDate) out.pubDate = item.pubDate.toISOString();
   if (item.guid) out.guid = item.guid;

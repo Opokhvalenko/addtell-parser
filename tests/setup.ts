@@ -69,7 +69,8 @@ export function createTestAppWithSources(sources: string[]): Promise<FastifyInst
 export function stubQuery<T extends object>(
   delegate: T,
   method: keyof T & string,
-  impl: () => Promise<unknown>,
+  // never[]: a stub may take the query arguments, typed as the method it replaces
+  impl: (...args: never[]) => Promise<unknown>,
 ): () => void {
   const original: unknown = delegate[method];
   if (typeof original !== "function") throw new Error(`stubQuery: ${method} is not a query method`);
