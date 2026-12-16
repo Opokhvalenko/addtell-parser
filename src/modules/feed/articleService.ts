@@ -144,18 +144,20 @@ function sanitizeAndAbsolutize($: CheerioAPI, $container: Cheerio<AnyNode>, base
   });
 }
 
+// Tried in order; the first selector that matches anything wins
+export const MAIN_CONTAINER_SELECTORS = [
+  "article",
+  ".post",
+  ".article",
+  ".entry-content",
+  ".post-content",
+  "main",
+  '[role="main"]',
+  "#content",
+] as const;
+
 function pickMainContainer($: CheerioAPI): Cheerio<AnyNode> | null {
-  const candidates = [
-    "article",
-    ".post",
-    ".article",
-    ".entry-content",
-    ".post-content",
-    "main",
-    '[role="main"]',
-    "#content",
-  ];
-  for (const sel of candidates) {
+  for (const sel of MAIN_CONTAINER_SELECTORS) {
     const el = $(sel).first();
     if (el.length > 0) return el;
   }

@@ -254,6 +254,19 @@ datasource. The file holds no datasource id, host or token; re-importing it repl
 dashboard (same `uid`). `tests/grafana-dashboard.test.ts` checks that every query keeps the
 health filter, the `job` variable and the datasource input.
 
+## Dependency overrides
+
+`package.json` cannot hold comments, so each entry in `overrides` is explained here. Each one lifts a version that a parent package pins below a security fix. Remove an entry once its condition is met, then run `npm install && npm audit`.
+
+| Override | Added | Why | Remove when |
+| --- | --- | --- | --- |
+| `effect` ^3.22.6, `deepmerge-ts` ^8.0.2 | PR #75 | `prisma` 6.19.3 → `@prisma/config` pins `effect` 3.21.0 and `deepmerge-ts` 7.1.5 | `@prisma/config` depends on fixed versions itself (Prisma upgrade) |
+| `css-select` → `css-what` ^8.1.0, `cheerio-select` → `css-what` ^8.1.0 | 2026-12-16 | `cheerio` 1.2.0 pulls `css-what` 6, affected by GHSA-4x64-245j-54h4, GHSA-2xp8-p559-r942, GHSA-9j36-46c5-8qff. 8.x keeps the same API but is ESM only, so CommonJS consumers load it through `require(esm)`: **Node ≥ 22.12** | `cheerio-select` and `css-select` in our tree depend on `css-what` ≥ 8.1.0 |
+| `@tailwindcss/typography` → `postcss-selector-parser` ^6.1.6 | 2026-12-16 | `@tailwindcss/typography` 0.5.20 pins 6.0.10 (GHSA-rj75-hqrm-r3gf); build time only | a `@tailwindcss/typography` release > 0.5.20 depends on `postcss-selector-parser` ≥ 6.1.5 |
+| `gcp-metadata` → `gaxios` ^7.3.1 | 2026-12-16 | `gcp-metadata` 8.1.4 (OTel GCP resource detector) pins `gaxios` 7.1.3, which depends on `rimraf` → `glob` → `minimatch` (affected). The module is imported at startup through `@opentelemetry/auto-instrumentations-node`, but the GCP detector is not in our detector list (`src/telemetry/minimal.ts`), so `gaxios` is never called. `tests/telemetry.test.ts` loads this chain. Adding the GCP detector means re-checking this override | `gcp-metadata` depends on `gaxios` ≥ 7.1.4 (the first release without `rimraf`) |
+
+`tests/cheerio-selectors.test.ts` checks every selector shape the feed parser uses (including `MAIN_CONTAINER_SELECTORS`), so a `css-what` change that alters matching fails there.
+
 ## Docker
 
 ```bash
