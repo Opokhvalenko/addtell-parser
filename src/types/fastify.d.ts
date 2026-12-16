@@ -1,6 +1,7 @@
 import type { FastifyRequest, FastifyReply } from "fastify";
 import type { PrismaClient } from "@prisma/client";
 import type { ClickHouseClient } from "@clickhouse/client";
+import type { Redis } from "ioredis";
 import type { Registry, Counter } from "prom-client";
 import type { Config } from "../config/schema";
 import type { ReadBudget } from "../modules/analytics/read-budget";
@@ -13,6 +14,8 @@ declare module "fastify" {
   interface FastifyInstance {
     config: Config;
     clickhouse?: ClickHouseClient;
+    /** Set only when `REDIS_URL` is set (`plugins/redis.plugin.ts`); used by the analytics reads. */
+    redis: Redis | null;
     analyticsReporter: ReturnType<typeof createReporter>;
     /** Only on `ANALYTICS_STORE=tinybird`: `/health` reads it instead of calling Tinybird. */
     analyticsWriteHealth?: WriteHealth;

@@ -373,6 +373,83 @@ describe("createSummaryCache", () => {
     assert.equal(c.stale.length, 2);
   });
 
+  /** A summary cache whose loads all fail, with a fallback (the Redis cache) that counts calls. */
+  function withFallback(
+    fallbackValue: AudienceSummary | undefined | "reject",
+    clock: () => Date,
+    extra: { failureTtlMs?: number; firstLoadGood?: boolean } = {},
+  ) {
+    let loads = 0;
+    const asked: string[] = [];
+    const stale: unknown[] = [];
+    const get = createSummaryCache(
+      async (window) => {
+        loads += 1;
+        if (extra.firstLoadGood && loads === 1) return { ...value(window.toDay), pageViews: 7 };
+        throw new Error(`down ${loads}`);
+      },
+      {
+        ttlMs: 60_000,
+        now: clock,
+        onStaleServed: (err) => stale.push(err),
+        ...(extra.failureTtlMs !== undefined && { failureTtlMs: extra.failureTtlMs }),
+        fallback: async (window) => {
+          asked.push(window.toDay);
+          if (fallbackValue === "reject") throw new Error("redis down");
+          return fallbackValue;
+        },
+      },
+    );
+    return { get, asked, stale, loads: () => loads };
+  }
+
+  test("with no good summary in memory, a failed load serves the fallback's summary", async () => {
+    const kept = { ...value("2026-12-13"), pageViews: 42 };
+    const c = withFallback(kept, () => new Date("2026-12-13T10:00:00Z"));
+    assert.deepEqual(await c.get(), kept);
+    assert.deepEqual(c.asked, ["2026-12-13"]);
+    assert.equal(c.stale.length, 1, "reported like a memory fallback");
+  });
+
+  test("a found fallback becomes the last good one: the fallback is not asked again", async () => {
+    let now = new Date("2026-12-13T10:00:00Z");
+    const kept = { ...value("2026-12-13"), pageViews: 42 };
+    const c = withFallback(kept, () => now);
+    await c.get();
+    now = new Date("2026-12-13T10:00:30Z");
+    assert.equal((await c.get()).pageViews, 42);
+    assert.equal(c.asked.length, 1);
+    assert.equal(c.loads(), 2);
+  });
+
+  test("the fallback is asked once per kept failure, not on every call", async () => {
+    const c = withFallback(undefined, () => new Date("2026-12-13T10:00:00Z"), {
+      failureTtlMs: 60_000,
+    });
+    for (let i = 0; i < 3; i += 1) await assert.rejects(c.get(), /down 1/);
+    assert.equal(c.loads(), 1);
+    assert.equal(c.asked.length, 1);
+    assert.equal(c.stale.length, 0);
+  });
+
+  test("the fallback is not asked while a last good summary of the day is in memory", async () => {
+    let now = new Date("2026-12-13T10:00:00Z");
+    const c = withFallback({ ...value("2026-12-13"), pageViews: 42 }, () => now, {
+      firstLoadGood: true,
+    });
+    assert.equal((await c.get()).pageViews, 7);
+    now = new Date("2026-12-13T10:05:00Z");
+    assert.equal((await c.get()).pageViews, 7);
+    assert.deepEqual(c.asked, []);
+  });
+
+  test("a fallback that fails or finds nothing leaves the load's error", async () => {
+    for (const fallbackValue of ["reject", undefined] as const) {
+      const c = withFallback(fallbackValue, () => new Date("2026-12-13T10:00:00Z"));
+      await assert.rejects(c.get(), /down 1/);
+    }
+  });
+
   test("a kept failure from yesterday is not served on a new day", async () => {
     let now = new Date("2026-12-13T23:58:00Z");
     const c = flaky([1, 3], () => now, { failureTtlMs: 60_000 });

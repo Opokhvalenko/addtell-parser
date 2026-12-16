@@ -7,9 +7,11 @@ import {
 } from "../../config/analytics.js";
 import { type LimitHook, limitOrThrow } from "../../plugins/rate-limit.plugin.js";
 import { analyticsEventTtl, ensureTtlIndex } from "../../utils/mongo-ttl.js";
+import { createRedisCache, createRedisGuard } from "../../utils/redis-cache.js";
 import { exportColumns, exportFileName, statsToCsv } from "./csv.js";
 import { createLoadCache } from "./load-cache.js";
 import { createReadBudget, type ReadBudget, ReadBudgetExceededError } from "./read-budget.js";
+import { isStatRowsFor, isSummaryFor, redisNamespace, statsRedisKey } from "./redis-values.js";
 import {
   EVENTS_BODY_LIMIT_BYTES,
   EventsBodySchema,
@@ -21,7 +23,9 @@ import {
   SUMMARY_WINDOW_DAYS,
   SummaryResponseSchema,
 } from "./schemas.js";
+import type { SummaryWindow } from "./service.js";
 import {
+  type AudienceSummary,
   createDropLog,
   createIngestBudget,
   createReporter,
@@ -56,6 +60,11 @@ const STATS_UNAVAILABLE = "Stats are temporarily unavailable";
 const EVENTS_RATE_LIMIT = { max: 120, timeWindow: RATE_WINDOW };
 /** Per client IP. The cache, not this limit, bounds the database load. */
 const SUMMARY_RATE_LIMIT = { max: 60, timeWindow: RATE_WINDOW };
+/**
+ * How long Redis keeps a summary: its key is per UTC day, so it is gone the day after. Longer
+ * than the freshness on purpose: a kept summary of the day is the fallback after a restart.
+ */
+const REDIS_SUMMARY_KEEP_MS = 26 * 60 * 60_000;
 /** Excel reads a CSV as UTF-8 only with it; other readers skip it. */
 const UTF8_BOM = "\uFEFF";
 const ROW_LIMIT_HEADER = "x-row-limit-reached";
@@ -105,6 +114,41 @@ export function pickStore(app: FastifyInstance): PickedStore {
     app.log.warn("ANALYTICS_STORE=clickhouse but no ClickHouse client, using MongoDB");
   }
   return { store: mongoStore(app) };
+}
+
+/**
+ * The Redis caches of the analytics reads, or undefined: only on Tinybird (the only store with a
+ * read limit to save; elsewhere Redis would add latency and keys for nothing), only with a Redis
+ * client and only with a freshness above 0. One guard for both, so the daily cap is per process.
+ * Their pending writes are awaited on close, before the Redis plugin closes the connection.
+ */
+function createRedisCaches(app: FastifyInstance, store: AnalyticsStore, onTinybird: boolean) {
+  const client = app.redis;
+  const freshMs = app.config.REDIS_CACHE_FRESH_MS;
+  if (!onTinybird || !client || freshMs <= 0) return undefined;
+  const guard = createRedisGuard({
+    onCapReached: () =>
+      app.log.warn(
+        "[redis] daily command cap reached, analytics read the store until midnight UTC",
+      ),
+  });
+  const common = { client, freshMs, guard, log: app.log };
+  const caches = {
+    stats: createRedisCache<StatRow[]>({
+      ...common,
+      namespace: redisNamespace(app.config.NODE_ENV, store.name, "stats"),
+      keepMs: freshMs,
+    }),
+    summary: createRedisCache<AudienceSummary>({
+      ...common,
+      namespace: redisNamespace(app.config.NODE_ENV, store.name, "summary"),
+      keepMs: Math.max(REDIS_SUMMARY_KEEP_MS, freshMs),
+    }),
+  };
+  app.addHook("onClose", async () => {
+    await Promise.all([caches.stats.settled(), caches.summary.settled()]);
+  });
+  return caches;
 }
 
 export default fp(
@@ -158,6 +202,7 @@ export default fp(
       keepFailure: isWorthKeeping,
       maxKeys: STATS_CACHE_MAX_KEYS,
     });
+    const redisCaches = createRedisCaches(app, store, onTinybird);
     // Each Tinybird read counts against the daily limit: one per client per few seconds at most.
     // One limiter for `/stats` and the export together: a route's own `config.rateLimit` gets
     // its own counter, so two routes would double a client's reads. It replaces the global
@@ -173,7 +218,12 @@ export default fp(
     ): Promise<{ query: StatsRequest; rows: StatRow[] }> {
       try {
         const query = parseStatsQuery(raw);
-        const rows = await statsCache.get(statsCacheKey(query), () => store.stats(query, "stats"));
+        const loadRows = () => store.stats(query, "stats");
+        const rows = await statsCache.get(statsCacheKey(query), () =>
+          redisCaches
+            ? redisCaches.stats.through(statsRedisKey(query), loadRows, isStatRowsFor(query))
+            : loadRows(),
+        );
         return { query, rows };
       } catch (error) {
         if (error instanceof InvalidStatsQueryError) throw app.httpErrors.badRequest(error.message);
@@ -233,9 +283,23 @@ export default fp(
       },
     );
 
+    const loadSummary = async (window: SummaryWindow) =>
+      toAudienceSummary(await store.stats(summaryStatsRequest(window), "summary"), window);
+    // What the last Redis read found for a day before the store was asked: the fallback serves
+    // it, so a failed load costs one GET, not a second one for the same key
+    let keptInRedis: { day: string; value: AudienceSummary | undefined } | undefined;
     const audienceSummary = createSummaryCache(
-      async (window) =>
-        toAudienceSummary(await store.stats(summaryStatsRequest(window), "summary"), window),
+      (window) =>
+        redisCaches
+          ? redisCaches.summary.through(
+              window.toDay,
+              () => loadSummary(window),
+              isSummaryFor(window),
+              (kept) => {
+                keptInRedis = { day: window.toDay, value: kept };
+              },
+            )
+          : loadSummary(window),
       {
         ttlMs: onTinybird
           ? Math.max(app.config.ANALYTICS_SUMMARY_CACHE_MS, TINYBIRD_MIN_SUMMARY_CACHE_MS)
@@ -244,6 +308,10 @@ export default fp(
         keepFailure: isWorthKeeping,
         onStaleServed: (err) =>
           app.log.warn({ err }, "analytics: summary failed, serving today's last good one"),
+        ...(redisCaches && {
+          fallback: async (window: SummaryWindow) =>
+            keptInRedis?.day === window.toDay ? keptInRedis.value : undefined,
+        }),
       },
     );
 

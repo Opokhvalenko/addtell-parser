@@ -88,6 +88,14 @@ export const EnvSchema = {
     TINYBIRD_DAILY_SUMMARY_READS: { type: "integer", minimum: 0, maximum: 1000, default: 300 },
     TINYBIRD_DAILY_STATS_READS: { type: "integer", minimum: 0, maximum: 1000, default: 300 },
 
+    // Redis (Upstash) as the second cache level of the analytics reads on the Tinybird store:
+    // `redis://` or `rediss://` (required in production), checked by checkRedisConfig
+    // (src/config/redis.ts). Unset or empty: no Redis, the app works as without it
+    REDIS_URL: { type: "string" },
+    // How long a value loaded by any process is served from Redis (0 = the Redis cache is off).
+    // Longer than Render's 15-minute sleep, or no entry is fresh after a wake-up
+    REDIS_CACHE_FRESH_MS: { type: "integer", minimum: 0, maximum: 86400000, default: 1800000 },
+
     CLICKHOUSE_SKIP_DDL: { type: "string", default: "true" },
     CLICKHOUSE_URL: { type: "string", default: "http://127.0.0.1:8123" },
     CLICKHOUSE_DB: { type: "string", default: "mydb" },

@@ -4,7 +4,8 @@
  * checked here, before any test file (and so before Prisma) is imported: a remote
  * DATABASE_URL exported in the shell stops the run instead of reaching that database.
  */
-import { assertLocalTestDatabase } from "./db-guard.ts";
+import { assertLocalRedis, assertLocalTestDatabase } from "./db-guard.ts";
+import { REDIS_TEST_URL } from "./redis-test-url.ts";
 
 /** @type {Record<string, string>} */
 const TEST_DEFAULTS = {
@@ -27,8 +28,14 @@ for (const [key, value] of Object.entries(TEST_DEFAULTS)) {
   process.env[key] ??= value;
 }
 
+// Always empty, whatever the shell or a `.env` says: env-schema's dotenv fills only variables
+// that are not set, so an Upstash URL in `.env` can never reach a test. Suites that need Redis
+// set it to REDIS_TEST_URL themselves, which is checked below
+process.env.REDIS_URL = "";
+
 try {
   assertLocalTestDatabase(process.env.DATABASE_URL, process.env.NODE_ENV);
+  assertLocalRedis(REDIS_TEST_URL);
 } catch (error) {
   process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
   process.exit(1);

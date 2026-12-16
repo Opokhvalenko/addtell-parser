@@ -9,7 +9,7 @@ Backend service for a news platform with programmatic ad serving, real-time anal
 ## Tech Stack
 
 **Runtime:** Fastify v5, TypeScript, Node.js 20
-**Database:** MongoDB + Prisma ORM; analytics in MongoDB (TTL), ClickHouse (`ANALYTICS_STORE=clickhouse`) or Tinybird (`ANALYTICS_STORE=tinybird`, the live site)
+**Database:** MongoDB + Prisma ORM; analytics in MongoDB (TTL), ClickHouse (`ANALYTICS_STORE=clickhouse`) or Tinybird (`ANALYTICS_STORE=tinybird`, the live site); optional Upstash Redis (`ioredis`) as the second cache level of the Tinybird reads
 **Auth:** Argon2, JWT, HttpOnly signed cookies
 **Observability:** OpenTelemetry (traces, metrics, logs), Pino
 **Ads:** Custom ad server with bid auction, frequency capping, SSR creatives
@@ -38,7 +38,7 @@ src/
 │   │   ├── pipeline/     # Filter chain: active, adType, floor, geo, size
 │   │   ├── repo/         # Data access (line items, impressions)
 │   │   └── ssr/          # Server-rendered pages
-│   └── analytics/        # Event ingestion and stats (MongoDB, ClickHouse or Tinybird)
+│   └── analytics/        # Event ingestion and stats (MongoDB, ClickHouse or Tinybird; Redis cache)
 ├── plugins/              # Fastify plugins (auth, jwt, cors, rate limits, headers, swagger, otel, schedule, …)
 ├── telemetry/            # OpenTelemetry setup, exported only when configured (see below)
 ├── config/               # Env validation (JSON Schema)
@@ -161,6 +161,44 @@ The live site stores analytics in [Tinybird](https://www.tinybird.co) (free plan
 
 Variables (names only; values live in Render): `ANALYTICS_STORE=tinybird`, `TINYBIRD_APPEND_TOKEN`, `TINYBIRD_READ_TOKEN`, optional `TINYBIRD_API_URL`, `TINYBIRD_SQL_URL` (https only, no credentials, query or fragment), `TINYBIRD_DATASOURCE`, the two read shares, `ANALYTICS_STATS_CACHE_MS`, `ANALYTICS_STATS_RATE_LIMIT_MAX`.
 
+### Redis cache (optional)
+
+On Tinybird the analytics reads (`/stats`, `/stats/export`, `/summary`) have two cache levels: the
+memory cache of each process, then [Upstash](https://upstash.com) Redis (free tier), which survives
+a restart and Render's sleep after 15 idle minutes. Without `REDIS_URL` the app works exactly as
+without Redis; on MongoDB and ClickHouse Redis is not used (no read limit to save).
+
+- **Read-through.** A memory miss asks Redis (`GET`); a value loaded less than
+  `REDIS_CACHE_FRESH_MS` ago (default 30 min, longer than the sleep) is served, else Tinybird is
+  read and the value written back (`SET … PX`, not awaited by the request). The oldest number a
+  visitor can see is that freshness plus the memory cache time: 31 min for `/stats`, 35 min for
+  the summary.
+- **Keys** `adtell:<NODE_ENV>:v1:tinybird:stats:<sha256 of the query>` (TTL = the freshness) and
+  `…:summary:<UTC day>` (TTL 26 h). Each is stored as `{ at, value }`. Bump `v1`
+  (`REDIS_VALUE_VERSION` in `src/modules/analytics/redis-values.ts`) by hand when the shape or the
+  aggregation of the rows or the summary changes. Values read back are checked (the query's
+  columns and row limit, the summary's fields and days); anything else is a miss and gets
+  overwritten. Failed reads are never written; a value over 512 KB is not written.
+- **Summary after a restart.** When Tinybird fails and memory has no summary of the day, today's
+  kept entry in Redis (even if not fresh) is served, logged like the memory fallback.
+- **Fail-open.** Redis down, slow or out of quota never makes a request fail: commands time out
+  after 300 ms, no command waits for a connection, and a guard skips Redis while it is not
+  connected, for 30 s after 3 timeouts or server errors in a row (then one probe), and after
+  10,000 commands in a UTC day per process (Upstash free: 500K a month). Connection errors are
+  logged as a code at most once a minute, never the URL, a key or a value.
+- **Connection.** `rediss://` (TLS, default certificate checks) is required in production. The
+  start waits at most 1.5 s for the first connection; `close()` waits for the pending writes, then
+  QUIT (≤ 1 s) or drops the connection. One connect costs one AUTH (RESP2, no client info).
+  The 300 ms command timeout covers that AUTH too: put the Upstash database in the region of the
+  Render service, or every command times out and the cache does nothing (the requests still
+  work; the log shows a `[redis]` warning once a minute).
+- **One Redis database per environment.** Keys are namespaced by `NODE_ENV` and the store only,
+  so two services with the same `NODE_ENV` must not share a database.
+
+Variables: `REDIS_URL` (the Upstash `rediss://default:<password>@<host>:6379`, set only in
+Render), `REDIS_CACHE_FRESH_MS` (0 turns the cache off). **Rollback:** remove `REDIS_URL` on
+Render and redeploy.
+
 Deploy the datasource (`tinybird/datasources/analytics_events.datasource`) with the [`tb` CLI](https://www.tinybird.co/docs/forward) after `tb login`: `npm run tb:check`, then `npm run tb:deploy`. The deploy creates the `adtell_api_append` and `adtell_api_read` tokens. **Rollback:** set `ANALYTICS_STORE=mongo` on Render; events written to Tinybird stay there until the TTL removes them.
 
 ## Observability
@@ -170,7 +208,7 @@ of the standard variables is set; tests, CI and a plain `npm run dev` export not
 
 | Signal | What | Where in production |
 |---|---|---|
-| Traces | One span per HTTP request, named `METHOD /route`, with its Prisma queries and outgoing calls (Tinybird, feeds) as children | Grafana Cloud Tempo |
+| Traces | One span per HTTP request, named `METHOD /route`, with its Prisma queries, Redis commands (`get` / `set`, command name only; `server.address` is the Upstash host) and outgoing calls (Tinybird, feeds) as children | Grafana Cloud Tempo |
 | Logs | Pino lines with `trace_id` / `span_id` | Grafana Cloud Loki (and Render's log) |
 | Metrics | `http_requests_total`, `http_request_duration_ms` (by method, route pattern, status; in Grafana `http_request_duration_ms_milliseconds_*`), `memory_usage_bytes` | Grafana Cloud (Prometheus) |
 
@@ -235,7 +273,8 @@ npm run lint           # Biome check
 npm run prisma:generate # Generate Prisma client
 npm run db:push        # Push schema to MongoDB and restore the TTL indexes it drops
                        # (another host than localhost: npm run db:push -- --yes)
-npm run test:db        # Local Mongo replica set for tests and dev (port 27019)
+npm run test:db        # Local Mongo replica set (port 27019) and Redis (port 6380) for tests;
+                       # stop both after: docker stop adtell-test-mongo adtell-test-redis
 npm run tb:check       # Validate the Tinybird datafiles (tb CLI, after tb login)
 npm run tb:deploy      # Deploy them to the Tinybird workspace
 ```

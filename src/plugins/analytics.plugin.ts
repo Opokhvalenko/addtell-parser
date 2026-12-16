@@ -5,5 +5,5 @@ export default fp(
   async (app) => {
     await app.register(analyticsRoutes);
   },
-  { name: "analytics", dependencies: ["clickhouse"] },
+  { name: "analytics", dependencies: ["clickhouse", "redis"] },
 );
