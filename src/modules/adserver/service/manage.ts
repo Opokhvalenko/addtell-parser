@@ -1,5 +1,7 @@
+import type { Prisma } from "@prisma/client";
 import type { FastifyInstance } from "fastify";
 import { OBJECT_ID } from "../../../utils/object-id.js";
+import { type CreativePreview, previewOf } from "../creative-preview.js";
 
 /** An owner has at most MAX_LINE_ITEMS_PER_USER (≤ 1000); the list is one page. */
 const LIST_LIMIT = 1000;
@@ -18,13 +20,41 @@ const OWN_FIELDS = {
   createdAt: true,
 } as const;
 
-export function listOwnLineItems(app: FastifyInstance, ownerId: string) {
-  return app.prisma.lineItem.findMany({
+type OwnLineItemRow = Prisma.LineItemGetPayload<{ select: typeof OWN_FIELDS }>;
+export type OwnLineItemView = OwnLineItemRow & { preview: CreativePreview };
+
+/**
+ * Adds each item's creative preview. Creatives are read by id in a second query, not through
+ * the relation: `creative` is required, so one item whose creative is gone would make Prisma
+ * fail the whole list. The owner filter keeps another account's creative out even then.
+ */
+async function withPreviews(
+  app: FastifyInstance,
+  ownerId: string,
+  rows: OwnLineItemRow[],
+): Promise<OwnLineItemView[]> {
+  const ids = [...new Set(rows.map((row) => row.creativeId))];
+  const creatives = ids.length
+    ? await app.prisma.creative.findMany({
+        where: { id: { in: ids }, ownerId },
+        select: { id: true, url: true, mime: true },
+      })
+    : [];
+  const byId = new Map(creatives.map((creative) => [creative.id, creative]));
+  return rows.map((row) => ({ ...row, preview: previewOf(byId.get(row.creativeId) ?? null) }));
+}
+
+export async function listOwnLineItems(
+  app: FastifyInstance,
+  ownerId: string,
+): Promise<OwnLineItemView[]> {
+  const rows = await app.prisma.lineItem.findMany({
     where: { ownerId },
     select: OWN_FIELDS,
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     take: LIST_LIMIT,
   });
+  return withPreviews(app, ownerId, rows);
 }
 
 /** `null` when the id is malformed, unknown or another owner's: callers answer one 404 for all. */
@@ -33,7 +63,7 @@ export async function setLineItemActive(
   ownerId: string,
   id: string,
   active: boolean,
-) {
+): Promise<OwnLineItemView | null> {
   if (!OBJECT_ID.test(id)) return null;
   // The owner is part of the filter, so another owner's id changes nothing
   const { count } = await app.prisma.lineItem.updateMany({
@@ -41,7 +71,10 @@ export async function setLineItemActive(
     data: { active },
   });
   if (count === 0) return null;
-  return app.prisma.lineItem.findFirst({ where: { id, ownerId }, select: OWN_FIELDS });
+  const row = await app.prisma.lineItem.findFirst({ where: { id, ownerId }, select: OWN_FIELDS });
+  if (!row) return null;
+  const [item] = await withPreviews(app, ownerId, [row]);
+  return item ?? null;
 }
 
 /**
