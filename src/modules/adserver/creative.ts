@@ -3,6 +3,7 @@ import type { FastifyInstance } from "fastify";
 import { imageSize } from "image-size";
 import DOMPurify from "isomorphic-dompurify";
 import { OBJECT_ID } from "../../utils/object-id.js";
+import { CREATIVE_IMAGE_PATH, HTML_MIME } from "./creative-preview.js";
 import { makeRoomForCreative } from "./service/quota.js";
 
 /**
@@ -49,9 +50,6 @@ const IMAGE_TYPES: Record<string, { mime: string }> = {
   gif: { mime: "image/gif" },
   webp: { mime: "image/webp" },
 };
-
-/** Public path of a stored image; relative, so the site reaches it through its `/api/*` rewrite. */
-export const CREATIVE_IMAGE_PATH = "/api/creative-images/";
 
 export function creativeImageUrl(key: string): string {
   return `${CREATIVE_IMAGE_PATH}${key}`;
@@ -154,7 +152,7 @@ export async function resolveCreative(app: FastifyInstance, input: CreativeInput
         // Stored only in the database: no file, no URL on the API origin
         filename: "",
         url: "",
-        mime: "text/html",
+        mime: HTML_MIME,
         html,
         width: input.size.w,
         height: input.size.h,

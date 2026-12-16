@@ -1,6 +1,7 @@
 import { type Static, Type } from "@sinclair/typebox";
 import { ID_PARAM_MAX_LENGTH, OBJECT_ID_LENGTH } from "../../utils/object-id.js";
 import { MAX_CREATIVE_HTML_LENGTH } from "./creative.js";
+import { OwnLineItemPreview } from "./creative-preview.js";
 
 /** "300x250": each side 1-99999 px; an upper case X is accepted and lowered later. */
 export const SIZE_PATTERN = "^[1-9][0-9]{0,4}[xX][1-9][0-9]{0,4}$";
@@ -65,5 +66,6 @@ export const OwnLineItem = Type.Object({
   active: Type.Boolean(),
   creativeId: Type.String(),
   createdAt: Type.String({ format: "date-time" }),
+  preview: OwnLineItemPreview,
 });
 export const OwnLineItemList = Type.Object({ items: Type.Array(OwnLineItem) });
