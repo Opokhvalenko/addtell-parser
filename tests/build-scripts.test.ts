@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
+import { isLocalDatabaseUrl } from "../src/config/database.js";
 
 /**
  * `tsc` never deletes: a file compiled once stays in `dist/` after its source is gone, and
@@ -56,5 +57,31 @@ describe("the build starts from an empty dist", () => {
     clean(dir);
     clean(dir);
     assert.ok(!existsSync(join(dir, "dist")));
+  });
+});
+
+describe("local development never reaches the production database", () => {
+  // `prisma db push` bypasses the database guard and drops the TTL indexes; `db:push` does neither
+  test("no npm script runs a raw prisma db push", () => {
+    for (const [name, command] of Object.entries(scripts)) {
+      assert.doesNotMatch(command ?? "", /prisma\s+db\s+push/, name);
+    }
+  });
+
+  test(".env.example points at a local database and never sets production", () => {
+    const example = readFileSync(new URL("../.env.example", import.meta.url), "utf8");
+    const values = new Map(
+      example
+        .split("\n")
+        .filter((line) => /^[A-Z_]+=/.test(line))
+        .map((line) => {
+          const eq = line.indexOf("=");
+          return [line.slice(0, eq), line.slice(eq + 1)];
+        }),
+    );
+    const databaseUrl = values.get("DATABASE_URL") ?? "";
+    assert.ok(isLocalDatabaseUrl(databaseUrl), databaseUrl);
+    assert.match(databaseUrl, /directConnection=true/);
+    assert.notEqual(values.get("NODE_ENV"), "production");
   });
 });
