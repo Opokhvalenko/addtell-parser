@@ -23,8 +23,10 @@ export function normalizeSizes(sizes: readonly string[]): string[] {
 }
 
 export function normalizeGeo(list: readonly string[] | string | undefined): string[] {
-  const raw = typeof list === "string" ? list.split(",") : (list ?? []);
-  return raw.map((s) => s.trim().toUpperCase()).filter(Boolean);
+  let raw: readonly string[] = [];
+  if (typeof list === "string") raw = list.split(",");
+  else if (list) raw = list;
+  return raw.map((code) => code.trim().toUpperCase()).filter(Boolean);
 }
 
 export function validateCpm(min?: number, max?: number): void {
@@ -40,8 +42,9 @@ export function validateCpm(min?: number, max?: number): void {
 export function formNumber(value: string | undefined): number | string | undefined {
   const text = value?.trim() ?? "";
   if (text === "") return undefined;
-  const n = Number(text);
-  return Number.isNaN(n) ? text : n;
+  const parsed = Number(text);
+  if (Number.isNaN(parsed)) return text;
+  return parsed;
 }
 
 /** Checks a value built by hand (the multipart form) against a TypeBox schema; 400 on the first error. */
@@ -52,5 +55,6 @@ export function assertMatches<T extends TSchema>(
   const error = Value.Errors(schema, value).First();
   if (!error) return;
   const field = error.path.replace(/^\//, "").replace(/\//g, ".");
-  throw badRequest(field ? `${field}: ${error.message}` : error.message);
+  if (!field) throw badRequest(error.message);
+  throw badRequest(`${field}: ${error.message}`);
 }

@@ -41,12 +41,11 @@ const imageRoutes: FastifyPluginAsync = async (app) => {
       // A malformed key gets the same answer as an unknown one
       // Exact match only (keys are lower case): one URL per image, one cache entry
       const { key } = req.params;
-      const image = IMAGE_KEY.test(key)
-        ? await app.prisma.creativeImage.findUnique({
-            where: { key },
-            select: { mime: true, data: true },
-          })
-        : null;
+      if (!IMAGE_KEY.test(key)) throw app.httpErrors.notFound("Image not found");
+      const image = await app.prisma.creativeImage.findUnique({
+        where: { key },
+        select: { mime: true, data: true },
+      });
       if (!image) throw app.httpErrors.notFound("Image not found");
       // Prisma returns Bytes as a Uint8Array; Fastify sends a Buffer as raw bytes
       return reply.type(image.mime).send(Buffer.from(image.data));

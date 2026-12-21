@@ -3,7 +3,8 @@ import { describe, test } from "node:test";
 import { Type } from "@sinclair/typebox";
 import { type DemoAd, demoAdBody, demoAdHtml } from "../src/modules/adserver/demo-ads.js";
 import { filterGeo } from "../src/modules/adserver/pipeline/filters/geo.js";
-import { assertMatches, formNumber } from "../src/modules/adserver/utils/validate.js";
+import { slotSizeKey } from "../src/modules/adserver/routes.js";
+import { assertMatches, formNumber, normalizeGeo } from "../src/modules/adserver/utils/validate.js";
 
 /** A fixed ad, so later copy or colour edits of `DEMO_ADS` do not touch these strings. */
 const PIN_AD: DemoAd = {
@@ -129,6 +130,16 @@ describe("filterGeo", () => {
   });
 });
 
+describe("normalizeGeo", () => {
+  test("a list or a comma string becomes trimmed upper-case codes without blanks", () => {
+    assert.deepEqual(normalizeGeo([" ua ", "", "us"]), ["UA", "US"]);
+    assert.deepEqual(normalizeGeo(" ua,,us "), ["UA", "US"]);
+    assert.deepEqual(normalizeGeo(""), []);
+    assert.deepEqual(normalizeGeo([]), []);
+    assert.deepEqual(normalizeGeo(undefined), []);
+  });
+});
+
 describe("formNumber", () => {
   const cases: Array<[string | undefined, number | string | undefined]> = [
     [undefined, undefined],
@@ -166,5 +177,61 @@ describe("assertMatches", () => {
       message: "a.b: Expected string",
       statusCode: 400,
     });
+  });
+});
+
+describe("slotSizeKey", () => {
+  type Sized = Parameters<typeof slotSizeKey>[0];
+
+  /** The expression `slotSizeKey` replaced, kept verbatim as the reference answer. */
+  function before(lineItem: Sized): string | undefined {
+    const fallbackSize =
+      (lineItem.creative.width ?? 0) > 0 && (lineItem.creative.height ?? 0) > 0
+        ? `${lineItem.creative.width}x${lineItem.creative.height}`
+        : "0x0";
+    return Array.isArray(lineItem.sizes) && lineItem.sizes.length > 0
+      ? lineItem.sizes[0]
+      : fallbackSize;
+  }
+
+  const creatives: Array<Sized["creative"]> = [
+    { width: 5, height: 7 },
+    { width: 0, height: 7 },
+    { width: 5, height: 0 },
+    { width: null, height: null },
+    { width: 5, height: null },
+    {},
+  ];
+  const sizeLists: Array<[string, Partial<Pick<Sized, "sizes">>]> = [
+    ["no sizes key", {}],
+    ["no sizes", { sizes: [] }],
+    ["a blank size", { sizes: [""] }],
+    ["one size", { sizes: ["728x90"] }],
+    ["two sizes", { sizes: ["320x50", "728x90"] }],
+  ];
+  for (const [label, sizes] of sizeLists) {
+    for (const creative of creatives) {
+      test(`${label}, creative ${JSON.stringify(creative)}: same key as before`, () => {
+        const lineItem: Sized = { ...sizes, creative };
+        assert.equal(slotSizeKey(lineItem), before(lineItem));
+      });
+    }
+  }
+
+  test("a stored value that is not an array falls back like before", () => {
+    // The types promise an array; this pins the guard for a malformed document
+    const lineItem: Sized = JSON.parse('{"sizes":"728x90","creative":{"width":5,"height":7}}');
+    assert.equal(slotSizeKey(lineItem), "5x7");
+    assert.equal(before(lineItem), "5x7");
+    const noCreativeSize: Sized = JSON.parse('{"sizes":"728x90","creative":{}}');
+    assert.equal(slotSizeKey(noCreativeSize), "0x0");
+    assert.equal(before(noCreativeSize), "0x0");
+  });
+
+  test("the reference answers themselves", () => {
+    assert.equal(before({ sizes: ["728x90"], creative: { width: 5, height: 7 } }), "728x90");
+    assert.equal(before({ creative: { width: 5, height: 7 } }), "5x7");
+    assert.equal(before({ sizes: [], creative: { width: 0, height: 7 } }), "0x0");
+    assert.equal(before({ sizes: [""], creative: {} }), "");
   });
 });

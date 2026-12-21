@@ -41,9 +41,10 @@ function isAdType(x: string): x is AdType {
   return (AD_TYPES as readonly string[]).includes(x);
 }
 
-function parseAdType(v: unknown): AdType {
-  const s = String(v ?? "").toLowerCase();
-  return isAdType(s) ? s : "banner";
+function parseAdType(value: unknown): AdType {
+  const normalized = String(value ?? "").toLowerCase();
+  if (isAdType(normalized)) return normalized;
+  return "banner";
 }
 
 /** The form's text fields as a line item body; the schema then checks it like a JSON body. */
@@ -74,6 +75,11 @@ const routes: FastifyPluginAsync = async (app) => {
   // Creations write to the database (images included): a lower limit than reads
   const createLimit = { max: app.config.AD_CREATE_RATE_LIMIT_MAX, timeWindow: CREATE_WINDOW };
   const ownerOf = (req: FastifyRequest) => (req.user as { id: string }).id;
+  /** The signed-in viewer's id; a guest (no or expired session) has none. */
+  const viewerIdOf = async (req: FastifyRequest): Promise<string | undefined> => {
+    if (!(await app.verifyAccess(req))) return undefined;
+    return ownerOf(req);
+  };
 
   app.get(
     "/bid",
@@ -83,20 +89,20 @@ const routes: FastifyPluginAsync = async (app) => {
       config: { public: true, rateLimit: { max: 120 } },
     },
     async (req, reply) => {
-      const q = req.query as Partial<BidQuery>;
+      const query = req.query as Partial<BidQuery>;
       // Only the server-signed cookie: an id from the query would let a client spend
       // (or reset) someone else's frequency cap
       const uid = (req as ReqWithUid).uid ?? ANONYMOUS_UID;
       // Optional on this public route: a signed-in owner also gets their own line items.
       // An expired or missing session is simply a guest
-      const viewerId = (await app.verifyAccess(req)) ? ownerOf(req) : undefined;
+      const viewerId = await viewerIdOf(req);
 
       const lineItem = await pickLineItem(app, {
-        size: getSizeKey(q.size),
-        geo: getGeo(q.geo),
-        type: parseAdType(q.type),
+        size: getSizeKey(query.size),
+        geo: getGeo(query.geo),
+        type: parseAdType(query.type),
         uid,
-        floorCpm: getFloor(q.floorCpm),
+        floorCpm: getFloor(query.floorCpm),
         viewerId,
       });
       if (!lineItem) return reply.code(204).send();
@@ -160,13 +166,13 @@ const routes: FastifyPluginAsync = async (app) => {
 
     const fields: Record<string, string | undefined> = {};
     let image: Buffer | null = null;
-    const isFile = (p: Multipart | MultipartFile): p is MultipartFile => p.type === "file";
-    for await (const p of req.parts() as AsyncIterableIterator<Multipart | MultipartFile>) {
-      if (isFile(p)) {
+    const isFile = (part: Multipart | MultipartFile): part is MultipartFile => part.type === "file";
+    for await (const part of req.parts() as AsyncIterableIterator<Multipart | MultipartFile>) {
+      if (isFile(part)) {
         // The client's file name and MIME type are ignored: the bytes decide the type
-        image = await p.toBuffer();
+        image = await part.toBuffer();
       } else {
-        fields[p.fieldname] = typeof p.value === "string" ? p.value : String(p.value ?? "");
+        fields[part.fieldname] = String(part.value ?? "");
       }
     }
 
@@ -175,11 +181,17 @@ const routes: FastifyPluginAsync = async (app) => {
     assertMatches(lineItemBody, body);
     const { id } = await createLineItem(app, ownerOf(req), {
       ...body,
-      image: image && image.length > 0 ? image : null,
+      image: nonEmpty(image),
     });
     return reply.code(201).send({ id });
   });
 };
+
+/** An empty file part (a file input left blank) counts as no image. */
+function nonEmpty(image: Buffer | null): Buffer | null {
+  if (!image || image.length === 0) return null;
+  return image;
+}
 
 function getGeo(queryGeo: unknown): string | undefined {
   if (queryGeo !== undefined && queryGeo !== null) {
@@ -203,20 +215,24 @@ function getSizeKey(querySize: unknown): SizeKey {
   return "300x250";
 }
 
-function getCreativeSize(lineItem: {
+type SizedLineItem = {
   sizes?: string[];
   creative: { width?: number | null; height?: number | null };
-}) {
+};
+
+/** The size to draw the ad at: the first listed size, else the creative's own, else "0x0". */
+export function slotSizeKey(lineItem: SizedLineItem): string | undefined {
+  if (Array.isArray(lineItem.sizes) && lineItem.sizes.length > 0) return lineItem.sizes[0];
+  const { width, height } = lineItem.creative;
+  if ((width ?? 0) > 0 && (height ?? 0) > 0) return `${width}x${height}`;
+  return "0x0";
+}
+
+function getCreativeSize(lineItem: SizedLineItem) {
   let w = 0;
   let h = 0;
 
-  const fallbackSize =
-    (lineItem.creative.width ?? 0) > 0 && (lineItem.creative.height ?? 0) > 0
-      ? `${lineItem.creative.width}x${lineItem.creative.height}`
-      : "0x0";
-
-  const sizeKey =
-    Array.isArray(lineItem.sizes) && lineItem.sizes.length > 0 ? lineItem.sizes[0] : fallbackSize;
+  const sizeKey = slotSizeKey(lineItem);
 
   try {
     const parsed = parseSizeKey(sizeKey || "300x250");

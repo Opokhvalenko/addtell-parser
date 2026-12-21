@@ -33,13 +33,12 @@ async function withPreviews(
   ownerId: string,
   rows: OwnLineItemRow[],
 ): Promise<OwnLineItemView[]> {
+  if (rows.length === 0) return [];
   const ids = [...new Set(rows.map((row) => row.creativeId))];
-  const creatives = ids.length
-    ? await app.prisma.creative.findMany({
-        where: { id: { in: ids }, ownerId },
-        select: { id: true, url: true, mime: true },
-      })
-    : [];
+  const creatives = await app.prisma.creative.findMany({
+    where: { id: { in: ids }, ownerId },
+    select: { id: true, url: true, mime: true },
+  });
   const byId = new Map(creatives.map((creative) => [creative.id, creative]));
   return rows.map((row) => ({ ...row, preview: previewOf(byId.get(row.creativeId) ?? null) }));
 }

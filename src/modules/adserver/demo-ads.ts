@@ -121,27 +121,40 @@ const TAGLINE_MIN_HEIGHT = 45;
 const HEADLINE_FONT_PX = { oneLine: 16, stacked: 20 } as const;
 const TAGLINE_FONT_PX = 13;
 
+/** The flex rules and headline size for a slot of this height. */
+function layoutOf(height: number): { flex: string; headlinePx: number } {
+  if (height <= ONE_LINE_MAX_HEIGHT) {
+    return {
+      flex: "flex-direction:row;justify-content:space-between;gap:12px;padding:0 16px",
+      headlinePx: HEADLINE_FONT_PX.oneLine,
+    };
+  }
+  return {
+    flex: "flex-direction:column;justify-content:center;gap:10px;padding:16px",
+    headlinePx: HEADLINE_FONT_PX.stacked,
+  };
+}
+
+/** The tagline span, or nothing when the slot is too short for it. */
+function taglineHtml(ad: DemoAd, height: number): string {
+  if (height <= TAGLINE_MIN_HEIGHT) return "";
+  return `<span style="font-size:${TAGLINE_FONT_PX}px">${escapeHtml(ad.tagline)}</span>`;
+}
+
 export function demoAdHtml(ad: DemoAd): string {
   const { w, h } = firstSize([ad.size]);
-  const oneLine = h <= ONE_LINE_MAX_HEIGHT;
+  const layout = layoutOf(h);
   const box = [
     `width:${w}px;height:${h}px;box-sizing:border-box;overflow:hidden`,
     `background:${ad.background};color:#ffffff;font-family:Arial,sans-serif`,
     "display:flex;align-items:center;text-align:center",
-    oneLine
-      ? "flex-direction:row;justify-content:space-between;gap:12px;padding:0 16px"
-      : "flex-direction:column;justify-content:center;gap:10px;padding:16px",
+    layout.flex,
   ].join(";");
   const button = `background:${ad.accent};color:#1a1a1a;padding:6px 12px;border-radius:4px;white-space:nowrap;font-weight:bold`;
-  const tagline =
-    h > TAGLINE_MIN_HEIGHT
-      ? `<span style="font-size:${TAGLINE_FONT_PX}px">${escapeHtml(ad.tagline)}</span>`
-      : "";
-  const headlinePx = oneLine ? HEADLINE_FONT_PX.oneLine : HEADLINE_FONT_PX.stacked;
   return [
     `<div style="${box}">`,
-    `<strong style="color:${ad.accent};font-size:${headlinePx}px">${escapeHtml(ad.headline)}</strong>`,
-    tagline,
+    `<strong style="color:${ad.accent};font-size:${layout.headlinePx}px">${escapeHtml(ad.headline)}</strong>`,
+    taglineHtml(ad, h),
     `<span style="${button}">${escapeHtml(ad.cta)}</span>`,
     "</div>",
   ].join("");
@@ -149,6 +162,9 @@ export function demoAdHtml(ad: DemoAd): string {
 
 /** The entry as the create form would send it; a test checks it against the route schema. */
 export function demoAdBody(ad: DemoAd): LineItemBody {
+  // Absent, not `undefined`, for an uncapped ad
+  const optional: Pick<LineItemBody, "frequencyPerDay"> = {};
+  if (ad.frequencyPerDay !== undefined) optional.frequencyPerDay = ad.frequencyPerDay;
   return {
     name: ad.name,
     sizes: [ad.size],
@@ -156,7 +172,7 @@ export function demoAdBody(ad: DemoAd): LineItemBody {
     geo: [...ad.geo],
     minCpm: ad.minCpm,
     maxCpm: ad.maxCpm,
-    ...(ad.frequencyPerDay === undefined ? {} : { frequencyPerDay: ad.frequencyPerDay }),
+    ...optional,
     html: demoAdHtml(ad),
   };
 }

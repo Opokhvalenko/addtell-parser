@@ -18,31 +18,34 @@ type Candidate = Awaited<ReturnType<ReturnType<typeof lineItemRepo>["findCandida
  */
 async function servedOwnerIds(app: FastifyInstance, viewerId?: string): Promise<string[]> {
   const emails = publicOwnerEmails(app.config);
-  const operators =
-    emails.length === 0
-      ? []
-      : await app.prisma.user.findMany({ where: { email: { in: emails } }, select: { id: true } });
-  const ids = operators.map((user) => user.id);
+  const ids: string[] = [];
+  if (emails.length > 0) {
+    const operators = await app.prisma.user.findMany({
+      where: { email: { in: emails } },
+      select: { id: true },
+    });
+    ids.push(...operators.map((user) => user.id));
+  }
   if (viewerId) ids.push(viewerId);
   return ids;
 }
 
-export async function pickLineItem(app: FastifyInstance, q: BidQuery) {
-  const ownerIds = await servedOwnerIds(app, q.viewerId);
+export async function pickLineItem(app: FastifyInstance, query: BidQuery) {
+  const ownerIds = await servedOwnerIds(app, query.viewerId);
   if (ownerIds.length === 0) return null;
   const liRepo = lineItemRepo(app);
   const all = await liRepo.findCandidates({
-    size: q.size,
-    adType: q.type ?? "banner",
+    size: query.size,
+    adType: query.type ?? "banner",
     ownerIds,
   });
   let items: Candidate[] = all.slice();
   items = filterActive(items);
-  items = filterAdType(items, q.type ?? "banner");
-  items = filterSize(items, q.size);
-  items = q.geo ? filterGeo(items, q.geo.toUpperCase()) : items;
-  items = filterFloor(items, q.floorCpm);
-  const uid = q.uid ?? "anon";
+  items = filterAdType(items, query.type ?? "banner");
+  items = filterSize(items, query.size);
+  items = filterGeo(items, query.geo?.toUpperCase());
+  items = filterFloor(items, query.floorCpm);
+  const uid = query.uid ?? "anon";
   for (const li of items) {
     if (await passFrequencyCap(app, uid, li)) return li;
   }
