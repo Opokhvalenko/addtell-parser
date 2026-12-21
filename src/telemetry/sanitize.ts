@@ -9,6 +9,13 @@ import type {
   SpanProcessor,
   TimedEvent,
 } from "@opentelemetry/sdk-trace";
+import {
+  FS_AREA_ATTRIBUTE,
+  FS_AREA_STATIC,
+  FS_SCOPE,
+  FS_SPAN_PREFIX,
+  isFsProbe,
+} from "./fs-filter.js";
 
 /*
  * Everything exported leaves for a third party (Grafana Cloud). The rules here keep out what
@@ -28,6 +35,8 @@ const GUARDED_PREFIXES = [
   "user_agent.",
   "tls.",
   "dns.",
+  // fs spans: a library update or a hook adding `file.path` must not export a path
+  "file.",
 ];
 
 /**
@@ -197,6 +206,47 @@ export class PrismaRootTraceFilter implements SpanProcessor {
     if (this.dropped.size <= MAX_DROPPED_TRACES) return;
     const oldest = this.dropped.values().next().value;
     if (oldest !== undefined) this.dropped.delete(oldest);
+  }
+}
+
+/**
+ * Keeps an fs span only when `fsEndHook` labelled it with an area and it is not an existence
+ * check (fs-filter.ts); every other fs span is dropped, so a file path or a missing file's name
+ * never leaves. fs spans have no children (the library runs the call with tracing suppressed),
+ * so a dropped one leaves no orphans. Other spans pass untouched.
+ * Deliberately not an allow-list of `open`: any other request-time file work in `public/`
+ * (a `readFile`, a write) is the app's own and should show; only probes are noise.
+ */
+export function isExportedFsSpan(span: ReadableSpan): boolean {
+  if (span.instrumentationScope.name !== FS_SCOPE) return true;
+  if (!span.name.startsWith(FS_SPAN_PREFIX)) return false;
+  return (
+    span.attributes[FS_AREA_ATTRIBUTE] === FS_AREA_STATIC &&
+    !isFsProbe(span.name.slice(FS_SPAN_PREFIX.length))
+  );
+}
+
+export class FsSpanFilter implements SpanProcessor {
+  constructor(private readonly inner: SpanProcessor) {}
+
+  onStart(span: Span, parentContext: Context): void {
+    this.inner.onStart(span, parentContext);
+  }
+
+  onEnding(span: Span): void {
+    if (isExportedFsSpan(span)) this.inner.onEnding?.(span);
+  }
+
+  onEnd(span: ReadableSpan): void {
+    if (isExportedFsSpan(span)) this.inner.onEnd(span);
+  }
+
+  forceFlush(): Promise<void> {
+    return this.inner.forceFlush();
+  }
+
+  shutdown(): Promise<void> {
+    return this.inner.shutdown();
   }
 }
 

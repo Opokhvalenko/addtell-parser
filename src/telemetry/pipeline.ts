@@ -13,6 +13,7 @@ import {
   type SpanProcessor,
 } from "@opentelemetry/sdk-trace";
 import {
+  FsSpanFilter,
   PrismaRootTraceFilter,
   SanitizingLogRecordExporter,
   SanitizingSpanExporter,
@@ -63,8 +64,10 @@ export function spanProcessorsFromEnv(env: NodeJS.ProcessEnv = process.env): Spa
   return exporterKinds(env.OTEL_TRACES_EXPORTER, endpoint).map((kind) => {
     const exporter: SpanExporter =
       kind === "otlp" ? new OTLPTraceExporter() : new ConsoleSpanExporter();
-    return new PrismaRootTraceFilter(
-      new BatchSpanProcessor({ exporter: new SanitizingSpanExporter(exporter) }),
+    return new FsSpanFilter(
+      new PrismaRootTraceFilter(
+        new BatchSpanProcessor({ exporter: new SanitizingSpanExporter(exporter) }),
+      ),
     );
   });
 }
