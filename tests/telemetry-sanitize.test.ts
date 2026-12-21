@@ -93,6 +93,9 @@ describe("sanitizer: span attributes", () => {
     "server.port": 443,
     "url.path": "/api/whatever-a-scanner-sends",
     "url.full": "https://adtell-api.onrender.com/api/feed",
+    // fs spans (B9): only the area label may leave, never a path
+    "file.path": "/app/public/assets/tw-embed.css",
+    "file.name": "tw-embed.css",
   };
   const kept: Attributes = {
     "http.request.method": "GET",
@@ -107,6 +110,7 @@ describe("sanitizer: span attributes", () => {
     "db.collection.name": "User",
     "error.type": "500",
     "prisma.model": "User",
+    "adtell.fs.area": "static",
   };
 
   test("drops query strings, addresses, user agents and database queries", () => {
@@ -177,6 +181,8 @@ describe("sanitizer: error messages", () => {
       "bad token=x",
       "connect ECONNREFUSED 203.0.113.7:443",
       "connect ECONNREFUSED 2001:db8::7",
+      // An fs error quotes the path it was given (B9)
+      "ENOENT: no such file or directory, open '/app/public/x.css'",
     ]) {
       assert.equal(safeMessage(message, "E"), "E (message removed)", message);
     }

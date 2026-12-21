@@ -24,6 +24,7 @@ import {
 } from "@opentelemetry/semantic-conventions";
 import { PrismaInstrumentation } from "@prisma/instrumentation";
 import { deployedVersion } from "../config/version.js";
+import { fsCreateHook, fsEndHook } from "./fs-filter.js";
 import { pathOf } from "./labels.js";
 import { logProcessorsFromEnv, spanProcessorsFromEnv } from "./pipeline.js";
 
@@ -141,6 +142,20 @@ export const METRIC_VIEWS = [
  */
 export const redisStatement = (commandName: string): string => commandName;
 
+/**
+ * Static files only (telemetry/fs-filter.ts): a span per file opened in a request, labelled
+ * `adtell.fs.area`, never with its path. Existence checks, unlabelled calls (module reads,
+ * node_modules) are dropped at export (FsSpanFilter in sanitize.ts); calls outside a request
+ * make no span. Only calls through the fs module object are seen: ESM named imports
+ * (`import { readFile } from "node:fs"`) are not patched.
+ */
+export const FS_INSTRUMENTATION = {
+  enabled: true,
+  requireParentSpan: true,
+  createHook: fsCreateHook,
+  endHook: fsEndHook,
+} as const;
+
 export function initializeTelemetry(): void {
   // Standard OpenTelemetry switch; tests set it so exporters and timers do not keep the process alive
   if (process.env.OTEL_SDK_DISABLED === "true" || !exportConfigured()) return;
@@ -165,8 +180,7 @@ export function initializeTelemetry(): void {
 
   const instrumentations = [
     getNodeAutoInstrumentations({
-      // A span per file read or write is noise, not insight, for this service
-      "@opentelemetry/instrumentation-fs": { enabled: false },
+      "@opentelemetry/instrumentation-fs": FS_INSTRUMENTATION,
       // No fastify entry: the package dropped it (deprecated upstream); plugins/otel.plugin.ts
       // names the http server span after the route
       "@opentelemetry/instrumentation-http": {
