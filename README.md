@@ -208,7 +208,7 @@ of the standard variables is set; tests, CI and a plain `npm run dev` export not
 
 | Signal | What | Where in production |
 |---|---|---|
-| Traces | One span per HTTP request, named `METHOD /route`, with its Prisma queries, Redis commands (`get` / `set`, command name only; `server.address` is the Upstash host) and outgoing calls (Tinybird, feeds) as children | Grafana Cloud Tempo |
+| Traces | One span per HTTP request, named `METHOD /route`, with its Prisma queries, Redis commands (`get` / `set`, command name only; `server.address` is the Upstash host), outgoing calls (Tinybird, feeds) and static file opens (`fs open`, no path) as children | Grafana Cloud Tempo |
 | Logs | Pino lines with `trace_id` / `span_id` | Grafana Cloud Loki (and Render's log) |
 | Metrics | `http_requests_total`, `http_request_duration_ms` (by method, route pattern, status; in Grafana `http_request_duration_ms_milliseconds_*`), `memory_usage_bytes` | Grafana Cloud (Prometheus) |
 
@@ -220,7 +220,20 @@ chose), host, OS and process details of the server, spans of health checks (`/he
 `/api/health`) and of `/metrics`, traces of queries outside a request (startup, cron). Email and IP
 addresses (`name@domain.tld`) quoted in any other log string are replaced too; such strings are cut
 to 2048 characters first. Field names are not rewritten. The rules live in
-`src/telemetry/sanitize.ts` and run in front of every exporter. File system calls are not traced.
+`src/telemetry/sanitize.ts` and run in front of every exporter.
+
+File system calls are traced for static files only: a request that serves a file from `public/`
+gets an `fs open` child span with the label `adtell.fs.area=static`, without the path or the file
+name (a failed open keeps only the error class). A 304, a `HEAD` or a 404 opens no file, so it gets
+no fs span. Any other call on a path under `public/` inside a request is kept the same way. Not
+traced: existence checks and directory listings (the `FS_PROBES` list: `stat`, `access`,
+`readdir` and others), reads through an open file descriptor, files outside `public/`
+(templates, the app's own modules) or in a `node_modules` folder inside it, calls outside a
+request (startup, cron) and modules that import fs functions by name
+(`import { readFile } from "node:fs"`), which the instrumentation cannot patch.
+The rule lives in `src/telemetry/fs-filter.ts`; the spans it drops are removed in front of the
+exporter (`FsSpanFilter`).
+
 Outgoing calls carry a W3C `traceparent` header (a random trace id, nothing else), feed hosts
 included. A span is marked failed only when the client gets a 5xx (a 409 conflict is not).
 
