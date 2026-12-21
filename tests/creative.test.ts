@@ -1,11 +1,25 @@
 import { strict as assert } from "node:assert";
 import { after, before, beforeEach, describe, test } from "node:test";
 import type { FastifyInstance } from "fastify";
+import { imageSize } from "image-size";
 import { detectImage, sanitizeCreativeHtml } from "../src/modules/adserver/creative.js";
 import { multipart, PNG_1X1 } from "./multipart.js";
 import { closeTestApp, createTestApp } from "./setup.js";
 
 const HTML_BYTES = Buffer.from("<html><script>alert(1)</script></html>");
+
+/**
+ * A BMP header (4×3): a real raster image, but not a type the ad server accepts.
+ * Offsets: "BM" signature at 0, DIB header size at 14, width at 18, height at 22.
+ */
+function bmpBytes(): Buffer {
+  const bytes = Buffer.alloc(30);
+  bytes.write("BM", 0);
+  bytes.writeUInt32LE(40, 14);
+  bytes.writeInt32LE(4, 18);
+  bytes.writeInt32LE(3, 22);
+  return bytes;
+}
 
 let app: FastifyInstance;
 
@@ -42,6 +56,11 @@ describe("detectImage", () => {
   });
   test("rejects HTML regardless of the file name it came with", () => {
     assert.equal(detectImage(HTML_BYTES), null);
+  });
+  test("rejects a raster type the parser reads but ads do not accept (BMP)", () => {
+    // The parser must read it, or this would pass through the parse-error path instead
+    assert.equal(imageSize(bmpBytes()).type, "bmp");
+    assert.equal(detectImage(bmpBytes()), null);
   });
 });
 
@@ -172,5 +191,22 @@ describe("creative routes", () => {
     });
     assert.equal(res.statusCode, 400);
     assert.equal(await app.prisma.creative.count(), 0);
+  });
+
+  test("an empty file part (0 bytes, with a file name) counts as no image", async () => {
+    // Without a file name the parser drops the part, so the name is what makes this a file
+    const form = multipart(
+      { name: "Empty file", sizes: "300x250", adType: "banner", html: "<b>ad</b>" },
+      { name: "empty.png", type: "image/png", bytes: Buffer.alloc(0) },
+    );
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/ads/lineitems",
+      headers: { ...form.headers, cookie: alice },
+      payload: form.payload,
+    });
+    assert.equal(res.statusCode, 201);
+    const creative = await app.prisma.creative.findFirst();
+    assert.equal(creative?.html, "<b>ad</b>");
   });
 });

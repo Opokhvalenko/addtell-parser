@@ -1,0 +1,170 @@
+import { strict as assert } from "node:assert";
+import { describe, test } from "node:test";
+import { Type } from "@sinclair/typebox";
+import { type DemoAd, demoAdBody, demoAdHtml } from "../src/modules/adserver/demo-ads.js";
+import { filterGeo } from "../src/modules/adserver/pipeline/filters/geo.js";
+import { assertMatches, formNumber } from "../src/modules/adserver/utils/validate.js";
+
+/** A fixed ad, so later copy or colour edits of `DEMO_ADS` do not touch these strings. */
+const PIN_AD: DemoAd = {
+  name: "Pin",
+  size: "300x250",
+  active: true,
+  minCpm: 1,
+  maxCpm: 2,
+  geo: [],
+  headline: "Head & <b>",
+  tagline: "Tag <i>",
+  cta: "Go & buy",
+  background: "#102030",
+  accent: "#a0b0c0",
+};
+
+const BOX =
+  "box-sizing:border-box;overflow:hidden;background:#102030;color:#ffffff;" +
+  "font-family:Arial,sans-serif;display:flex;align-items:center;text-align:center;";
+const ONE_LINE = "flex-direction:row;justify-content:space-between;gap:12px;padding:0 16px";
+const STACKED = "flex-direction:column;justify-content:center;gap:10px;padding:16px";
+const headline = (px: number) =>
+  `<strong style="color:#a0b0c0;font-size:${px}px">Head &amp; &lt;b&gt;</strong>`;
+const TAGLINE = '<span style="font-size:13px">Tag &lt;i&gt;</span>';
+const BUTTON =
+  '<span style="background:#a0b0c0;color:#1a1a1a;padding:6px 12px;border-radius:4px;' +
+  'white-space:nowrap;font-weight:bold">Go &amp; buy</span>';
+
+describe("demoAdHtml", () => {
+  // Pinned output at the layout and tagline boundaries (h 45/46, 90/91)
+  const cases: Array<[string, string]> = [
+    [
+      "300x45",
+      `<div style="width:300px;height:45px;${BOX}${ONE_LINE}">${headline(16)}${BUTTON}</div>`,
+    ],
+    [
+      "300x46",
+      `<div style="width:300px;height:46px;${BOX}${ONE_LINE}">${headline(16)}${TAGLINE}${BUTTON}</div>`,
+    ],
+    [
+      "300x90",
+      `<div style="width:300px;height:90px;${BOX}${ONE_LINE}">${headline(16)}${TAGLINE}${BUTTON}</div>`,
+    ],
+    [
+      "300x91",
+      `<div style="width:300px;height:91px;${BOX}${STACKED}">${headline(20)}${TAGLINE}${BUTTON}</div>`,
+    ],
+    [
+      "300x250",
+      `<div style="width:300px;height:250px;${BOX}${STACKED}">${headline(20)}${TAGLINE}${BUTTON}</div>`,
+    ],
+  ];
+  for (const [size, expected] of cases) {
+    test(`${size}: layout, headline size and tagline`, () => {
+      assert.equal(demoAdHtml({ ...PIN_AD, size }), expected);
+    });
+  }
+});
+
+describe("demoAdBody", () => {
+  test("an uncapped ad has no frequencyPerDay key at all; a capped one has it before html", () => {
+    assert.equal("frequencyPerDay" in demoAdBody(PIN_AD), false);
+    assert.deepEqual(Object.keys(demoAdBody(PIN_AD)), [
+      "name",
+      "sizes",
+      "adType",
+      "geo",
+      "minCpm",
+      "maxCpm",
+      "html",
+    ]);
+    const capped = demoAdBody({ ...PIN_AD, frequencyPerDay: 3 });
+    assert.deepEqual(Object.keys(capped), [
+      "name",
+      "sizes",
+      "adType",
+      "geo",
+      "minCpm",
+      "maxCpm",
+      "frequencyPerDay",
+      "html",
+    ]);
+    assert.equal(capped.frequencyPerDay, 3);
+  });
+
+  test("the body carries the ad's values and a copy of its geo list", () => {
+    const ad = { ...PIN_AD, geo: ["UA"] };
+    const body = demoAdBody(ad);
+    assert.deepEqual(body, {
+      name: "Pin",
+      sizes: ["300x250"],
+      adType: "banner",
+      geo: ["UA"],
+      minCpm: 1,
+      maxCpm: 2,
+      html: demoAdHtml(ad),
+    });
+    assert.notEqual(body.geo, ad.geo);
+  });
+});
+
+describe("filterGeo", () => {
+  const items = [
+    { id: "ua", geo: ["UA"] },
+    { id: "any", geo: [] },
+    { id: "unset" },
+    { id: "null", geo: null },
+  ];
+  const ids = (list: Array<{ id: string }>) => list.map((item) => item.id);
+
+  test("no geo or an empty geo keeps every item", () => {
+    assert.deepEqual(ids(filterGeo(items)), ["ua", "any", "unset", "null"]);
+    assert.deepEqual(ids(filterGeo(items, "")), ["ua", "any", "unset", "null"]);
+  });
+
+  test("a geo keeps the items for it and the untargeted ones", () => {
+    assert.deepEqual(ids(filterGeo(items, "UA")), ["ua", "any", "unset", "null"]);
+    assert.deepEqual(ids(filterGeo(items, "US")), ["any", "unset", "null"]);
+  });
+
+  test("the match is case-sensitive: callers pass an upper-case code", () => {
+    assert.deepEqual(ids(filterGeo(items, "ua")), ["any", "unset", "null"]);
+  });
+});
+
+describe("formNumber", () => {
+  const cases: Array<[string | undefined, number | string | undefined]> = [
+    [undefined, undefined],
+    [" ", undefined],
+    ["0", 0],
+    [" 7 ", 7],
+    // Current behaviour, pinned as is: the schema's numeric bounds reject it later
+    ["Infinity", Number.POSITIVE_INFINITY],
+    ["-Infinity", Number.NEGATIVE_INFINITY],
+    ["abc", "abc"],
+    ["NaN", "NaN"],
+  ];
+  for (const [input, expected] of cases) {
+    test(`${JSON.stringify(input)} → ${String(expected)}`, () => {
+      assert.equal(formNumber(input), expected);
+    });
+  }
+});
+
+describe("assertMatches", () => {
+  test("a matching value passes without an error", () => {
+    assert.doesNotThrow(() => assertMatches(Type.Object({ a: Type.String() }), { a: "x" }));
+  });
+
+  test("an error at the root has no field prefix", () => {
+    assert.throws(() => assertMatches(Type.Object({ a: Type.String() }), 5), {
+      message: "Expected object",
+      statusCode: 400,
+    });
+  });
+
+  test("a nested field error is prefixed with its dotted path", () => {
+    const schema = Type.Object({ a: Type.Object({ b: Type.String() }) });
+    assert.throws(() => assertMatches(schema, { a: { b: 1 } }), {
+      message: "a.b: Expected string",
+      statusCode: 400,
+    });
+  });
+});
