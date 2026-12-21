@@ -35,7 +35,8 @@ export function lineItemRepo(app: FastifyInstance) {
       const byId = new Map(creatives.map((creative) => [creative.id, creative]));
       return items.flatMap((item) => {
         const creative = byId.get(item.creativeId);
-        return creative && isServableCreative(creative) ? [{ ...item, creative }] : [];
+        if (!creative || !isServableCreative(creative)) return [];
+        return [{ ...item, creative }];
       });
     },
   };

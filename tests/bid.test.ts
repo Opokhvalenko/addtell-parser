@@ -25,6 +25,14 @@ const bid = (query = "size=300x250&type=banner", cookie?: string) =>
     ...(cookie ? { headers: { cookie } } : {}),
   });
 
+/** Creates a line item, checks it was created and returns its id. */
+const createdId = async (body: Record<string, unknown>): Promise<string> => {
+  const res = await createLineItem(body);
+  assert.equal(res.statusCode, 201);
+  const created: { id: string } = res.json();
+  return created.id;
+};
+
 const uidCookie = (res: Awaited<ReturnType<typeof bid>>) => {
   const uid = res.cookies.find((c) => c.name === "uid");
   return uid ? `uid=${uid.value}` : "";
@@ -81,5 +89,21 @@ describe("own ad server: GET /api/bid", () => {
     await createLineItem({ geo: ["UA"] });
     assert.equal((await bid("size=300x250&type=banner&geo=US")).statusCode, 204);
     assert.equal((await bid("size=300x250&type=banner&geo=UA")).statusCode, 200);
+  });
+
+  test("ad type: the requested type is served; a missing or unknown type means banner", async () => {
+    const bannerId = await createdId({ name: "Banner" });
+    // The video item bids higher, so a wrong fallback to "any type" would serve it, not the banner
+    const videoId = await createdId({ name: "Video", adType: "video", maxCpm: 5 });
+    const servedId = async (query: string) => {
+      const res = await bid(query);
+      assert.equal(res.statusCode, 200, query);
+      const served: { lineItemId: string } = res.json();
+      return served.lineItemId;
+    };
+    assert.equal(await servedId("size=300x250&type=video"), videoId);
+    assert.equal(await servedId("size=300x250&type=VIDEO"), videoId);
+    assert.equal(await servedId("size=300x250&type=unknown"), bannerId);
+    assert.equal(await servedId("size=300x250"), bannerId);
   });
 });

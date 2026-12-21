@@ -80,8 +80,10 @@ export function sanitizeCreativeHtml(html: string): string {
 export function detectImage(buffer: Buffer) {
   try {
     const { type, width, height } = imageSize(buffer);
-    const known = type ? IMAGE_TYPES[type] : undefined;
-    return known ? { ...known, width: width ?? 0, height: height ?? 0 } : null;
+    if (!type) return null;
+    const known = IMAGE_TYPES[type];
+    if (!known) return null;
+    return { ...known, width: width ?? 0, height: height ?? 0 };
   } catch {
     return null;
   }
@@ -99,13 +101,12 @@ export type CreativeInput = {
 /** Returns the id of the creative to use: an own existing one, or a newly stored one. */
 export async function resolveCreative(app: FastifyInstance, input: CreativeInput): Promise<string> {
   if (input.creativeId) {
-    const own = OBJECT_ID.test(input.creativeId)
-      ? await app.prisma.creative.findFirst({
-          where: { id: input.creativeId, ownerId: input.ownerId },
-          select: { id: true },
-        })
-      : null;
-    // Same answer for "does not exist" and "belongs to someone else"
+    // Same answer for a malformed id, "does not exist" and "belongs to someone else"
+    if (!OBJECT_ID.test(input.creativeId)) throw app.httpErrors.notFound("Creative not found");
+    const own = await app.prisma.creative.findFirst({
+      where: { id: input.creativeId, ownerId: input.ownerId },
+      select: { id: true },
+    });
     if (!own) throw app.httpErrors.notFound("Creative not found");
     return own.id;
   }

@@ -22,7 +22,8 @@ export type FormTheme = "light" | "dark" | "auto";
 
 /** Only the exact strings "light" and "dark" count; anything else (array, other case, junk) is auto. */
 export function formThemeFrom(value: unknown): FormTheme {
-  return value === "light" || value === "dark" ? value : "auto";
+  if (value === "light" || value === "dark") return value;
+  return "auto";
 }
 
 /**
