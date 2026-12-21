@@ -47,20 +47,53 @@ src/
 
 ## Getting Started
 
+### Local development
+
 ```bash
 git clone https://github.com/Opokhvalenko/addtell-parser.git
 cd addtell-parser/backend
 npm install
 npm run prisma:generate
+npm run dev:db         # local MongoDB replica set on localhost:27018 (Docker), data kept
+cp .env.example .env   # then fill in JWT_SECRET and COOKIE_SECRET
+npm run db:push        # collections, unique and TTL indexes on the local database
 npm run dev
 ```
+
+The app never writes to a remote database by accident: outside `NODE_ENV=production` it refuses
+to start unless every `DATABASE_URL` host is `localhost`, `127.0.0.1` or `[::1]`, and prints
+`failed to start: DATABASE_URL must point to a local database outside production (got host=…)`.
+Keep the production URL out of `.env`, and never set `NODE_ENV=production` there (the Dockerfile
+sets it for the deployed app). This also holds for `npm start` locally: without `NODE_ENV` it is
+development. With `npm run dev` the line goes to stderr and `tsx watch` then waits for a file
+change: fix `.env` and restart.
+
+`npm run dev:db` is safe to run again: it starts the existing `adtell-dev-mongo` container and
+keeps its data. The port is bound to 127.0.0.1 only (for a container the script created; a
+hand-made `adtell-dev-mongo` is started as it is). To start from an empty database:
+`docker rm -f adtell-dev-mongo && docker volume rm adtell-dev-mongo adtell-dev-mongo-config`.
+The test database (`npm run test:db`, port 27019) is a separate, throw-away container.
+
+### Production one-offs
+
+The write scripts (`db:push`, `seed:demo-ads`, `prune:legacy-images`,
+`migrate:lowercase-emails`) refuse a non-local database unless `--yes` is passed. To run one
+against production, put the URL in the shell for that run only, never in a file:
+
+```bash
+read -rs DATABASE_URL && export DATABASE_URL   # paste the URL from Render; not echoed or kept in history
+npm run db:push -- --yes
+unset DATABASE_URL
+```
+
+A variable set in the shell wins over `.env` (`--env-file-if-exists` does not override it).
 
 ## Environment Variables
 
 Copy `.env.example` and configure:
 
 ```env
-DATABASE_URL="mongodb://localhost:27017/feeds"
+DATABASE_URL="mongodb://localhost:27018/adtell_dev?replicaSet=rs0&directConnection=true"
 JWT_SECRET=your-32-char-secret
 COOKIE_SECRET=your-32-char-secret
 APP_ORIGIN=http://localhost:5173
@@ -286,12 +319,16 @@ health filter, the `job` variable and the datasource input.
 docker compose up -d
 ```
 
-Starts MongoDB (replica set), ClickHouse, and backend.
+Starts MongoDB (replica set), ClickHouse, and backend. The `backend` service takes
+`DATABASE_URL` from `.env` with `NODE_ENV` defaulting to development, so the start-up guard
+stops it: inside the container `localhost` is the container itself, and a service name such as
+`mongo` is not local. For local work run `npm run dev` on the host against `npm run dev:db`.
 
 ## Scripts
 
 ```bash
 npm run dev            # Dev server with hot reload + pino-pretty
+npm run dev:db         # Local Mongo replica set for development (port 27018, data kept)
 npm run build          # TypeScript + Tailwind CSS, from an empty dist/
 npm start              # Production server
 npm test               # Run tests (Node.js test runner)
@@ -305,9 +342,9 @@ npm run tb:check       # Validate the Tinybird datafiles (tb CLI, after tb login
 npm run tb:deploy      # Deploy them to the Tinybird workspace
 ```
 
-Use `db:push`, not the raw `prisma:push`: `prisma db push` drops the TTL indexes Prisma cannot
-declare, and old impressions, analytics events and refresh tokens are then kept until the next
-server start.
+Use `db:push`, not a raw `npx prisma db push`: `prisma db push` drops the TTL indexes Prisma
+cannot declare, and old impressions, analytics events and refresh tokens are then kept until the
+next server start. There is no npm script for the raw push.
 
 ## License
 

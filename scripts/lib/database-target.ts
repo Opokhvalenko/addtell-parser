@@ -1,4 +1,4 @@
-const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+import { isLocalDatabaseUrl, remoteHostsLabel } from "../../src/config/database.js";
 
 /** Prints `<script>: <message>` and stops the process with exit code 1. */
 export function failWith(script: string, message: string): never {
@@ -7,19 +7,17 @@ export function failWith(script: string, message: string): never {
 }
 
 /**
- * Stops a write script unless DATABASE_URL is a local host, or `--yes` was passed. The local
- * .env may point at production, so writing there must be explicit. Nothing connects before this.
+ * Stops a write script unless DATABASE_URL is a local host, or `--yes` was passed. Hosts are read
+ * the way the Mongo driver reads them (the parser the app start-up guard uses). A URL that is not
+ * a plain `mongodb://` URL (e.g. `mongodb+srv` for Atlas) counts as not local, so production
+ * one-offs need `--yes`. Nothing connects before this.
  */
 export function assertWritableDatabase(script: string): void {
   const url = process.env.DATABASE_URL;
   if (!url) failWith(script, "DATABASE_URL is not set");
-  let host: string;
-  try {
-    host = new URL(url).hostname;
-  } catch {
-    failWith(script, "DATABASE_URL is not a valid URL");
-  }
-  if (!LOCAL_HOSTS.has(host) && !process.argv.includes("--yes")) {
-    failWith(script, "the database is not local; run again with --yes to write to it");
-  }
+  if (isLocalDatabaseUrl(url) || process.argv.includes("--yes")) return;
+  failWith(
+    script,
+    `the database is not local; run again with --yes to write to it (got ${remoteHostsLabel(url)})`,
+  );
 }
