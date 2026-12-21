@@ -28,8 +28,8 @@ export type FsArea = typeof FS_AREA_STATIC;
 export const FS_AREA_ATTRIBUTE = "adtell.fs.area";
 
 /**
- * Existence checks and directory listings: the static plugin runs them on every request,
- * also for missing files (404s with attacker-chosen names), so they are never exported.
+ * Existence checks, link lookups and directory listings: the static plugin runs them on every
+ * request, also for missing files (404s with attacker-chosen names), so they are never exported.
  * Base names; the sync variants are derived.
  */
 export const FS_PROBES: readonly string[] = [
@@ -38,6 +38,7 @@ export const FS_PROBES: readonly string[] = [
   "lstat",
   "opendir",
   "readdir",
+  "readlink",
   "realpath",
   "realpath.native",
   "stat",

@@ -120,6 +120,7 @@ describe("isFsProbe (existence checks never become a span)", () => {
     lstat: "lstatSync",
     opendir: "opendirSync",
     readdir: "readdirSync",
+    readlink: "readlinkSync",
     realpath: "realpathSync",
     "realpath.native": "realpathSync.native",
     stat: "statSync",
@@ -145,6 +146,7 @@ describe("isFsProbe (existence checks never become a span)", () => {
       "lstat",
       "opendir",
       "readdir",
+      "readlink",
       "realpath",
       "realpath.native",
       "stat",
@@ -287,6 +289,12 @@ describe("FsSpanFilter (B9)", () => {
         const fd = fs.openSync(file, "r");
         fs.readFileSync(fd); // createHook: an fd is not a path, so no span is made
         fs.closeSync(fd);
+        // A probe inside public/ is labelled but never exported (EINVAL: not a symlink)
+        assert.throws(() => fs.readlinkSync(file));
+        // public/node_modules is not static: no label, so the read is dropped
+        assert.throws(() =>
+          fs.readFileSync(join(process.cwd(), "public", "node_modules", "x", "a.css")),
+        );
         fs.readFileSync(join(process.cwd(), "package.json"));
         assert.throws(() => fs.openSync(join(process.cwd(), "public", "nope.css"), "r"));
       });
@@ -298,6 +306,8 @@ describe("FsSpanFilter (B9)", () => {
         [
           ["fs statSync", FS_AREA_STATIC],
           ["fs openSync", FS_AREA_STATIC],
+          ["fs readlinkSync", FS_AREA_STATIC],
+          ["fs readFileSync", null],
           ["fs readFileSync", null],
           ["fs openSync", FS_AREA_STATIC],
         ],
