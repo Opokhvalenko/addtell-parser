@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { resolveCreative } from "../creative.js";
 import type { LineItemBody } from "../schemas.js";
-import { normalizeGeo, normalizeSizes, validateCpm } from "../utils/validate.js";
+import { normalizeGeo, normalizeSizes, validateCpm, validateText } from "../utils/validate.js";
 import { deleteCreativeIfUnused } from "./manage.js";
 import { makeRoomForLineItem } from "./quota.js";
 
@@ -23,6 +23,8 @@ export async function createLineItem(
   ownerId: string,
   input: NewLineItem,
 ): Promise<{ id: string }> {
+  // Before the cap: a refused request must not prune the demo account's ads or add a creative
+  validateText(input);
   validateCpm(input.minCpm, input.maxCpm);
   const sizes = normalizeSizes(input.sizes);
 

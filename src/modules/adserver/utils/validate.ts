@@ -1,5 +1,6 @@
 import type { Static, TSchema } from "@sinclair/typebox";
 import { Value } from "@sinclair/typebox/value";
+import { hasLoneSurrogate } from "../../../utils/unicode.js";
 
 /** A client mistake: the error handler answers 400 with this message. */
 function badRequest(message: string): Error {
@@ -33,6 +34,29 @@ export function validateCpm(min?: number, max?: number): void {
   if (typeof min === "number" && typeof max === "number" && max < min) {
     throw badRequest("maxCpm must be ≥ minCpm");
   }
+}
+
+/** The free-text fields of a line item that end up in the database. */
+type LineItemText = {
+  name: string;
+  geo?: readonly string[] | undefined;
+  html?: string | undefined;
+};
+
+/**
+ * 400 for half of a surrogate pair on its own: the schema lets it through (a JSON body can send
+ * `\udc00`, a form part can declare `charset=utf-16le`), but Prisma refuses it, which is a 500.
+ */
+export function validateText(input: LineItemText): void {
+  if (hasLoneSurrogate(input.name)) throw badRequest(invalidTextMessage("name"));
+  if (input.geo?.some(hasLoneSurrogate)) throw badRequest(invalidTextMessage("geo"));
+  if (input.html !== undefined && hasLoneSurrogate(input.html)) {
+    throw badRequest(invalidTextMessage("html"));
+  }
+}
+
+function invalidTextMessage(field: keyof LineItemText): string {
+  return `${field} must be valid Unicode text`;
 }
 
 /**
