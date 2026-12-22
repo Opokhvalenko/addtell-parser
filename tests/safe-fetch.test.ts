@@ -48,9 +48,24 @@ describe("isPublicAddress", () => {
     "fe80::1",
     "::ffff:127.0.0.1",
     "::ffff:10.0.0.1",
+    "2002:c0a8:0101::1", // 6to4 of 192.168.1.1
+    "2002:ffff:ffff:ffff:ffff:ffff:ffff:ffff", // last 6to4 address
+    "2001:0:4136:e378:8000:63bf:3fff:fdd2", // Teredo
+    "2001:0:ffff:ffff:ffff:ffff:ffff:ffff", // last Teredo address
+    "::7f00:1", // IPv4-compatible 127.0.0.1
+    "::fffe:ffff", // near the end of ::/96 (::ffff:… would take the IPv4-mapped path instead)
     "not-an-ip",
   ];
-  const allowed = ["8.8.8.8", "172.32.0.1", "1.1.1.1", "::ffff:8.8.8.8", "2606:4700:4700::1111"];
+  const allowed = [
+    "8.8.8.8",
+    "172.32.0.1",
+    "1.1.1.1",
+    "::ffff:8.8.8.8",
+    "2606:4700:4700::1111",
+    "2001:4860:4860::8888", // in 2001::/16 but outside Teredo's 2001::/32
+    "2001:1::1", // just past Teredo's 2001::/32
+    "2003::1", // just past 6to4's 2002::/16
+  ];
 
   for (const address of blocked) {
     test(`blocks ${address}`, () => assert.equal(isPublicAddress(address), false));
