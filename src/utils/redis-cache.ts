@@ -20,8 +20,12 @@ export const REDIS_BREAKER_FAILURES = 3;
 export const REDIS_BREAKER_OPEN_MS = 30_000;
 /** An entry stamped later than now by more than this (clock skew between instances) is invalid. */
 export const REDIS_MAX_CLOCK_SKEW_MS = 5_000;
-/** A value whose JSON is larger is not written (the free tier has 256 MB). */
-export const REDIS_MAX_ENTRY_BYTES = 512 * 1024;
+/**
+ * A value whose JSON `{ at, value }` is larger (UTF-8 bytes) is not written. The database is shared
+ * with the ServiceDesk queues and runs with eviction off, so AdTell must stay small: live stats keys
+ * are at most `TINYBIRD_DAILY_STATS_READS` (default 300) × 64 KB ≈ 19 MB.
+ */
+export const REDIS_MAX_ENTRY_BYTES = 64 * 1024;
 /** Read and write errors are logged at most this often. */
 export const REDIS_CACHE_LOG_INTERVAL_MS = 60_000;
 
@@ -183,6 +187,8 @@ export function createRedisCache<T>(opts: {
 }): RedisCache<T> {
   const now = opts.now ?? Date.now;
   const mayLog = createLogGate(REDIS_CACHE_LOG_INTERVAL_MS, now);
+  // Its own gate: an error burst must not hide a skipped write, and the other way round
+  const mayLogSkip = createLogGate(REDIS_CACHE_LOG_INTERVAL_MS, now);
   const pending = new Set<Promise<void>>();
   const fullKey = (key: string) => `${opts.namespace}:${key}`;
 
@@ -227,7 +233,17 @@ export function createRedisCache<T>(opts: {
 
   function write(key: string, value: T, at: number = now()) {
     const json = JSON.stringify({ at, value } satisfies RedisEntry<T>);
-    if (Buffer.byteLength(json) > REDIS_MAX_ENTRY_BYTES) return;
+    const bytes = Buffer.byteLength(json);
+    // Before the guard: a skipped write sends nothing, so it costs no command of the daily cap
+    if (bytes > REDIS_MAX_ENTRY_BYTES) {
+      if (mayLogSkip()) {
+        opts.log.warn(
+          { op: "set", bytes, limitBytes: REDIS_MAX_ENTRY_BYTES },
+          "[redis] cache value too large, not written",
+        );
+      }
+      return;
+    }
     if (!opts.guard.allow(opts.client.status)) return;
     let sent: Promise<unknown>;
     try {

@@ -44,6 +44,29 @@ function logger(): { log: { warn: (obj: object, msg: string) => void }; lines: L
   return { log: { warn: (obj, msg) => lines.push({ obj, msg }) }, lines };
 }
 
+/** UTF-8 bytes of the stored JSON `{ at, value }`, as the cache measures it. */
+function entryBytes(at: number, value: unknown): number {
+  return Buffer.byteLength(JSON.stringify({ at, value }));
+}
+/** An ASCII string whose entry stamped `at` is exactly REDIS_MAX_ENTRY_BYTES bytes. */
+function edgeValue(at: number): string {
+  return "x".repeat(REDIS_MAX_ENTRY_BYTES - entryBytes(at, ""));
+}
+
+/** A guard that allows every command and counts the calls it gets. */
+function countingGuard(): RedisGuard & { calls: string[] } {
+  const calls: string[] = [];
+  return {
+    calls,
+    allow: () => {
+      calls.push("allow");
+      return true;
+    },
+    succeeded: () => calls.push("succeeded"),
+    failed: () => calls.push("failed"),
+  };
+}
+
 /** A spy client: records commands and answers from a map, or as `impl` says. */
 function spyClient(impl: Partial<Pick<RedisCacheClient, "get" | "set">> = {}) {
   const data = new Map<string, string>();
@@ -318,6 +341,143 @@ describe("Redis cache with a spy client", () => {
   });
 });
 
+describe("Redis cache entry size cap", () => {
+  let clock = T0;
+  const now = () => clock;
+  beforeEach(() => {
+    clock = T0;
+  });
+  const TOO_LARGE = "[redis] cache value too large, not written";
+
+  function stringCache(
+    client: RedisCacheClient,
+    opts: { guard?: RedisGuard; log?: ReturnType<typeof logger>["log"] } = {},
+  ) {
+    return createRedisCache<string>({
+      client,
+      namespace: "adtell:test:size",
+      freshMs: FRESH_MS,
+      keepMs: KEEP_MS,
+      guard: opts.guard ?? createRedisGuard({ now }),
+      log: opts.log ?? logger().log,
+      now,
+    });
+  }
+  const isString = (value: unknown): value is string => typeof value === "string";
+
+  test("the cap is 64 KB: the database is shared with ServiceDesk, eviction off", () => {
+    assert.equal(REDIS_MAX_ENTRY_BYTES, 64 * 1024);
+  });
+
+  test("the cap counts UTF-8 bytes of the JSON, not string length", async () => {
+    const { client, calls } = spyClient();
+    const cache = stringCache(client);
+    // 2 bytes per character: under the cap in length, over it in bytes
+    const accented = "é".repeat(REDIS_MAX_ENTRY_BYTES / 2);
+    // Each quote is escaped in the JSON: the value's length is under the cap, its JSON is over
+    const quotes = '"'.repeat(REDIS_MAX_ENTRY_BYTES / 2);
+    // Booleans only: a failing assert must not print a 64 KB string
+    assert.equal(JSON.stringify({ at: T0, value: accented }).length < REDIS_MAX_ENTRY_BYTES, true);
+    assert.equal(quotes.length < REDIS_MAX_ENTRY_BYTES, true);
+    assert.equal(entryBytes(T0, accented) > REDIS_MAX_ENTRY_BYTES, true);
+    assert.equal(entryBytes(T0, quotes) > REDIS_MAX_ENTRY_BYTES, true);
+    cache.write("accented", accented, T0);
+    cache.write("quotes", quotes, T0);
+    cache.write("small", "x", T0);
+    await cache.settled();
+    assert.deepEqual(calls, ["set adtell:test:size:small"]);
+  });
+
+  test("a skipped write sends no command and leaves the guard alone", async () => {
+    const { client, calls } = spyClient();
+    const guard = countingGuard();
+    const cache = stringCache(client, { guard });
+    cache.write("big", `${edgeValue(T0)}x`, T0);
+    await cache.settled();
+    assert.deepEqual(calls, []);
+    assert.deepEqual(guard.calls, []);
+  });
+
+  test("a skipped write costs no command of the daily cap", async () => {
+    const { client, calls } = spyClient();
+    const cache = stringCache(client, { guard: createRedisGuard({ now, dailyCap: 1 }) });
+    cache.write("big", `${edgeValue(T0)}x`, T0);
+    cache.write("small", "x", T0);
+    await cache.settled();
+    assert.deepEqual(calls, ["set adtell:test:size:small"]);
+  });
+
+  test("a skipped write is logged with sizes only, at most once a minute", async () => {
+    const { log, lines } = logger();
+    const { client } = spyClient();
+    const cache = stringCache(client, { log });
+    const big = `${edgeValue(T0)}x`;
+    cache.write("secret-key-sentinel", big, T0);
+    cache.write("secret-key-sentinel", big, T0);
+    assert.deepEqual(lines, [
+      {
+        obj: { op: "set", bytes: REDIS_MAX_ENTRY_BYTES + 1, limitBytes: REDIS_MAX_ENTRY_BYTES },
+        msg: TOO_LARGE,
+      },
+    ]);
+    clock += REDIS_CACHE_LOG_INTERVAL_MS;
+    cache.write("secret-key-sentinel", big, T0);
+    assert.equal(lines.length, 2);
+    assert.ok(!JSON.stringify(lines).includes("secret-key-sentinel"));
+    assert.ok(!JSON.stringify(lines).includes("xxxx"));
+  });
+
+  test("a skip and a command error have their own log gates (error first)", async () => {
+    const { log, lines } = logger();
+    const { client } = spyClient({ get: async () => Promise.reject(timeoutError()) });
+    const cache = stringCache(client, { log });
+    await cache.read("k", isString);
+    cache.write("big", `${edgeValue(T0)}x`, T0);
+    assert.deepEqual(
+      lines.map((line) => line.msg),
+      ["[redis] cache command failed", TOO_LARGE],
+    );
+  });
+
+  test("a skip and a command error have their own log gates (skip first)", async () => {
+    const { log, lines } = logger();
+    const { client } = spyClient({ get: async () => Promise.reject(timeoutError()) });
+    const cache = stringCache(client, { log });
+    cache.write("big", `${edgeValue(T0)}x`, T0);
+    await cache.read("k", isString);
+    assert.deepEqual(
+      lines.map((line) => line.msg),
+      [TOO_LARGE, "[redis] cache command failed"],
+    );
+  });
+
+  test("an empty result is far under the cap and is written as before", async () => {
+    const { client, calls } = spyClient();
+    const cache = createRedisCache<string[]>({
+      client,
+      namespace: "adtell:test:size",
+      freshMs: FRESH_MS,
+      keepMs: KEEP_MS,
+      guard: createRedisGuard({ now }),
+      log: logger().log,
+      now,
+    });
+    cache.write("empty", [], T0);
+    await cache.settled();
+    assert.deepEqual(calls, ["set adtell:test:size:empty"]);
+  });
+
+  test("through() still answers with an over-cap value and writes nothing", async () => {
+    const { client, calls } = spyClient();
+    const cache = stringCache(client);
+    const big = `${edgeValue(T0)}x`;
+    // A boolean: a failing assert must not print a 64 KB string
+    assert.equal((await cache.through("k", async () => big, isString)) === big, true);
+    await cache.settled();
+    assert.deepEqual(calls, ["get adtell:test:size:k"]);
+  });
+});
+
 describe("Redis cache against the test Redis", () => {
   let redis: Redis;
   let clock = T0;
@@ -444,7 +604,7 @@ describe("Redis cache against the test Redis", () => {
     assert.equal(await redis.exists(keyOf("fail", "k")), 0);
   });
 
-  test("a value over 512 KB is not written", async () => {
+  test("an entry of exactly REDIS_MAX_ENTRY_BYTES is written, one byte more is not", async () => {
     const cache = createRedisCache<string>({
       client: redis,
       namespace: `adtell:test:cache:${run}:big`,
@@ -454,10 +614,14 @@ describe("Redis cache against the test Redis", () => {
       log: logger().log,
       now,
     });
-    cache.write("k", "x".repeat(REDIS_MAX_ENTRY_BYTES));
-    cache.write("small", "x");
+    const edge = edgeValue(T0);
+    assert.equal(entryBytes(T0, edge), REDIS_MAX_ENTRY_BYTES);
+    cache.write("edge", edge, T0);
+    cache.write("over", `${edge}x`, T0);
+    cache.write("small", "x", T0);
     await cache.settled();
-    assert.equal(await redis.exists(keyOf("big", "k")), 0);
+    assert.equal(await redis.exists(keyOf("big", "edge")), 1);
+    assert.equal(await redis.exists(keyOf("big", "over")), 0);
     assert.equal(await redis.exists(keyOf("big", "small")), 1);
   });
 
