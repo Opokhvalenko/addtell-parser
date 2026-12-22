@@ -64,10 +64,17 @@ describe("Docker image", () => {
         `the image serves public/${folder} (or remove a stale local public/${folder})`,
       );
     }
-    // Nothing writes to public/ at run time: no ADD, COPY or RUN line changes its owner or mode
+  });
+
+  test("leaves public/ owned by root: nothing writes to it at run time", () => {
+    // One instruction per line: a `\` continuation joins the next line
+    const instructions = readFileSync(backendFile("Dockerfile"), "utf8").replace(
+      /\\[ \t]*\r?\n/g,
+      " ",
+    );
     assert.doesNotMatch(
-      dockerfile,
-      /^(?:ADD|COPY|RUN)\b(?=[^\n]*\bch(?:own|mod)\b)[^\n]*\bpublic\b/m,
+      instructions,
+      /^(?:ADD|COPY|RUN)\b(?=[^\n]*\bch(?:own|mod)\b)[^\n]*(?:\s|\/)public(?:\/|\s|$)/m,
     );
   });
 });
