@@ -585,14 +585,10 @@ describe("Feed schedule", () => {
     const bare = Fastify({ logger: false });
     const scheduleConfig = {
       CRON_ENABLE: "true",
-      FEEDS_OUT: "public/ads/feeds.json",
       CRON_FEEDS_SCHEDULE: "*/10 * * * *",
       CRON_TZ: "UTC",
-    } satisfies Pick<
-      FastifyInstance["config"],
-      "CRON_ENABLE" | "FEEDS_OUT" | "CRON_FEEDS_SCHEDULE" | "CRON_TZ"
-    >;
-    // The only cast here: the schedule plugin reads just these keys (and FEEDS_URL, unset)
+    } satisfies Pick<FastifyInstance["config"], "CRON_ENABLE" | "CRON_FEEDS_SCHEDULE" | "CRON_TZ">;
+    // The only cast here: the schedule plugin reads just these keys
     bare.decorate("config", scheduleConfig as FastifyInstance["config"]);
     await bare.register(
       fp(

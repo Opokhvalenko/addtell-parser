@@ -50,20 +50,24 @@ describe("SSR form styles use tokens only", () => {
 });
 
 describe("Docker image", () => {
-  test("copies every folder under public/ that is not built or written at runtime", () => {
+  test("copies every folder under public/ that is not built inside the image", () => {
     const dockerfile = readFileSync(backendFile("Dockerfile"), "utf8");
-    // assets: built inside the image; ads: written at runtime (feeds manifest), not committed
-    const builtOrRuntime = new Set(["assets", "ads"]);
+    const builtInImage = new Set(["assets"]);
     const folders = readdirSync(backendFile("public"), { withFileTypes: true })
-      .filter((entry) => entry.isDirectory() && !builtOrRuntime.has(entry.name))
+      .filter((entry) => entry.isDirectory() && !builtInImage.has(entry.name))
       .map((entry) => entry.name);
     assert.ok(folders.includes("fonts"), "the self-hosted fonts are in public/");
     for (const folder of folders) {
       assert.match(
         dockerfile,
         new RegExp(`^COPY public/${folder} \\./public/${folder}\\s*$`, "m"),
-        `the image serves public/${folder}`,
+        `the image serves public/${folder} (or remove a stale local public/${folder})`,
       );
     }
+    // Nothing writes to public/ at run time: no ADD, COPY or RUN line changes its owner or mode
+    assert.doesNotMatch(
+      dockerfile,
+      /^(?:ADD|COPY|RUN)\b(?=[^\n]*\bch(?:own|mod)\b)[^\n]*\bpublic\b/m,
+    );
   });
 });

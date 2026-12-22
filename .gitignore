@@ -35,7 +35,6 @@ lerna-debug.log*
 
 *.tar
 
-public/ads/feeds.json
 # left behind only if tests/plugins.test.ts is killed mid-test
 public/assets/runtime-*.txt
 

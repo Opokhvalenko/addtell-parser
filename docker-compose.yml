@@ -59,8 +59,6 @@ services:
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set-in-.env}
 
     ports: ["3000:3000"]
-    volumes:
-      - ./public:/app/public
     user: "node"
     read_only: true
     tmpfs: [/tmp]

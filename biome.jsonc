@@ -19,8 +19,7 @@
       "!coverage",
       "!public/assets",
       "!src/ssr/embed.css",
-      "!src/embed.css",
-      "!public/ads/feeds.json"
+      "!src/embed.css"
     ],
     "ignoreUnknown": true
   }

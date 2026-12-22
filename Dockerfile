@@ -41,8 +41,7 @@ COPY --from=builder /app/package*.json ./
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/prisma ./prisma
-# Written at runtime (the feeds manifest): owned by the app user
-COPY --from=builder --chown=node:node /app/public ./public
+COPY --from=builder /app/public ./public
 
 # Not root: a bug in the app or a dependency cannot change the image or the system
 USER node

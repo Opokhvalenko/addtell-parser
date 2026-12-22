@@ -90,6 +90,19 @@ describe("config loading", () => {
     for (const name of known) assert.ok(documented.has(name), `${name} is not in .env.example`);
   });
 
+  test("the removed FEEDS_OUT and FEEDS_URL still start and are dropped (BE14-10)", async () => {
+    const app = await createTestAppWithEnv({
+      FEEDS_OUT: "public/ads/feeds.json",
+      FEEDS_URL: "https://example.com/feeds.json",
+    });
+    try {
+      assert.equal(Object.hasOwn(app.config, "FEEDS_OUT"), false);
+      assert.equal(Object.hasOwn(app.config, "FEEDS_URL"), false);
+    } finally {
+      await closeTestApp(app);
+    }
+  });
+
   test("a malformed RENDER_GIT_COMMIT stops the start", async () => {
     await assert.rejects(
       createTestAppWithEnv({ RENDER_GIT_COMMIT: "<script>" }),
