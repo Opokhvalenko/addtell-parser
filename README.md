@@ -245,6 +245,11 @@ Deploy the datasource (`tinybird/datasources/analytics_events.datasource`) with 
 OpenTelemetry starts first in `src/index.ts` (before the app's modules load) and only when one
 of the standard variables is set; tests, CI and a plain `npm run dev` export nothing.
 
+It is live in production on Render since 16.12.2026: traces, metrics and logs go to Grafana Cloud
+(Tempo, Prometheus, Loki) without personal data, and `observability/grafana-dashboard.json` is the
+dashboard for them (see [Dashboard](#dashboard)). The Grafana stack is private, so there is no
+public link.
+
 | Signal | What | Where in production |
 |---|---|---|
 | Traces | One span per HTTP request, named `METHOD /route`, with its Prisma queries, Redis commands (`get` / `set`, command name only; `server.address` is the Upstash host), outgoing calls (Tinybird, feeds) and static file opens (`fs open`, no path) as children | Grafana Cloud Tempo |
@@ -296,7 +301,8 @@ To switch the export off in production, remove `OTEL_EXPORTER_OTLP_ENDPOINT` and
 `observability/grafana-dashboard.json` is the Grafana dashboard for the service, built only from
 the three metrics above. Panels: **Requests / s**, **5xx share**, **p95 latency**, **RSS now**,
 **Requests / s by status code**, **Latency p50 / p95 / p99**, **Top routes**,
-**Slowest routes (p95)**, **Memory**. Health checks and the scrape (`/health`, `/api/health`,
+**Slowest routes (p95)**, **Memory**. **Top routes** hides routes with no requests in the range
+(an `increase()` below 0.5 rounds to 0, so it is hidden too). Health checks and the scrape (`/health`, `/api/health`,
 `/metrics`) are left out of every HTTP panel. Metrics are pushed every 60 s, so rates use at least
 a 5-minute window; data appears a few minutes after the first requests. Colours: p95 latency
 turns orange at 500 ms and red at 1000 ms, RSS at 300 MiB and 400 MiB, 5xx share at 1 % and 5 %.
@@ -322,10 +328,11 @@ health filter, the `job` variable and the datasource input.
 ## Docker
 
 ```bash
-docker compose up -d
+docker compose up -d                      # ClickHouse, Tabix and backend
+docker compose --profile local-db up -d   # the same plus MongoDB (replica set)
 ```
 
-Starts MongoDB (replica set), ClickHouse, and backend. The `backend` service takes
+MongoDB and its keyfile / replica-set setup run only with `--profile local-db`. The `backend` service takes
 `DATABASE_URL` from `.env` with `NODE_ENV` defaulting to development, so the start-up guard
 stops it: inside the container `localhost` is the container itself, and a service name such as
 `mongo` is not local. For local work run `npm run dev` on the host against `npm run dev:db`.

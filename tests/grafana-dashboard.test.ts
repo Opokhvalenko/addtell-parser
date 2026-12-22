@@ -236,7 +236,7 @@ const EXPECTED_QUERIES: Record<number, string[]> = {
   4: [`max(${MEMORY}{job=~"${JOB_MATCHER}", type="rss"})`],
   5: [`sum by (status_code)(rate(${http(REQUESTS)}${RATE_WINDOW}))`],
   6: [0.5, 0.95, 0.99].map((q) => quantile(q, "le", RATE_WINDOW)),
-  7: [`round(sum by (method, path)(increase(${http(REQUESTS)}[$__range])))`],
+  7: [`round(sum by (method, path)(increase(${http(REQUESTS)}[$__range]))) > 0`],
   8: [quantile(0.95, "le, path", "[$__range]")],
   9: [`max by (type)(${MEMORY}{job=~"${JOB_MATCHER}"})`],
 };

@@ -429,7 +429,7 @@
       "id": 7,
       "type": "table",
       "title": "Top routes",
-      "description": "Requests per route pattern over the dashboard range, 10 busiest. Approximate: increase() extrapolates, and a series that starts mid-range (new route, restart) loses its first count. Rows with equal counts keep Grafana's order. 'unmatched' is requests to no route (404 scanners).",
+      "description": "Requests per route pattern over the dashboard range, 10 busiest. Approximate: increase() extrapolates, and a series that starts mid-range (new route, restart) loses its first count. Rows with equal counts keep Grafana's order. 'unmatched' is requests to no route (404 scanners). Routes with no requests in the range are hidden; an increase() below 0.5 rounds to 0 and is hidden too.",
       "gridPos": {
         "h": 10,
         "w": 12,
@@ -458,7 +458,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "round(sum by (method, path)(increase(http_requests_total{job=~\"$job\", path!~\"/health|/api/health|/metrics\"}[$__range])))",
+          "expr": "round(sum by (method, path)(increase(http_requests_total{job=~\"$job\", path!~\"/health|/api/health|/metrics\"}[$__range]))) > 0",
           "instant": true,
           "range": false,
           "format": "table",
