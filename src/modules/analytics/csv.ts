@@ -3,8 +3,10 @@
  * from the public ingest, so a cell that a spreadsheet would run as a formula is neutralised.
  * Pure: the route adds the BOM and the headers.
  */
+
+import { LONE_SURROGATE } from "../../utils/unicode.js";
 import type { StatsRequest } from "./store.js";
-import { LONE_SURROGATE, REPLACEMENT_CHAR } from "./text.js";
+import { REPLACEMENT_CHAR } from "./text.js";
 import type { StatRow } from "./types.js";
 
 /** Leading characters that make Excel/Sheets treat a cell as a formula (= FE `utils/csv.ts`). */

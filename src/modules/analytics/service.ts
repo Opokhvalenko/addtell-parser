@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import { LONE_SURROGATE } from "../../utils/unicode.js";
 import { withTimeout } from "../../utils/with-timeout.js";
 import { createLoadCache } from "./load-cache.js";
 import { ReadBudgetExceededError } from "./read-budget.js";
@@ -23,7 +24,7 @@ import {
   TinybirdRateLimitedError,
   WIN_EVENTS,
 } from "./store.js";
-import { LONE_SURROGATE, REPLACEMENT_CHAR } from "./text.js";
+import { REPLACEMENT_CHAR } from "./text.js";
 import type { StatRow } from "./types.js";
 
 const DAY_MS = 86_400_000;
