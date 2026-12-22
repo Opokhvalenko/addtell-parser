@@ -143,7 +143,7 @@ Vercel with the new value; then remove (or empty) `EDGE_PROXY_SECRET_PREVIOUS` o
 ## API Endpoints
 
 ### Health
-- `GET /health` — server and database status; on Tinybird `checks.tinybird` comes from the app's own writes (a failed write marks it down until the next success or 15 min), never from a call to Tinybird
+- `GET /health` and `GET /api/health` — one handler: server and database status (Render probes `/api/health`; the Docker `HEALTHCHECK` and the FE deploy check use `/health`); on Tinybird `checks.tinybird` comes from the app's own writes (a failed write marks it down until the next success or 15 min), never from a call to Tinybird
 
 ### Auth
 - `POST /api/auth/register` — create user (Argon2 hash)

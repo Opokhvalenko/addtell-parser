@@ -3,7 +3,7 @@ import { test } from "node:test";
 import Fastify, { type FastifyInstance } from "fastify";
 import { makeLogger } from "../src/app.js";
 import { healthRouteOptions } from "../src/plugins/health.plugin.js";
-import { closeTestApp, createTestApp } from "./setup.js";
+import { closeTestApp, createTestApp, stubQuery } from "./setup.js";
 
 let app: FastifyInstance;
 
@@ -20,6 +20,80 @@ test("Health Endpoints - GET /health should return server health status", async 
     const body = JSON.parse(response.payload);
     assert.strictEqual(body.status, "ok");
     assert.ok(body.timestamp);
+  } finally {
+    await closeTestApp(app);
+  }
+});
+
+test("Health Endpoints - /health and /api/health are one handler", async () => {
+  app = await createTestApp();
+
+  try {
+    const [health, apiHealth] = await Promise.all([
+      app.inject({ method: "GET", url: "/health" }),
+      app.inject({ method: "GET", url: "/api/health" }),
+    ]);
+    assert.strictEqual(health.statusCode, 200);
+    assert.strictEqual(apiHealth.statusCode, 200);
+    const keys = (payload: string) => Object.keys(JSON.parse(payload)).sort();
+    assert.deepStrictEqual(keys(health.payload), ["checks", "status", "timestamp", "version"]);
+    assert.deepStrictEqual(keys(apiHealth.payload), keys(health.payload));
+    assert.strictEqual(JSON.parse(health.payload).checks.db.ok, true);
+  } finally {
+    await closeTestApp(app);
+  }
+});
+
+test("Health Endpoints - the analytics stub and the 308 aliases are removed, not moved", async () => {
+  app = await createTestApp();
+
+  try {
+    for (const url of ["/api/analytics/health", "/feed", "/me"]) {
+      const res = await app.inject({ method: "GET", url });
+      assert.strictEqual(res.statusCode, 404, url);
+      assert.strictEqual(res.headers.location, undefined, url);
+    }
+    // Control: the routes the aliases pointed to still answer. A feed URL outside the configured
+    // sources is refused before any fetch, so this needs no network
+    const feed = await app.inject({
+      method: "GET",
+      url: "/api/feed",
+      query: { url: "https://feeds.example/not-configured.xml" },
+    });
+    assert.strictEqual(feed.statusCode, 400);
+    assert.match(feed.json().error, /not in the list of configured sources/);
+    assert.strictEqual((await app.inject({ method: "GET", url: "/api/auth/me" })).statusCode, 401);
+  } finally {
+    await closeTestApp(app);
+  }
+});
+
+test("Health Endpoints - a failed database ping is 503 down, without the error text", async () => {
+  app = await createTestApp();
+  const failures: Array<[string, () => Promise<unknown>]> = [
+    ["rejects", () => Promise.reject(new Error("connect ECONNREFUSED mongo-internal:27017"))],
+    [
+      "throws",
+      () => {
+        throw new Error("connect ECONNREFUSED mongo-internal:27017");
+      },
+    ],
+  ];
+
+  try {
+    for (const [name, ping] of failures) {
+      const restore = stubQuery(app.prisma, "$runCommandRaw", ping);
+      try {
+        const res = await app.inject({ method: "GET", url: "/health" });
+        assert.strictEqual(res.statusCode, 503, name);
+        const body = JSON.parse(res.payload);
+        assert.strictEqual(body.status, "down", name);
+        assert.deepStrictEqual(body.checks, { db: { ok: false } }, name);
+        assert.doesNotMatch(res.payload, /mongo-internal|ECONNREFUSED/, name);
+      } finally {
+        restore();
+      }
+    }
   } finally {
     await closeTestApp(app);
   }
