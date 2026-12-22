@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { CookieSerializeOptions } from "@fastify/cookie";
 import type { FastifyInstance, FastifyReply } from "fastify";
+import { secureCookies } from "../../utils/cookie-options.js";
 
 export const ACCESS_TOKEN_TYPE = "access";
 export const ACCESS_TOKEN_TTL_SECONDS = 15 * 60;
@@ -35,7 +36,7 @@ function baseCookieOptions(app: FastifyInstance): CookieSerializeOptions {
   return {
     httpOnly: true,
     sameSite: "lax",
-    secure: cfg.NODE_ENV === "production" || cfg.COOKIE_SECURE === "true",
+    secure: secureCookies(cfg),
     signed: true,
   };
 }

@@ -1,5 +1,6 @@
 import type { Multipart, MultipartFile } from "@fastify/multipart";
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
+import { escapeHtml } from "../../utils/escape-html.js";
 import { impressionRepo } from "./repo/impressionRepo.js";
 import {
   type LineItemBody,
@@ -251,7 +252,12 @@ function getCreativeSize(lineItem: SizedLineItem) {
   return { w, h };
 }
 
-function getAdMarkup(
+/**
+ * The `adm` of a bid: an HTML creative as stored (sanitized on save), else an image tag. The
+ * image URL is escaped for the attribute: today it is always `/api/creative-images/<uuid>`
+ * (`isServableCreative`), so this guards a later source of URLs, not a live one.
+ */
+export function getAdMarkup(
   lineItem: { creative: { html?: string | null; url?: string | null } },
   w: number,
   h: number,
@@ -260,7 +266,7 @@ function getAdMarkup(
     return lineItem.creative.html;
   }
   if (lineItem.creative.url && lineItem.creative.url.length > 0) {
-    return `<img src="${lineItem.creative.url}" width="${w}" height="${h}" alt="">`;
+    return `<img src="${escapeHtml(lineItem.creative.url)}" width="${w}" height="${h}" alt="">`;
   }
   return "";
 }
