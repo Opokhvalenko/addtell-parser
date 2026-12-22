@@ -142,6 +142,10 @@ Vercel with the new value; then remove (or empty) `EDGE_PROXY_SECRET_PREVIOUS` o
 
 ## API Endpoints
 
+### API docs
+
+`/docs` (Swagger UI) and `/docs/json` (the OpenAPI spec) are public on purpose: this is a portfolio API. They list routes and schemas only, never data or secrets. Auth is the signed session cookie set by `/api/auth/login` (`cookieAuth`; `Authorization: Bearer` is accepted too), so «Try it out» on a protected route works only in a browser that holds a session on the API's own domain. Routes marked public in the code need no auth in the spec. Unset, both flags are on in development and off in production; the demo host sets `SWAGGER_ENABLE=true` and `SWAGGER_UI=true`. `SWAGGER_UI=false` removes `/docs`, `/docs/json` and `/docs/yaml`; `SWAGGER_ENABLE=false` also skips building the spec. Only `true` (any case) turns a flag on. The served spec carries `Vary: Host, X-Forwarded-Host, X-Forwarded-Proto` and `Cache-Control: no-store`, since its server URL comes from the request.
+
 ### Health
 - `GET /health` and `GET /api/health` — one handler: server and database status (Render probes `/api/health`; the Docker `HEALTHCHECK` and the FE deploy check use `/health`); on Tinybird `checks.tinybird` comes from the app's own writes (a failed write marks it down until the next success or 15 min), never from a call to Tinybird
 
