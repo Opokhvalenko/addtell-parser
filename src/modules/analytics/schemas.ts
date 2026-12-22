@@ -1,3 +1,5 @@
+import { GROUP_KEYS, METRIC_KEYS } from "./store.js";
+
 /**
  * Ingest and stats contracts. The ingest endpoint is public (publisher pages call it without a
  * session), so every field is typed and bounded: what is not described here is stripped, and
@@ -104,8 +106,16 @@ export const StatsQuerySchema = {
   properties: {
     from: { type: "string", pattern: DATE },
     to: { type: "string", pattern: DATE },
-    groupBy: { type: "string", maxLength: 64 },
-    metrics: { type: "string", maxLength: 64 },
+    groupBy: {
+      type: "string",
+      maxLength: 64,
+      description: `Comma-separated, any of: ${GROUP_KEYS.join(", ")}. Default: day`,
+    },
+    metrics: {
+      type: "string",
+      maxLength: 64,
+      description: `Comma-separated, any of: ${METRIC_KEYS.join(", ")}. Default: count`,
+    },
     limit: { type: "integer", minimum: 1, maximum: 1000 },
   },
 } as const;

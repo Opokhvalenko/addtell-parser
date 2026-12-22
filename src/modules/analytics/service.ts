@@ -16,10 +16,8 @@ import {
   type AnalyticsRow,
   type AnalyticsStore,
   GROUP_KEYS,
-  type GroupKey,
   isTinybirdAuthFailure,
   METRIC_KEYS,
-  type MetricKey,
   type StatsRequest,
   TinybirdRateLimitedError,
   WIN_EVENTS,
@@ -338,13 +336,31 @@ export function createReporter(
   return { enqueue, flush, buffered: () => buf.length };
 }
 
-const csv = (value: string | undefined) =>
-  (value ?? "")
+/**
+ * The keys of a comma-separated list, or 400 for a key outside `allowed` (case-sensitive).
+ * Empty parts are skipped, so an absent or empty list gives `[]` (the caller's default).
+ * The message lists the allowed keys and does not echo the input.
+ */
+function keysOf<K extends string>(
+  name: string,
+  raw: string | undefined,
+  allowed: readonly K[],
+): K[] {
+  const keys = (raw ?? "")
     .split(",")
-    .map((s) => s.trim())
+    .map((key) => key.trim())
     .filter(Boolean);
+  const known: ReadonlySet<string> = new Set(allowed);
+  const isAllowed = (key: string): key is K => known.has(key);
+  if (!keys.every(isAllowed)) {
+    throw new InvalidStatsQueryError(
+      `${name} must be a comma-separated list of: ${allowed.join(", ")}`,
+    );
+  }
+  return keys;
+}
 
-/** Validates real calendar dates, `from <= to` and the maximum range. */
+/** Validates real calendar dates, `from <= to`, the maximum range and the key lists. */
 export function parseStatsQuery(q: StatsQueryString): StatsRequest {
   const from = new Date(`${q.from}T00:00:00Z`);
   const to = new Date(`${q.to}T00:00:00Z`);
@@ -363,12 +379,8 @@ export function parseStatsQuery(q: StatsQueryString): StatsRequest {
     throw new InvalidStatsQueryError(`The range must not exceed ${MAX_STATS_RANGE_DAYS} days`);
   }
 
-  const groupBy = csv(q.groupBy ?? "day").filter((g): g is GroupKey =>
-    (GROUP_KEYS as readonly string[]).includes(g),
-  );
-  const metrics = csv(q.metrics ?? "count").filter((m): m is MetricKey =>
-    (METRIC_KEYS as readonly string[]).includes(m),
-  );
+  const groupBy = keysOf("groupBy", q.groupBy, GROUP_KEYS);
+  const metrics = keysOf("metrics", q.metrics, METRIC_KEYS);
 
   return {
     from,

@@ -185,6 +185,19 @@ describe("/stats on Tinybird: a failed read is kept", () => {
     }
     assert.equal(sqlCalls, 0);
   });
+
+  test("an unknown group or metric key is a 400 and spends no read", async () => {
+    sqlCalls = 0;
+    for (const keys of ["groupBy=foo", "metrics=bar", "groupBy=event&metrics=Count"]) {
+      const res = await getAs(
+        app,
+        cookie,
+        `/api/analytics/stats?from=${today()}&to=${today()}&${keys}`,
+      );
+      assert.equal(res.statusCode, 400, keys);
+    }
+    assert.equal(sqlCalls, 0);
+  });
 });
 
 describe("/stats on Tinybird: per-client limit", () => {
