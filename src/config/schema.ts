@@ -106,10 +106,8 @@ export const EnvSchema = {
     CLICKHOUSE_PING_TIMEOUT_MS: { type: "integer", default: 2000 },
 
     CRON_ENABLE: { type: "string", default: "true" },
-    FEEDS_OUT: { type: "string", default: "public/ads/feeds.json" },
     CRON_FEEDS_SCHEDULE: { type: "string", default: "*/10 * * * *" },
     CRON_TZ: { type: "string", default: "UTC" },
-    FEEDS_URL: { type: "string" },
     FEEDS_SOURCES: { type: "string" },
     // Items kept per feed after each refresh (older ones are deleted)
     FEEDS_KEEP_PER_FEED: { type: "integer", minimum: 10, maximum: 1000, default: 100 },

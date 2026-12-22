@@ -70,6 +70,26 @@ describe("config loading", () => {
     }
   });
 
+  test("a 6to4, Teredo or IPv4-compatible direct peer is trusted as a proxy (BE14-13)", async () => {
+    // Accepted side effect: a non-public peer is trusted, and these ranges are non-public since
+    // BE14-13. Render's edge is the only peer in production; change this deliberately
+    const app = await createTestApp();
+    try {
+      const { trustProxy } = serverOptions({ ...app.config, TRUST_PROXY_HOPS: 1 });
+      const directPeer = 0; // hop 0 is the address that opened the connection
+      for (const address of [
+        "2002:c0a8:101::1",
+        "2001:0:4136:e378:8000:63bf:3fff:fdd2",
+        "::7f00:1",
+      ]) {
+        assert.equal(trustProxy(address, directPeer), true, address);
+      }
+      assert.equal(trustProxy("2606:4700:4700::1111", directPeer), false);
+    } finally {
+      await closeTestApp(app);
+    }
+  });
+
   test(".env.example documents every schema variable and only those", async () => {
     const text = await readFile(join(BACKEND_ROOT, ".env.example"), "utf8");
     const known = new Set(Object.keys(EnvSchema.properties));
@@ -88,6 +108,19 @@ describe("config loading", () => {
       [...text.matchAll(/^(?:#\s*)?([A-Z][A-Z0-9_]*)=/gm)].map((match) => match[1]),
     );
     for (const name of known) assert.ok(documented.has(name), `${name} is not in .env.example`);
+  });
+
+  test("the removed FEEDS_OUT and FEEDS_URL still start and are dropped (BE14-10)", async () => {
+    const app = await createTestAppWithEnv({
+      FEEDS_OUT: "public/ads/feeds.json",
+      FEEDS_URL: "https://example.com/feeds.json",
+    });
+    try {
+      assert.equal(Object.hasOwn(app.config, "FEEDS_OUT"), false);
+      assert.equal(Object.hasOwn(app.config, "FEEDS_URL"), false);
+    } finally {
+      await closeTestApp(app);
+    }
   });
 
   test("a malformed RENDER_GIT_COMMIT stops the start", async () => {

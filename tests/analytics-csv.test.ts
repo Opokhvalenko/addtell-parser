@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { describe, test } from "node:test";
 import { exportColumns, exportFileName, statsToCsv } from "../src/modules/analytics/csv.js";
-import { parseStatsQuery } from "../src/modules/analytics/service.js";
+import { InvalidStatsQueryError, parseStatsQuery } from "../src/modules/analytics/service.js";
 
 const COLUMNS = ["day", "adapter", "count", "cpmAvg"];
 const CRLF = "\r\n";
@@ -101,14 +101,73 @@ describe("exportColumns", () => {
     ]);
   });
 
-  test("only unknown group names → the parsed default `day,count`", () => {
-    const q = parseStatsQuery({
-      from: "2026-12-14",
-      to: "2026-12-14",
-      groupBy: "foo",
-      metrics: "bar",
-    });
+  test("absent key lists → the parsed default `day,count`", () => {
+    const q = parseStatsQuery({ from: "2026-12-14", to: "2026-12-14" });
     assert.deepEqual(exportColumns(q), ["day", "count"]);
+  });
+});
+
+describe("parseStatsQuery key lists", () => {
+  const DAY = "2026-12-14";
+  const GROUP_MESSAGE = "groupBy must be a comma-separated list of: day, event, adapter";
+  const METRIC_MESSAGE = "metrics must be a comma-separated list of: count, wins, cpmAvg";
+  const parse = (keys: { groupBy?: string; metrics?: string }, from = DAY) =>
+    parseStatsQuery({ from, to: DAY, ...keys });
+  /** The thrown message, so a test also proves the input is not echoed. */
+  const messageOf = (run: () => unknown): string => {
+    try {
+      run();
+    } catch (error: unknown) {
+      assert.ok(error instanceof InvalidStatsQueryError, "throws InvalidStatsQueryError");
+      return error.message;
+    }
+    assert.fail("expected InvalidStatsQueryError");
+  };
+
+  for (const groupBy of ["foo", "Day", "day,foo", "day, foo", "__proto__", "constructor"]) {
+    test(`groupBy=${JSON.stringify(groupBy)} → 400 listing the group keys`, () => {
+      assert.equal(
+        messageOf(() => parse({ groupBy })),
+        GROUP_MESSAGE,
+      );
+    });
+  }
+
+  for (const metrics of ["bar", "Count", "count,bar"]) {
+    test(`metrics=${JSON.stringify(metrics)} → 400 listing the metrics`, () => {
+      assert.equal(
+        messageOf(() => parse({ metrics })),
+        METRIC_MESSAGE,
+      );
+    });
+  }
+
+  test("an unknown group is reported before an unknown metric", () => {
+    assert.equal(
+      messageOf(() => parse({ groupBy: "foo", metrics: "bar" })),
+      GROUP_MESSAGE,
+    );
+  });
+
+  test("a bad date is reported before an unknown key", () => {
+    assert.match(
+      messageOf(() => parse({ groupBy: "foo" }, "2026-02-30")),
+      /real dates/,
+    );
+  });
+
+  for (const empty of ["", ",", " ", " , "]) {
+    test(`empty list ${JSON.stringify(empty)} → the defaults`, () => {
+      const q = parse({ groupBy: empty, metrics: empty });
+      assert.deepEqual(q.groupBy, ["day"]);
+      assert.deepEqual(q.metrics, ["count"]);
+    });
+  }
+
+  test("spaces and empty parts are skipped, duplicates merged, order kept", () => {
+    const q = parse({ groupBy: " event ,, day , event ", metrics: "wins,count,wins" });
+    assert.deepEqual(q.groupBy, ["event", "day"]);
+    assert.deepEqual(q.metrics, ["wins", "count"]);
   });
 });
 

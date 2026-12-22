@@ -7,7 +7,7 @@
     "rules": {
       "recommended": true,
       "style": { "useNodejsImportProtocol": "off", "useImportType": "warn" },
-      "suspicious": { "noExplicitAny": "warn" },
+      "suspicious": { "noExplicitAny": "error" },
       "complexity": { "noUselessCatch": "warn" }
     }
   },
@@ -19,8 +19,7 @@
       "!coverage",
       "!public/assets",
       "!src/ssr/embed.css",
-      "!src/embed.css",
-      "!public/ads/feeds.json"
+      "!src/embed.css"
     ],
     "ignoreUnknown": true
   }

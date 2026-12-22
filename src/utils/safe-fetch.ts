@@ -109,6 +109,11 @@ for (const [network, prefix] of [
   ["ff00::", 8], // multicast
   ["2001:db8::", 32], // documentation
   ["64:ff9b::", 96], // NAT64 (embeds an IPv4 address)
+  // Transition forms that embed an IPv4 address the IPv4 list above never sees: through a relay
+  // the request could reach a private IPv4 target
+  ["2002::", 16], // 6to4 (2002:AABB:CCDD::/48 embeds IPv4 AA.BB.CC.DD)
+  ["2001::", 32], // Teredo (embeds the server and an obfuscated client IPv4)
+  ["::", 96], // IPv4-compatible, deprecated (::7f00:1 is 127.0.0.1); also covers :: and ::1
 ] as const) {
   blocked.addSubnet(network, prefix, "ipv6");
 }

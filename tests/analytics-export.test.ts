@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { after, before, beforeEach, describe, test } from "node:test";
+import { after, before, beforeEach, describe, type TestContext, test } from "node:test";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { MAX_STATS_RANGE_DAYS } from "../src/modules/analytics/schemas.js";
 import { toRow } from "../src/modules/analytics/service.js";
@@ -43,6 +43,22 @@ async function seed(events: Array<{ event: string; adapter?: string; cpm?: numbe
 function linesOf(res: LightMyRequestResponse): string[] {
   assert.ok(res.body.startsWith(BOM), "the body starts with the BOM");
   return res.body.slice(BOM.length).split(CRLF);
+}
+
+/**
+ * Counts the MongoDB store's stats reads in one test; the real query still runs.
+ * Restored after the test through `stubQuery`.
+ */
+function countStoreReads(t: TestContext): () => number {
+  const delegate = app.prisma.analyticsEvent;
+  const original = delegate.aggregateRaw.bind(delegate);
+  let calls = 0;
+  const restore = stubQuery(delegate, "aggregateRaw", (...args: Parameters<typeof original>) => {
+    calls += 1;
+    return original(...args);
+  });
+  t.after(restore);
+  return () => calls;
 }
 
 function assertJsonError(res: LightMyRequestResponse, status: number): void {
@@ -108,9 +124,33 @@ describe("stats export (CSV)", () => {
     assert.equal(res.headers[ROW_LIMIT_HEADER], "false");
   });
 
-  test("only unknown group and metric names → the defaults `day,count`", async () => {
-    const res = await get(`${EXPORT}?${range()}&groupBy=foo&metrics=bar`, { cookie });
-    assert.deepEqual(linesOf(res), ["day,count"]);
+  describe("unknown group or metric keys → 400 JSON before any store read", () => {
+    const STATS = "/api/analytics/stats";
+    const cases = [
+      { url: EXPORT, keys: "groupBy=foo&metrics=bar", field: "groupBy" },
+      { url: STATS, keys: "groupBy=foo", field: "groupBy" },
+      { url: STATS, keys: "metrics=bar", field: "metrics" },
+      { url: STATS, keys: "groupBy=day&metrics=bar", field: "metrics" },
+      { url: EXPORT, keys: "groupBy=Day", field: "groupBy" },
+    ];
+    for (const { url, keys, field } of cases) {
+      test(`${url}?${keys} → 400 about ${field}`, async (t) => {
+        const reads = countStoreReads(t);
+        const res = await get(`${url}?${range()}&${keys}`, { cookie });
+        assertJsonError(res, HTTP_BAD_REQUEST);
+        const { error } = res.json<{ error: string }>();
+        assert.match(error, new RegExp(`^${field} must be a comma-separated list of: `));
+        assert.doesNotMatch(error, /foo|bar|Day/);
+        assert.equal(reads(), 0, "the store is not read");
+      });
+    }
+
+    test("control: a known key reads the store once", async (t) => {
+      const reads = countStoreReads(t);
+      const res = await get(`${STATS}?${range()}&groupBy=event`, { cookie });
+      assert.equal(res.statusCode, HTTP_OK);
+      assert.equal(reads(), 1);
+    });
   });
 
   describe("row limit", () => {

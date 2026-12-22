@@ -31,6 +31,44 @@ export const REDIS_MAX_RETRY_DELAY_MS = 30_000;
 const RETRY_STEP_MS = 500;
 /** Connection errors are logged at most this often. */
 export const REDIS_ERROR_LOG_INTERVAL_MS = 60_000;
+/**
+ * How long after the start a failed first connect is expected (a Redis or a network still
+ * waking up on a cold start) and logged at `info`; past it the same error is a warning.
+ */
+export const REDIS_FIRST_CONNECT_GRACE_MS = 30_000;
+/**
+ * Connect failures a cold start explains. Any other code (a wrong password, an unknown host) is
+ * a configuration fault and a warning at once. No `TIMEOUT`: that is a command timeout, and no
+ * command is sent before the first connect.
+ */
+const TRANSIENT_CONNECT_CODES: ReadonlySet<string> = new Set([
+  "ETIMEDOUT",
+  "ECONNRESET",
+  "ECONNREFUSED",
+]);
+
+export type RedisErrorState = {
+  /**
+   * The client has opened a connection at least once since the start: the TCP (or TLS) connect,
+   * before AUTH. So an AUTH that fails or times out on a cold start is already a warning.
+   */
+  connectedOnce: boolean;
+  /** Milliseconds since the plugin started. */
+  sinceStartMs: number;
+  /** `redisErrorCode` of the error. */
+  code: string;
+};
+
+/**
+ * The level of a connection error line: `info` only for a transient failure of the first
+ * connect within `REDIS_FIRST_CONNECT_GRACE_MS` of the start, `warn` for everything else.
+ */
+export function redisErrorLevel(state: RedisErrorState): "info" | "warn" {
+  if (state.connectedOnce) return "warn";
+  if (state.sinceStartMs >= REDIS_FIRST_CONNECT_GRACE_MS) return "warn";
+  if (!TRANSIENT_CONNECT_CODES.has(state.code)) return "warn";
+  return "info";
+}
 
 /**
  * `replyMapping` is left out: ioredis declares it twice with different types, which clash under
@@ -96,9 +134,20 @@ const redisPlugin: FastifyPluginAsync<RedisPluginOptions> = async (app, opts) =>
   }
 
   const client: RedisClient = new Redis(redisOptions(target));
-  const mayLog = createLogGate(REDIS_ERROR_LOG_INTERVAL_MS, opts.now);
+  const now = opts.now ?? Date.now;
+  const startedAt = now();
+  const mayLog = createLogGate(REDIS_ERROR_LOG_INTERVAL_MS, now);
+  // `once`, not a `ready` listener: it is removed after it fires, and the start wait below
+  // counts on ioredis' own `ready` listener being the only one left
+  let connectedOnce = false;
+  client.once("connect", () => {
+    connectedOnce = true;
+  });
   client.on("error", (err: unknown) => {
-    if (mayLog()) app.log.warn({ code: redisErrorCode(err) }, "[redis] connection error");
+    if (!mayLog()) return;
+    const code = redisErrorCode(err);
+    const level = redisErrorLevel({ connectedOnce, sinceStartMs: now() - startedAt, code });
+    app.log[level]({ code }, "[redis] connection error");
   });
   app.decorate("redis", client);
 

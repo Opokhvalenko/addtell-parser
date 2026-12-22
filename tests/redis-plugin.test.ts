@@ -12,7 +12,9 @@ import redisPlugin, {
   REDIS_BOOT_WAIT_MS,
   REDIS_DISCONNECT_TIMEOUT_MS,
   REDIS_ERROR_LOG_INTERVAL_MS,
+  REDIS_FIRST_CONNECT_GRACE_MS,
   REDIS_QUIT_TIMEOUT_MS,
+  redisErrorLevel,
 } from "../src/plugins/redis.plugin.js";
 import { freePort } from "./fixtures/server-process.js";
 import { REDIS_TEST_URL } from "./redis-test-url.js";
@@ -20,6 +22,9 @@ import { closeTestApp, createTestApp } from "./setup.js";
 
 /** Stands for a real password (random, so no secret literal). */
 const PASSWORD_SENTINEL = `pw-${randomUUID()}`;
+/** pino's numeric levels. */
+const LEVEL_INFO = 30;
+const LEVEL_WARN = 40;
 /** Generous bound on top of a fixed wait: proves «it ends», not a millisecond figure. */
 const SLACK_MS = 1_000;
 const BACKEND_ROOT = join(import.meta.dirname, "..");
@@ -239,6 +244,11 @@ describe("Redis plugin: error log", () => {
 
     await waitFor(() => errorLines().length === 1, 5_000);
     assert.equal(errorLines()[0]?.code, "ECONNREFUSED");
+    assert.equal(
+      errorLines()[0]?.level,
+      LEVEL_INFO,
+      "a refused first connect at the start is info",
+    );
 
     // The same minute: more errors, no new line
     const error = Object.assign(new Error(`connect ECONNREFUSED 127.0.0.1:${port} ${url}`), {
@@ -246,13 +256,68 @@ describe("Redis plugin: error log", () => {
     });
     app.redis?.emit("error", error);
     app.redis?.emit("error", error);
+    // One gate for both levels: a warning-level code in the same minute waits for it too
+    app.redis?.emit("error", Object.assign(new Error("WRONGPASS"), { code: "WRONGPASS" }));
     assert.equal(errorLines().length, 1);
 
+    // A minute later (past the grace) the same error is a warning
     clock += REDIS_ERROR_LOG_INTERVAL_MS;
     app.redis?.emit("error", error);
     assert.equal(errorLines().length, 2);
+    assert.equal(errorLines()[1]?.level, LEVEL_WARN);
 
     assert.ok(!captured.text().includes(PASSWORD_SENTINEL), "a log line carries the password");
     assert.ok(!captured.text().includes(`127.0.0.1:${port}`), "a log line carries the address");
+  });
+
+  test("after a real connect, a connection error is a warning", async () => {
+    const { stream, captured } = captureLogs();
+    const app = await redisApp(REDIS_TEST_URL, { stream });
+    apps.push(app);
+    assert.equal(app.redis?.status, "ready");
+    app.redis?.emit("error", Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }));
+    const lines = captured.lines.filter((l) => l.msg === "[redis] connection error");
+    assert.equal(lines.length, 1);
+    assert.equal(lines[0]?.code, "ECONNRESET");
+    assert.equal(lines[0]?.level, LEVEL_WARN);
+  });
+});
+
+describe("redisErrorLevel", () => {
+  const coldStart = { connectedOnce: false, sinceStartMs: 0 };
+
+  for (const code of ["ETIMEDOUT", "ECONNRESET", "ECONNREFUSED"]) {
+    test(`${code} before the first connect, within the grace → info`, () => {
+      assert.equal(redisErrorLevel({ ...coldStart, code }), "info");
+      assert.equal(
+        redisErrorLevel({ ...coldStart, sinceStartMs: REDIS_FIRST_CONNECT_GRACE_MS - 1, code }),
+        "info",
+      );
+    });
+  }
+
+  test("the same error once the grace has passed → warn", () => {
+    assert.equal(
+      redisErrorLevel({
+        connectedOnce: false,
+        sinceStartMs: REDIS_FIRST_CONNECT_GRACE_MS,
+        code: "ETIMEDOUT",
+      }),
+      "warn",
+    );
+  });
+
+  // A wrong password, an unknown host, a command timeout or an error without a code
+  for (const code of ["WRONGPASS", "NOAUTH", "ENOTFOUND", "TIMEOUT", "Error", "unknown"]) {
+    test(`${code} at the start → warn`, () => {
+      assert.equal(redisErrorLevel({ ...coldStart, code }), "warn");
+    });
+  }
+
+  test("a transient error after the client has connected once → warn", () => {
+    assert.equal(
+      redisErrorLevel({ connectedOnce: true, sinceStartMs: 0, code: "ECONNRESET" }),
+      "warn",
+    );
   });
 });

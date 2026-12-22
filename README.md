@@ -142,8 +142,12 @@ Vercel with the new value; then remove (or empty) `EDGE_PROXY_SECRET_PREVIOUS` o
 
 ## API Endpoints
 
+### API docs
+
+`/docs` (Swagger UI) and `/docs/json` (the OpenAPI spec) are public on purpose: this is a portfolio API. They list routes and schemas only, never data or secrets. Auth is the signed session cookie set by `/api/auth/login` (`cookieAuth`; `Authorization: Bearer` is accepted too), so «Try it out» on a protected route works only in a browser that holds a session on the API's own domain. Routes marked public in the code need no auth in the spec. Unset, both flags are on in development and off in production; the demo host sets `SWAGGER_ENABLE=true` and `SWAGGER_UI=true`. `SWAGGER_UI=false` removes `/docs`, `/docs/json` and `/docs/yaml`; `SWAGGER_ENABLE=false` also skips building the spec. Only `true` (any case) turns a flag on. The served spec carries `Vary: Host, X-Forwarded-Host, X-Forwarded-Proto` and `Cache-Control: no-store`, since its server URL comes from the request.
+
 ### Health
-- `GET /health` — server and database status; on Tinybird `checks.tinybird` comes from the app's own writes (a failed write marks it down until the next success or 15 min), never from a call to Tinybird
+- `GET /health` and `GET /api/health` — one handler: server and database status (Render probes `/api/health`; the Docker `HEALTHCHECK` and the FE deploy check use `/health`); on Tinybird `checks.tinybird` comes from the app's own writes (a failed write marks it down until the next success or 15 min), never from a call to Tinybird
 
 ### Auth
 - `POST /api/auth/register` — create user (Argon2 hash)
@@ -166,7 +170,7 @@ Vercel with the new value; then remove (or empty) `EDGE_PROXY_SECRET_PREVIOUS` o
 ### Analytics
 - `POST /api/analytics/events` — public: a batch of up to 50 events, body ≤ 64 KB (schema-validated, rate-limited per IP). Only `pageLoad` and the 12 relayed Prebid events are stored, with strings cut to fixed byte budgets; a global budget (`ANALYTICS_GLOBAL_EVENTS_PER_MINUTE`) and, on MongoDB and ClickHouse, a stored-row cap (`ANALYTICS_MAX_STORED_EVENTS`) bound the collection. Dropped events still get `204` and are counted in `analytics_events_dropped_total{reason}` (`unknown_event`, `rate`, `stored_cap`, `buffer`, `write_failed`: the store refused a batch, which and the rest of that flush are lost)
 - `GET /api/analytics/summary` — public: site-wide audience totals of the last 7 days (cached; on a failed read the last good totals of the same UTC day are served; 503 when there are none)
-- `GET /api/analytics/stats?from=YYYY-MM-DD&to=YYYY-MM-DD&groupBy=day,event,adapter&metrics=count,wins,cpmAvg` — requires a session, range ≤ 90 days; equal queries are cached for `ANALYTICS_STATS_CACHE_MS` (default 60 s). On Tinybird: 429 over `ANALYTICS_STATS_RATE_LIMIT_MAX` per minute per client (default 20, one count for `/stats` and the export together), 503 once today's stats reads are spent. No `HEAD`
+- `GET /api/analytics/stats?from=YYYY-MM-DD&to=YYYY-MM-DD&groupBy=day,event,adapter&metrics=count,wins,cpmAvg` — requires a session, range ≤ 90 days; `groupBy` / `metrics` take only those keys (case-sensitive): an unknown one is a 400 before any read, an absent or empty list means `day` / `count`; equal queries are cached for `ANALYTICS_STATS_CACHE_MS` (default 60 s). On Tinybird: 429 over `ANALYTICS_STATS_RATE_LIMIT_MAX` per minute per client (default 20, one count for `/stats` and the export together), 503 once today's stats reads are spent. No `HEAD`
 - `GET /api/analytics/stats/export?from=…&to=…&groupBy=…&metrics=…&limit=…&format=csv` — requires a session; the same query, cache, read share and limits as `/stats`, as a CSV file (`text/csv`, UTF-8 BOM so Excel reads it, CRLF, `attachment; filename="stats_<from>_<to>.csv"`). Columns: the group keys, then the metrics, in request order; no rows → the header row only. Text cells that a spreadsheet would run as a formula (`= + - @`, tab, CR) start with `'`; control characters become `U+FFFD`. `X-Row-Limit-Reached: true` when the file has `limit` rows (there may be more). Errors stay JSON. No `HEAD`
 
 ### Saved views (stats slice templates)
@@ -224,7 +228,9 @@ without Redis; on MongoDB and ClickHouse Redis is not used (no read limit to sav
   QUIT (≤ 1 s) or drops the connection. One connect costs one AUTH (RESP2, no client info).
   The 300 ms command timeout covers that AUTH too: put the Upstash database in the region of the
   Render service, or every command times out and the cache does nothing (the requests still
-  work; the log shows a `[redis]` warning once a minute).
+  work; the log shows a `[redis]` warning once a minute). A first connect that is refused,
+  reset or timed out within 30 s of the start (a cold Redis or network) is logged at `info`;
+  later, after a connection, or with any other code (wrong password, unknown host) it is `warn`.
 - **One Redis database per environment.** Keys are namespaced by `NODE_ENV` and the store only,
   so two services with the same `NODE_ENV` must not share a database.
 
@@ -238,6 +244,11 @@ Deploy the datasource (`tinybird/datasources/analytics_events.datasource`) with 
 
 OpenTelemetry starts first in `src/index.ts` (before the app's modules load) and only when one
 of the standard variables is set; tests, CI and a plain `npm run dev` export nothing.
+
+It is live in production on Render since 16.12.2026: traces, metrics and logs go to Grafana Cloud
+(Tempo, Prometheus, Loki) without personal data, and `observability/grafana-dashboard.json` is the
+dashboard for them (see [Dashboard](#dashboard)). The Grafana stack is private, so there is no
+public link.
 
 | Signal | What | Where in production |
 |---|---|---|
@@ -290,7 +301,8 @@ To switch the export off in production, remove `OTEL_EXPORTER_OTLP_ENDPOINT` and
 `observability/grafana-dashboard.json` is the Grafana dashboard for the service, built only from
 the three metrics above. Panels: **Requests / s**, **5xx share**, **p95 latency**, **RSS now**,
 **Requests / s by status code**, **Latency p50 / p95 / p99**, **Top routes**,
-**Slowest routes (p95)**, **Memory**. Health checks and the scrape (`/health`, `/api/health`,
+**Slowest routes (p95)**, **Memory**. **Top routes** hides routes with no requests in the range
+(an `increase()` below 0.5 rounds to 0, so it is hidden too). Health checks and the scrape (`/health`, `/api/health`,
 `/metrics`) are left out of every HTTP panel. Metrics are pushed every 60 s, so rates use at least
 a 5-minute window; data appears a few minutes after the first requests. Colours: p95 latency
 turns orange at 500 ms and red at 1000 ms, RSS at 300 MiB and 400 MiB, 5xx share at 1 % and 5 %.
@@ -316,10 +328,11 @@ health filter, the `job` variable and the datasource input.
 ## Docker
 
 ```bash
-docker compose up -d
+docker compose up -d                      # ClickHouse, Tabix and backend
+docker compose --profile local-db up -d   # the same plus MongoDB (replica set)
 ```
 
-Starts MongoDB (replica set), ClickHouse, and backend. The `backend` service takes
+MongoDB and its keyfile / replica-set setup run only with `--profile local-db`. The `backend` service takes
 `DATABASE_URL` from `.env` with `NODE_ENV` defaulting to development, so the start-up guard
 stops it: inside the container `localhost` is the container itself, and a service name such as
 `mongo` is not local. For local work run `npm run dev` on the host against `npm run dev:db`.

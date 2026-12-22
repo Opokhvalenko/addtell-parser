@@ -236,10 +236,6 @@ export default fp(
       }
     }
 
-    app.get("/api/analytics/health", { config: { public: true, rateLimit: false } }, async () => ({
-      status: "ok",
-    }));
-
     // Signed-in users only: aggregated over the whole site (the public demo dashboard). Ingest is
     // public and unsigned, so these are demo-traffic numbers, not audited ones. No HEAD: it would
     // run the same read, and on Tinybird each read is counted

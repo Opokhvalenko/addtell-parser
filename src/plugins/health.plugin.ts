@@ -40,19 +40,12 @@ async function probePrisma(app: FastifyInstance, timeoutMs: number) {
   const prisma = getPrisma(app);
   if (!prisma) return { ok: false, error: "missing" };
 
-  const candidate = prisma as unknown as {
-    $runCommandRaw?: (cmd: unknown) => Promise<unknown>;
-    $queryRaw?: TemplateStringsArray | ((...args: unknown[]) => Promise<unknown>);
-  };
-
-  if (typeof candidate.$runCommandRaw === "function") {
-    return withTimeout(candidate.$runCommandRaw({ ping: 1 }), timeoutMs);
-  }
-  if (typeof candidate.$queryRaw === "function") {
-    // @ts-expect-error
-    return withTimeout(prisma.$queryRaw`SELECT 1`, timeoutMs);
-  }
-  return { ok: false, error: "unknown client" };
+  // MongoDB only: the client has no SQL `$queryRaw`. Called inside `then`, so a synchronous
+  // throw from the client is a failed check (503), not an unhandled 500
+  return withTimeout(
+    Promise.resolve().then(() => prisma.$runCommandRaw({ ping: 1 })),
+    timeoutMs,
+  );
 }
 
 function tinybirdWrites(app: FastifyInstance): { ok: boolean; error?: string } {
