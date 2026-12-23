@@ -1,14 +1,16 @@
 import assert from "node:assert";
 import { connect } from "node:net";
 import { after, before, describe, test } from "node:test";
-import type { FastifyInstance, RouteOptions } from "fastify";
+import Fastify, { type FastifyInstance, type RouteOptions } from "fastify";
+import { serverOptions } from "../src/app.js";
 import { accessCookieName } from "../src/modules/auth/session.js";
-import {
-  docsFlags,
+import swaggerPlugin, {
   mergeVary,
   publicRouteSecurity,
   SPEC_CACHE_CONTROL,
   SPEC_VARY,
+  type SpecServerInput,
+  specServerUrl,
 } from "../src/plugins/swagger.plugin.js";
 import { closeTestApp, createTestApp, createTestAppWithEnv } from "./setup.js";
 
@@ -169,7 +171,7 @@ describe("OpenAPI spec (ABE-R35)", () => {
     assert.ok(headerEnd > 0, "the response has headers");
     assert.match(raw.slice(0, headerEnd), /^HTTP\/1\.\d 200/);
     const doc: Spec = JSON.parse(raw.slice(headerEnd + HEADER_END.length));
-    assert.deepStrictEqual(doc.servers, servers(app.config.PUBLIC_URL ?? ""));
+    assert.deepStrictEqual(doc.servers, servers(new URL(app.config.PUBLIC_URL).origin));
   });
 
   test("for every operation, the runtime guard agrees with the spec", async () => {
@@ -206,7 +208,7 @@ describe("OpenAPI spec (ABE-R35)", () => {
     assert.ok(publicCount > 0 && protectedCount > 0, "both kinds are in the spec");
   });
 
-  test("a trusted internal proxy sets the server URL", async () => {
+  test("outside production a trusted internal proxy sets the server URL", async () => {
     const doc = await spec(INTERNAL_PROXY_IP, {
       host: "internal:10000",
       "x-forwarded-host": "adtell-api.example",
@@ -262,43 +264,6 @@ describe("cookie name in the spec", () => {
   });
 });
 
-describe("docsFlags", () => {
-  for (const [name, cfg, expected] of [
-    ["production, unset: off", { NODE_ENV: "production" }, { spec: false, ui: false }],
-    ["development, unset: on", { NODE_ENV: "development" }, { spec: true, ui: true }],
-    ["test, unset: on", { NODE_ENV: "test" }, { spec: true, ui: true }],
-    [
-      "production, both true: on",
-      { NODE_ENV: "production", SWAGGER_ENABLE: "true", SWAGGER_UI: "TRUE" },
-      { spec: true, ui: true },
-    ],
-    [
-      "development, UI false: spec only",
-      { NODE_ENV: "development", SWAGGER_UI: "false" },
-      { spec: true, ui: false },
-    ],
-    [
-      "development, spec false",
-      { NODE_ENV: "development", SWAGGER_ENABLE: "false" },
-      { spec: false, ui: true },
-    ],
-    [
-      "development, empty: off",
-      { NODE_ENV: "development", SWAGGER_UI: "" },
-      { spec: true, ui: false },
-    ],
-    [
-      "production, other value: off",
-      { NODE_ENV: "production", SWAGGER_UI: "1" },
-      { spec: false, ui: false },
-    ],
-  ] as const) {
-    test(name, () => {
-      assert.deepStrictEqual(docsFlags(cfg), expected);
-    });
-  }
-});
-
 describe("mergeVary", () => {
   for (const [name, existing, expected] of [
     ["nothing set", undefined, SPEC_VARY],
@@ -309,6 +274,126 @@ describe("mergeVary", () => {
   ] as const) {
     test(name, () => {
       assert.strictEqual(mergeVary(existing), expected);
+    });
+  }
+});
+
+describe("specServerUrl (ABE-R43)", () => {
+  const publicUrl = "https://api.adtell.example/";
+  const cases: [string, SpecServerInput, string][] = [
+    [
+      "production ignores a forwarded host",
+      { isProd: true, publicUrl, host: "evil.example", protocol: "http" },
+      "https://api.adtell.example",
+    ],
+    [
+      "production drops the path of PUBLIC_URL",
+      { isProd: true, publicUrl: "https://api.adtell.example/base", host: "", protocol: "http" },
+      "https://api.adtell.example",
+    ],
+    [
+      "production without a host",
+      { isProd: true, publicUrl, host: "", protocol: "http" },
+      "https://api.adtell.example",
+    ],
+    [
+      "outside production the host is used, port kept",
+      { isProd: false, publicUrl, host: "localhost:4000", protocol: "http" },
+      "http://localhost:4000",
+    ],
+    [
+      "outside production an empty host means PUBLIC_URL",
+      { isProd: false, publicUrl, host: "", protocol: "http" },
+      "https://api.adtell.example",
+    ],
+    [
+      "a scheme without an origin is kept as it is",
+      { isProd: false, publicUrl: "foo:bar", host: "", protocol: "http" },
+      "foo:bar",
+    ],
+  ];
+  for (const [name, input, expected] of cases) {
+    test(name, () => {
+      assert.strictEqual(specServerUrl(input), expected);
+    });
+  }
+});
+
+describe("server URL in production (ABE-R43)", () => {
+  // The platform proxy is trusted and forwards the client's X-Forwarded-Host as it is
+  const PROD_URL = "https://api.adtell.example";
+
+  /**
+   * Only the swagger plugin, in production: a full test app refuses production (it must use the
+   * local test database). The plugin reads NODE_ENV, the SWAGGER flags, PUBLIC_URL, JWT_COOKIE
+   * and RENDER_GIT_COMMIT.
+   */
+  async function prodDocsApp(publicUrl: string): Promise<FastifyInstance> {
+    // The only cast here: the plugin and the trust callback read just these keys
+    const config = {
+      NODE_ENV: "production",
+      SWAGGER_ENABLE: "true",
+      SWAGGER_UI: "true",
+      PUBLIC_URL: publicUrl,
+      TRUST_PROXY_HOPS: 1,
+      LOG_LEVEL: "silent",
+    } as FastifyInstance["config"];
+    const app = Fastify({ trustProxy: serverOptions(config).trustProxy, logger: false });
+    app.decorate("config", config);
+    await app.register(swaggerPlugin);
+    await app.ready();
+    return app;
+  }
+
+  async function served(
+    app: FastifyInstance,
+    url: "/docs/json" | "/docs/yaml",
+    remoteAddress: string,
+    headers: Record<string, string>,
+  ): Promise<string> {
+    const res = await app.inject({ method: "GET", url, remoteAddress, headers });
+    assert.strictEqual(res.statusCode, 200, `${url} is served`);
+    return res.body;
+  }
+
+  const forged = {
+    host: "internal:10000",
+    "x-forwarded-host": "evil.example",
+    "x-forwarded-proto": "http",
+  };
+
+  test("a forwarded host from the trusted proxy does not set the URL, in JSON and in YAML", async () => {
+    const app = await prodDocsApp(PROD_URL);
+    try {
+      const json = JSON.parse(await served(app, "/docs/json", INTERNAL_PROXY_IP, forged)) as Spec;
+      assert.deepStrictEqual(json.servers, servers(PROD_URL));
+      const yaml = await served(app, "/docs/yaml", INTERNAL_PROXY_IP, forged);
+      assert.match(yaml, /https:\/\/api\.adtell\.example/, "the YAML names PUBLIC_URL");
+      assert.doesNotMatch(yaml, /evil\.example/, "the YAML has no forwarded host");
+    } finally {
+      await app.close();
+    }
+  });
+
+  test("a direct client's Host does not set the URL", async () => {
+    const app = await prodDocsApp(PROD_URL);
+    try {
+      const body = await served(app, "/docs/json", PUBLIC_IP, { host: "other.example" });
+      assert.deepStrictEqual((JSON.parse(body) as Spec).servers, servers(PROD_URL));
+    } finally {
+      await app.close();
+    }
+  });
+
+  for (const publicUrl of [`${PROD_URL}/`, `${PROD_URL}/base/`]) {
+    test(`PUBLIC_URL ${publicUrl} gives its origin`, async () => {
+      const app = await prodDocsApp(publicUrl);
+      try {
+        const body = await served(app, "/docs/json", INTERNAL_PROXY_IP, forged);
+        assert.deepStrictEqual((JSON.parse(body) as Spec).servers, servers(PROD_URL));
+      } finally {
+        await app.close();
+      }
     });
   }
 });

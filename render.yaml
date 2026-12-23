@@ -37,7 +37,8 @@ services:
       # The site's origin: CORS and cookies depend on it
       - key: APP_ORIGIN
         sync: false
-      # This API's own URL (Swagger base URL fallback)
+      # This API's own https URL: the server URL in the API docs. The app refuses to start
+      # without it while the docs UI is on (set in the dashboard, sync: false)
       - key: PUBLIC_URL
         sync: false
       # Operator accounts whose ads everyone sees, and the demo account

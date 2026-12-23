@@ -8,6 +8,7 @@ import { ajvFormatsPlugin } from "../plugins/ajv-formats.plugin.js";
 import { assertDemoIsNotOperator } from "./accounts.js";
 import { checkAnalyticsConfig } from "./analytics.js";
 import { checkDatabaseConfig } from "./database.js";
+import { checkDocsConfig } from "./docs.js";
 import { checkRedisConfig } from "./redis.js";
 import type { Config } from "./schema.js";
 import { EnvSchema } from "./schema.js";
@@ -29,6 +30,7 @@ export function loadConfig(): Config {
   assertDemoIsNotOperator(config);
   checkAnalyticsConfig(config);
   checkRedisConfig(config);
+  checkDocsConfig(config);
   return config;
 }
 

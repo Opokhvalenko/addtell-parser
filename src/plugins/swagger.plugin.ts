@@ -2,12 +2,9 @@ import swagger from "@fastify/swagger";
 import swaggerUi, { type FastifySwaggerUiOptions } from "@fastify/swagger-ui";
 import type { FastifySchema, RouteOptions } from "fastify";
 import fp from "fastify-plugin";
+import { docsFlags } from "../config/docs.js";
 import { deployedVersion } from "../config/version.js";
 import { accessCookieName } from "../modules/auth/session.js";
-
-function isTrue(v: unknown) {
-  return String(v).toLowerCase() === "true";
-}
 
 /**
  * Marks a route that skips authentication (`config: { public: true }`, see jwt.plugin.ts) as
@@ -24,20 +21,6 @@ export function publicRouteSecurity({
 }): { schema: FastifySchema; url: string } {
   if (route.config?.public !== true) return { schema, url };
   return { schema: { ...schema, security: [] }, url };
-}
-
-export type DocsConfig = { NODE_ENV?: string; SWAGGER_ENABLE?: string; SWAGGER_UI?: string };
-
-/**
- * Which docs are served. Unset flags mean on in development and test, off in production.
- * `spec` builds the OpenAPI document; `ui` serves /docs, /docs/json and /docs/yaml (the
- * swagger-ui plugin registers all three, so without it the spec is not served either).
- */
-export function docsFlags(cfg: DocsConfig): { spec: boolean; ui: boolean } {
-  const onByDefault = cfg.NODE_ENV !== "production";
-  // Set means only "true" (any case) is on, so an empty value turns the docs off
-  const flag = (value: string | undefined) => (value === undefined ? onByDefault : isTrue(value));
-  return { spec: flag(cfg.SWAGGER_ENABLE), ui: flag(cfg.SWAGGER_UI) };
 }
 
 /** Headers the served spec depends on: a shared cache must not hand one client's URL to another. */
@@ -62,6 +45,32 @@ function withServers(s: Readonly<Record<string, unknown>>, url: string): Record<
   return { ...s, servers: [{ url, description: SERVER_DESCRIPTION }] };
 }
 
+/** `PUBLIC_URL` without a trailing `/` or path, so paths in the spec do not start with `//`. */
+function publicOrigin(publicUrl: string): string {
+  const { origin } = new URL(publicUrl);
+  // A scheme without an origin (`foo:bar`, allowed by `format: uri` outside production)
+  return origin === "null" ? publicUrl : origin;
+}
+
+export type SpecServerInput = {
+  isProd: boolean;
+  publicUrl: string;
+  /** `req.host`: honours trustProxy, so it may come from X-Forwarded-Host. Empty when unknown. */
+  host: string;
+  protocol: string;
+};
+
+/**
+ * The server URL in the served spec. In production it is always `PUBLIC_URL`: the platform's
+ * proxy is trusted and forwards the client's X-Forwarded-Host as it is, so the request's host
+ * is the client's choice (ABE-R43). Elsewhere the request's host is used, so a local server on
+ * any port documents itself; without one, `PUBLIC_URL`.
+ */
+export function specServerUrl({ isProd, publicUrl, host, protocol }: SpecServerInput): string {
+  if (isProd || !host) return publicOrigin(publicUrl);
+  return `${protocol}://${host}`;
+}
+
 export default fp(
   async (app) => {
     const cfg = app.config;
@@ -74,8 +83,8 @@ export default fp(
       return;
     }
 
-    // The API's own address (APP_ORIGIN is the web app's); used when a request has no Host
-    const baseUrl = cfg.PUBLIC_URL;
+    // The API's own address (APP_ORIGIN is the web app's): the server URL in production
+    const baseUrl = publicOrigin(cfg.PUBLIC_URL);
 
     await app.register(swagger, {
       openapi: {
@@ -114,10 +123,15 @@ export default fp(
         uiConfig: { docExpansion: "list", deepLinking: true },
         transformSpecificationClone: true,
         transformSpecification: (spec, req, reply) => {
+          // Also in production, where the URL no longer depends on the request: one code path
           reply.header("vary", mergeVary(reply.getHeader("vary")));
           reply.header("cache-control", SPEC_CACHE_CONTROL);
-          // host and protocol honour trustProxy: a direct client cannot pick the server URL
-          const url = req.host ? `${req.protocol}://${req.host}` : baseUrl;
+          const url = specServerUrl({
+            isProd,
+            publicUrl: cfg.PUBLIC_URL,
+            host: req.host,
+            protocol: req.protocol,
+          });
           return withServers(spec as Readonly<Record<string, unknown>>, url);
         },
       };
