@@ -230,9 +230,11 @@ without Redis; on MongoDB and ClickHouse Redis is not used (no read limit to sav
   QUIT (≤ 1 s) or drops the connection. One connect costs one AUTH (RESP2, no client info).
   The 300 ms command timeout covers that AUTH too: put the Upstash database in the region of the
   Render service, or every command times out and the cache does nothing (the requests still
-  work; the log shows a `[redis]` warning once a minute). A first connect that is refused,
-  reset or timed out within 30 s of the start (a cold Redis or network) is logged at `info`;
-  later, after a connection, or with any other code (wrong password, unknown host) it is `warn`.
+  work; the first `TIMEOUT` line of a start is `info`, then a warning once a minute). Within
+  30 s of the start, before the client has once completed AUTH, a refused, reset or timed-out
+  connect or AUTH (a cold Redis or network) is logged at `info`. Only the first line of a start
+  can be `info`: the 30 s grace is shorter than the 60 s log gate. After the client has been
+  ready once, or with any other code (wrong password, unknown host), it is `warn`.
 - **One Redis database per environment.** Keys are namespaced by `NODE_ENV` and the store only,
   so two services with the same `NODE_ENV` must not share a database.
 

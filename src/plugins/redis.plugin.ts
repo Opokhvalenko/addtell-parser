@@ -32,27 +32,39 @@ const RETRY_STEP_MS = 500;
 /** Connection errors are logged at most this often. */
 export const REDIS_ERROR_LOG_INTERVAL_MS = 60_000;
 /**
- * How long after the start a failed first connect is expected (a Redis or a network still
- * waking up on a cold start) and logged at `info`; past it the same error is a warning.
+ * How long after the start a failed first connect or first AUTH is expected (a Redis or a
+ * network still waking up on a cold start) and logged at `info`; past it the same error is a
+ * warning.
  */
 export const REDIS_FIRST_CONNECT_GRACE_MS = 30_000;
 /**
- * Connect failures a cold start explains. Any other code (a wrong password, an unknown host) is
- * a configuration fault and a warning at once. No `TIMEOUT`: that is a command timeout, and no
- * command is sent before the first connect.
+ * Failures a cold start explains. Any other code (a wrong password, an unknown host) is a
+ * configuration fault and a warning at once. `TIMEOUT` is a command timeout: before the first
+ * `ready` the only command is the AUTH of the handshake, which a cold Upstash may answer after
+ * the command timeout (ABE-R39).
  */
 const TRANSIENT_CONNECT_CODES: ReadonlySet<string> = new Set([
   "ETIMEDOUT",
   "ECONNRESET",
   "ECONNREFUSED",
+  "TIMEOUT",
 ]);
 
+/** Clients that have completed the handshake (AUTH) at least once. */
+const readyClients = new WeakSet<RedisClient>();
+
+/**
+ * The plugin's `ready` listener, registered with `once`. Module-level, so tests can tell it from
+ * a start wait left behind. ioredis emits `ready` only after the AUTH succeeded; `connect` comes
+ * before the AUTH.
+ */
+export function markReady(this: RedisClient): void {
+  readyClients.add(this);
+}
+
 export type RedisErrorState = {
-  /**
-   * The client has opened a connection at least once since the start: the TCP (or TLS) connect,
-   * before AUTH. So an AUTH that fails or times out on a cold start is already a warning.
-   */
-  connectedOnce: boolean;
+  /** The client has completed the handshake (AUTH) at least once since the start. */
+  readyOnce: boolean;
   /** Milliseconds since the plugin started. */
   sinceStartMs: number;
   /** `redisErrorCode` of the error. */
@@ -61,10 +73,11 @@ export type RedisErrorState = {
 
 /**
  * The level of a connection error line: `info` only for a transient failure of the first
- * connect within `REDIS_FIRST_CONNECT_GRACE_MS` of the start, `warn` for everything else.
+ * connect or first AUTH within `REDIS_FIRST_CONNECT_GRACE_MS` of the start, `warn` for
+ * everything else.
  */
 export function redisErrorLevel(state: RedisErrorState): "info" | "warn" {
-  if (state.connectedOnce) return "warn";
+  if (state.readyOnce) return "warn";
   if (state.sinceStartMs >= REDIS_FIRST_CONNECT_GRACE_MS) return "warn";
   if (!TRANSIENT_CONNECT_CODES.has(state.code)) return "warn";
   return "info";
@@ -137,16 +150,14 @@ const redisPlugin: FastifyPluginAsync<RedisPluginOptions> = async (app, opts) =>
   const now = opts.now ?? Date.now;
   const startedAt = now();
   const mayLog = createLogGate(REDIS_ERROR_LOG_INTERVAL_MS, now);
-  // `once`, not a `ready` listener: it is removed after it fires, and the start wait below
-  // counts on ioredis' own `ready` listener being the only one left
-  let connectedOnce = false;
-  client.once("connect", () => {
-    connectedOnce = true;
-  });
+  // The grace ends on the first `ready` (AUTH done), not on `connect` (socket open, ABE-R39).
+  // `once`: removed after it fires, so no listener of ours stays once the client is ready
+  client.once("ready", markReady);
   client.on("error", (err: unknown) => {
     if (!mayLog()) return;
     const code = redisErrorCode(err);
-    const level = redisErrorLevel({ connectedOnce, sinceStartMs: now() - startedAt, code });
+    const readyOnce = readyClients.has(client);
+    const level = redisErrorLevel({ readyOnce, sinceStartMs: now() - startedAt, code });
     app.log[level]({ code }, "[redis] connection error");
   });
   app.decorate("redis", client);

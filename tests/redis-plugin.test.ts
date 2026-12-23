@@ -9,6 +9,7 @@ import { after, describe, test } from "node:test";
 import Fastify, { type FastifyInstance } from "fastify";
 import configPlugin, { loadConfig } from "../src/config/index.js";
 import redisPlugin, {
+  markReady,
   REDIS_BOOT_WAIT_MS,
   REDIS_DISCONNECT_TIMEOUT_MS,
   REDIS_ERROR_LOG_INTERVAL_MS,
@@ -16,6 +17,7 @@ import redisPlugin, {
   REDIS_QUIT_TIMEOUT_MS,
   redisErrorLevel,
 } from "../src/plugins/redis.plugin.js";
+import { redisErrorCode } from "../src/utils/redis-cache.js";
 import { freePort } from "./fixtures/server-process.js";
 import { REDIS_TEST_URL } from "./redis-test-url.js";
 import { closeTestApp, createTestApp } from "./setup.js";
@@ -84,11 +86,13 @@ async function silentServer(): Promise<{ port: number; close: () => Promise<void
 }
 
 /**
- * ioredis keeps one `ready` listener of its own while it connects (its connect() promise); a
- * second one would be the plugin's start wait left behind.
+ * ioredis keeps one `ready` listener of its own while it connects (its connect() promise), and
+ * the plugin's `markReady` waits for the first `ready`; any other one would be the plugin's start
+ * wait left behind. (`listeners()` returns the original function of a `once` listener.)
  */
 function ownReadyListenersOnly(app: FastifyInstance): boolean {
-  return (app.redis?.listenerCount("ready") ?? 0) <= 1;
+  const others = (app.redis?.listeners("ready") ?? []).filter((l) => l !== markReady);
+  return others.length <= 1;
 }
 
 async function waitFor(check: () => boolean, ms: number): Promise<void> {
@@ -139,7 +143,7 @@ describe("Redis plugin: start", () => {
     try {
       assert.ok(Date.now() - started < REDIS_BOOT_WAIT_MS + SLACK_MS);
       assert.notEqual(app.redis?.status, "ready");
-      assert.ok(ownReadyListenersOnly(app));
+      assert.ok(ownReadyListenersOnly(app), "a ready listener was left behind");
     } finally {
       await app.close();
     }
@@ -158,7 +162,7 @@ describe("Redis plugin: start", () => {
           // The AUTH times out after the command timeout, which ends the wait early
           assert.ok(took < REDIS_BOOT_WAIT_MS + SLACK_MS, `started after ${took} ms`);
           assert.notEqual(app.redis?.status, "ready");
-          assert.ok(ownReadyListenersOnly(app));
+          assert.ok(ownReadyListenersOnly(app), "a ready listener was left behind");
         } finally {
           await app.close();
         }
@@ -270,24 +274,59 @@ describe("Redis plugin: error log", () => {
     assert.ok(!captured.text().includes(`127.0.0.1:${port}`), "a log line carries the address");
   });
 
-  test("after a real connect, a connection error is a warning", async () => {
+  // ABE-R39: the socket opens (`connect`), then the AUTH gets no reply within the command
+  // timeout, as on a cold Upstash; ioredis reports `TIMEOUT` and reconnects
+  test("a cold AUTH timeout at the start is info; the same a minute later is a warning", async () => {
+    let clock = 1_000_000;
     const { stream, captured } = captureLogs();
-    const app = await redisApp(REDIS_TEST_URL, { stream });
-    apps.push(app);
-    assert.equal(app.redis?.status, "ready");
-    app.redis?.emit("error", Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }));
-    const lines = captured.lines.filter((l) => l.msg === "[redis] connection error");
-    assert.equal(lines.length, 1);
-    assert.equal(lines[0]?.code, "ECONNRESET");
-    assert.equal(lines[0]?.level, LEVEL_WARN);
+    const silent = await silentServer();
+    try {
+      const app = await redisApp(`redis://:${PASSWORD_SENTINEL}@127.0.0.1:${silent.port}`, {
+        now: () => clock,
+        stream,
+      });
+      try {
+        const errorLines = () => captured.lines.filter((l) => l.msg === "[redis] connection error");
+        await waitFor(() => errorLines().length === 1, 5_000);
+        assert.equal(errorLines()[0]?.code, "TIMEOUT");
+        assert.equal(errorLines()[0]?.level, LEVEL_INFO, "a cold AUTH timeout is info");
+
+        clock += REDIS_ERROR_LOG_INTERVAL_MS;
+        app.redis?.emit("error", new Error("Command timed out"));
+        assert.equal(errorLines().length, 2);
+        assert.equal(errorLines()[1]?.level, LEVEL_WARN);
+      } finally {
+        await app.close();
+      }
+    } finally {
+      await silent.close();
+    }
   });
+
+  for (const [name, error] of [
+    ["ECONNRESET", Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" })],
+    ["TIMEOUT", new Error("Command timed out")],
+  ] as const) {
+    test(`after the client has been ready once, ${name} is a warning`, async () => {
+      const { stream, captured } = captureLogs();
+      const app = await redisApp(REDIS_TEST_URL, { stream });
+      apps.push(app);
+      assert.equal(app.redis?.status, "ready");
+      app.redis?.emit("error", error);
+      const lines = captured.lines.filter((l) => l.msg === "[redis] connection error");
+      assert.equal(lines.length, 1);
+      assert.equal(lines[0]?.code, name);
+      assert.equal(lines[0]?.level, LEVEL_WARN);
+    });
+  }
 });
 
 describe("redisErrorLevel", () => {
-  const coldStart = { connectedOnce: false, sinceStartMs: 0 };
+  const coldStart = { readyOnce: false, sinceStartMs: 0 };
 
-  for (const code of ["ETIMEDOUT", "ECONNRESET", "ECONNREFUSED"]) {
-    test(`${code} before the first connect, within the grace → info`, () => {
+  // TIMEOUT: before the first ready the only command is the AUTH of the handshake (ABE-R39)
+  for (const code of ["ETIMEDOUT", "ECONNRESET", "ECONNREFUSED", "TIMEOUT"]) {
+    test(`${code} before the first ready, within the grace → info`, () => {
       assert.equal(redisErrorLevel({ ...coldStart, code }), "info");
       assert.equal(
         redisErrorLevel({ ...coldStart, sinceStartMs: REDIS_FIRST_CONNECT_GRACE_MS - 1, code }),
@@ -296,28 +335,50 @@ describe("redisErrorLevel", () => {
     });
   }
 
-  test("the same error once the grace has passed → warn", () => {
-    assert.equal(
-      redisErrorLevel({
-        connectedOnce: false,
-        sinceStartMs: REDIS_FIRST_CONNECT_GRACE_MS,
-        code: "ETIMEDOUT",
-      }),
-      "warn",
-    );
-  });
+  for (const code of ["ETIMEDOUT", "TIMEOUT"]) {
+    test(`${code} once the grace has passed → warn`, () => {
+      assert.equal(
+        redisErrorLevel({ readyOnce: false, sinceStartMs: REDIS_FIRST_CONNECT_GRACE_MS, code }),
+        "warn",
+      );
+    });
+  }
 
-  // A wrong password, an unknown host, a command timeout or an error without a code
-  for (const code of ["WRONGPASS", "NOAUTH", "ENOTFOUND", "TIMEOUT", "Error", "unknown"]) {
+  // A wrong password, an unknown host or an error without a code
+  for (const code of ["WRONGPASS", "NOAUTH", "ENOTFOUND", "Error", "unknown"]) {
     test(`${code} at the start → warn`, () => {
       assert.equal(redisErrorLevel({ ...coldStart, code }), "warn");
     });
   }
 
-  test("a transient error after the client has connected once → warn", () => {
-    assert.equal(
-      redisErrorLevel({ connectedOnce: true, sinceStartMs: 0, code: "ECONNRESET" }),
-      "warn",
-    );
+  for (const code of ["ECONNRESET", "TIMEOUT"]) {
+    test(`${code} after the client has been ready once → warn`, () => {
+      assert.equal(redisErrorLevel({ readyOnce: true, sinceStartMs: 0, code }), "warn");
+    });
+  }
+});
+
+// The code the level is decided on: never the message, which carries the host
+describe("redisErrorCode", () => {
+  test("ioredis' command timeout → TIMEOUT", () => {
+    assert.equal(redisErrorCode(new Error("Command timed out")), "TIMEOUT");
+  });
+
+  test("a system error → its code", () => {
+    const err = Object.assign(new Error("connect ECONNREFUSED 10.0.0.1:6379"), {
+      code: "ECONNREFUSED",
+    });
+    assert.equal(redisErrorCode(err), "ECONNREFUSED");
+  });
+
+  test("an Error without a code → its name; a non-Error → unknown (both warn at the start)", () => {
+    assert.equal(redisErrorCode(new TypeError("boom")), "TypeError");
+    for (const value of ["text", null, undefined, { code: "ECONNRESET" }]) {
+      assert.equal(redisErrorCode(value), "unknown");
+      assert.equal(
+        redisErrorLevel({ readyOnce: false, sinceStartMs: 0, code: redisErrorCode(value) }),
+        "warn",
+      );
+    }
   });
 });
