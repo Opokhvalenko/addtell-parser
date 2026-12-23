@@ -8,6 +8,7 @@ import {
   type ParentNode,
 } from "domhandler";
 import type { FastifyInstance } from "fastify";
+import { escapeHtml } from "../../utils/escape-html.js";
 import {
   descendantElements,
   HtmlLimitError,
@@ -417,10 +418,11 @@ export async function parseArticleByUrl(
     const paragraphs = root === undefined ? [] : topLevelElements(root, (e) => e.name === "p");
     for (const p of paragraphs) {
       const t = $(p).text().replace(/\s+/g, " ").trim();
-      if (t) tmp += `<p>${t}</p>`;
+      // Text, not markup: escaped tags in a paragraph stay text (ABE-R50)
+      if (t) tmp += `<p>${escapeHtml(t)}</p>`;
     }
     if (tmp) {
-      // Paragraph text is joined as HTML: escaped markup in it becomes elements here
+      // Only <p> and text: the reparse and the sanitizer find no page markup here
       const clone = loadPage(`<div id="${CLONE_ROOT_ID}">${tmp}</div>`, app, inputUrl);
       sanitizeAndAbsolutize(clone, clone(CLONE_ROOT), baseUrl);
       html = clone(CLONE_ROOT).html() ?? html;

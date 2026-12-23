@@ -9,7 +9,8 @@ import { UpstreamError } from "../src/utils/safe-fetch.js";
 
 // The article parser on its own (no database): output pinned against `main` ebc2e22, the
 // parse limits (ABE-R44, ABE-R47), the content-type check (ABE-R45), <template> (ABE-R46) and
-// the URL schemes kept in links, images and the canonical URL (ABE-R49).
+// the URL schemes kept in links, images and the canonical URL (ABE-R49), and the paragraph
+// fallback keeping text as text (ABE-R50).
 // The route's 502 mapping is in article-routes.test.ts.
 
 const LOOPBACK = "127.0.0.1";
@@ -63,6 +64,9 @@ function upstream(message: string) {
   return (error: unknown) => error instanceof UpstreamError && error.message === message;
 }
 
+/** Paragraphs in output HTML: escaped `&lt;p&gt;` in text does not count. */
+const paragraphCount = (html: string) => html.split("<p>").length - 1;
+
 const nested = (count: number, tag = "div", leaf = "") =>
   `<${tag}>`.repeat(count) + leaf + `</${tag}>`.repeat(count);
 
@@ -105,15 +109,16 @@ custom <i>text</i>cell
   },
   fallbackNested: { html: `short ${LONG}`, content: `short ${LONG_TRIMMED}` },
   fallbackTie: { html: `${LONG}first`, content: `${LONG}first` },
+  // Changed on purpose (ABE-R50): escaped tags in the text stay text, `main` made them <b>
   paragraphs: {
-    html: `<p>One ${LONG_TRIMMED}</p><p>Two <b>bold</b> &amp; more</p>`,
-    content: `One ${LONG_TRIMMED}Two bold & more`,
+    html: `<p>One ${LONG_TRIMMED}</p><p>Two &lt;b&gt;bold&lt;/b&gt; &amp; more</p>`,
+    content: `One ${LONG_TRIMMED}Two <b>bold</b> & more`,
   },
   shortMain: { html: `<p>tiny</p><p>${LONG_TRIMMED}</p>`, content: `tiny` },
   noBody: { html: ``, content: `` },
 });
 
-describe("article output is the same as on main", () => {
+describe("article output is the same as on main, except `paragraphs` (ABE-R50)", () => {
   for (const name of Object.keys(FIXTURES) as Array<keyof typeof FIXTURES>) {
     test(name, async () => {
       const out = await parse(FIXTURES[name]);
@@ -132,8 +137,8 @@ describe("changes from main, on purpose", () => {
     for (const payload of ["onerror", "<script", "<iframe", "javascript:", "t-link"]) {
       assert.ok(!out.html.includes(payload), `html still has ${payload}`);
     }
-    assert.ok(!out.content.includes("t-link"));
-    assert.ok(out.content.startsWith(LONG_TRIMMED));
+    assert.ok(!out.content.includes("t-link"), `content has t-link: ${out.content.slice(-80)}`);
+    assert.ok(out.content.startsWith(LONG_TRIMMED), `content starts ${out.content.slice(0, 80)}`);
   });
 
   test("the paragraph fallback reads nested <p> once, not once per level (ABE-R47)", async () => {
@@ -143,15 +148,21 @@ describe("changes from main, on purpose", () => {
     const out = await parse(
       `<html><body><section>${"<p>t<table><tr><td>".repeat(levels)}${text}</section></body></html>`,
     );
-    assert.ok(out.content.includes(text.trim()));
+    assert.ok(out.content.includes(text.trim()), `content starts ${out.content.slice(0, 80)}`);
     assert.ok(out.content.length < 2 * text.length, `content is ${out.content.length} chars`);
   });
 
   test("a <base> inside the article applies to every link, before and after it", async () => {
     const out = await parse(`<body><article><p>${LONG}<a href="a">before</a>
       <base href="https://other.example/dir/"><a href="b">after</a></p></article></body>`);
-    assert.ok(out.html.includes('href="https://other.example/dir/a"'));
-    assert.ok(out.html.includes('href="https://other.example/dir/b"'));
+    assert.ok(
+      out.html.includes('href="https://other.example/dir/a"'),
+      `html ${out.html.slice(-200)}`,
+    );
+    assert.ok(
+      out.html.includes('href="https://other.example/dir/b"'),
+      `html ${out.html.slice(-200)}`,
+    );
   });
 
   test("a link's own target and rel, in any order, end as _blank and noopener", async () => {
@@ -182,7 +193,7 @@ describe("changes from main, on purpose", () => {
   test("a broken <base href> counts as missing (main threw on it: 500)", async () => {
     const out = await parse(`<body><article><p>${LONG}<base href="http://[bad">
       <a href="x">link</a></p></article></body>`);
-    assert.ok(out.html.includes(`href="${origin}/dir/x"`));
+    assert.ok(out.html.includes(`href="${origin}/dir/x"`), `html ${out.html.slice(-120)}`);
   });
 });
 
@@ -292,11 +303,22 @@ describe("URL schemes (ABE-R49)", () => {
     });
   }
 
-  test("the paragraph fallback applies the same schemes to markup escaped in the text", async () => {
+  test("the paragraph fallback keeps escaped links and images as text (ABE-R50)", async () => {
     const out = await parse(`<body><p>${LONG} &lt;a href="data:text/html,x"&gt;d&lt;/a&gt;
       &lt;img src="javascript:x"&gt;</p></body>`);
-    assert.ok(out.html.includes("<a>d</a>"), `fallback gave ${out.html.slice(-120)}`);
-    assert.ok(!out.html.includes("<img"), `fallback kept an image: ${out.html.slice(-120)}`);
+    const tail = out.html.slice(-120);
+    assert.ok(
+      out.html.includes(
+        '&lt;a href="data:text/html,x"&gt;d&lt;/a&gt; &lt;img src="javascript:x"&gt;',
+      ),
+      `fallback gave ${tail}`,
+    );
+    assert.ok(!/<a[\s>]/.test(out.html), `fallback made a link: ${tail}`);
+    assert.ok(!out.html.includes("<img"), `fallback made an image: ${tail}`);
+    assert.ok(
+      out.content.endsWith('<a href="data:text/html,x">d</a> <img src="javascript:x">'),
+      `content ends ${out.content.slice(-80)}`,
+    );
   });
 
   for (const ogUrl of ["javascript:alert(1)", "data:text/html,x", "mailto:x", "#x"]) {
@@ -324,6 +346,83 @@ describe("URL schemes (ABE-R49)", () => {
   test("an https og:url is the canonicalUrl", async () => {
     const out = await parse(canonicalPage("https://x.example/c"));
     assert.equal(out.canonicalUrl, "https://x.example/c");
+  });
+});
+
+describe("paragraph fallback keeps text (ABE-R50)", () => {
+  /** No `article`/`div`, so no main container is picked and the `<p>` fallback runs. */
+  const paragraphsPage = (...paragraphs: string[]) =>
+    `<body><section>${paragraphs.map((p) => `<p>${p}</p>`).join("")}</section></body>`;
+
+  test("a `<` in the text no longer swallows the rest of the paragraph", async () => {
+    const out = await parse(paragraphsPage("if a &lt;b then c and d", "after"));
+    assert.equal(out.html, "<p>if a &lt;b then c and d</p><p>after</p>");
+    // Content joins paragraphs with no separator
+    assert.equal(out.content, "if a <b then c and dafter");
+  });
+
+  const AS_TEXT: Array<{ name: string; source: string; html: string; content: string }> = [
+    {
+      name: "a tag shown as text",
+      source: '&lt;div class="x"&gt;code&lt;/div&gt;',
+      html: '<p>&lt;div class="x"&gt;code&lt;/div&gt;</p>',
+      content: '<div class="x">code</div>',
+    },
+    {
+      name: "an escaped script",
+      source: "&lt;script&gt;alert(1)&lt;/script&gt;",
+      html: "<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>",
+      content: "<script>alert(1)</script>",
+    },
+    {
+      name: "a close and reopen of <p>",
+      source: "a &lt;/p&gt;&lt;p&gt; b",
+      html: "<p>a &lt;/p&gt;&lt;p&gt; b</p>",
+      content: "a </p><p> b",
+    },
+    {
+      name: "a double-escaped entity",
+      source: "x &amp;lt; y &amp;amp; z",
+      html: "<p>x &amp;lt; y &amp;amp; z</p>",
+      content: "x &lt; y &amp; z",
+    },
+    {
+      name: "a comment and CDATA shown as text",
+      source: "&lt;!-- c --&gt; &lt;![CDATA[x]]&gt;",
+      html: "<p>&lt;!-- c --&gt; &lt;![CDATA[x]]&gt;</p>",
+      content: "<!-- c --> <![CDATA[x]]>",
+    },
+    {
+      name: "Cyrillic, emoji and a tag-like `<b`",
+      source: "Кава &lt;3 ☕ — 89 EUR &lt;b 3",
+      html: "<p>Кава &lt;3 ☕ — 89 EUR &lt;b 3</p>",
+      content: "Кава <3 ☕ — 89 EUR <b 3",
+    },
+  ];
+  for (const row of AS_TEXT) {
+    test(`${row.name} stays text`, async () => {
+      const out = await parse(paragraphsPage(row.source));
+      assert.equal(out.html, row.html);
+      assert.equal(out.content, row.content);
+    });
+  }
+
+  test("real markup in a paragraph gives its text only, as before", async () => {
+    const out = await parse(paragraphsPage('Real <b>bold</b> and <a href="/x">link</a>'));
+    assert.equal(out.html, "<p>Real bold and link</p>");
+    assert.equal(out.content, "Real bold and link");
+  });
+
+  test("escaped and real markup in one paragraph: the escaped stays text, the real gives text", async () => {
+    const out = await parse(paragraphsPage('a &lt;i&gt; <b>x</b> it\'s "q"'));
+    assert.equal(out.html, `<p>a &lt;i&gt; x it's "q"</p>`);
+    assert.equal(out.content, `a <i> x it's "q"`);
+  });
+
+  test("empty paragraphs are skipped and the rest keep their count", async () => {
+    const out = await parse(paragraphsPage("one", " &nbsp; ", "two", "three"));
+    assert.equal(out.html, "<p>one</p><p>two</p><p>three</p>");
+    assert.equal(out.content, "onetwothree");
   });
 });
 
@@ -356,17 +455,22 @@ describe("parse limits", () => {
       parse(`<body><p>${formatting}</p>${"<p>x</p>".repeat(3000)}</body>`),
       upstream("Page is too large"),
     );
-    assert.ok(performance.now() - started < LINEAR_BOUND_MS);
+    assert.ok(performance.now() - started < LINEAR_BOUND_MS, "the refusal took too long");
     const warning = warnings.find((w) => w.msg === "article: page over a parse limit");
     assert.equal(warning?.limit, "elements");
     assert.equal(warning?.max, MAX_HTML_ELEMENTS);
   });
 
-  test("the paragraph fallback's own parse is bounded too (escaped markup becomes elements)", async () => {
+  test("escaped formatting tags in the fallback stay text, not 900 000 elements (ABE-R50)", async () => {
     const formatting = Array.from({ length: 300 }, (_, i) => `&lt;b id=${i}&gt;`).join("");
-    // No container: the fallback joins paragraph text as HTML and parses it again
+    // No container: `main` parsed this text as 300 open <b> re-created in 3000 paragraphs
     const body = `<body><section><p>${formatting}</p>${"<p>x</p>".repeat(3000)}</section></body>`;
-    await assert.rejects(parse(body), upstream("Page is too large"));
+    const started = performance.now();
+    const out = await parse(body);
+    assert.ok(performance.now() - started < LINEAR_BOUND_MS, "the fallback took too long");
+    assert.ok(out.html.includes(formatting), `fallback gave ${out.html.slice(0, 120)}`);
+    assert.ok(!out.html.includes("<b"), `fallback made a <b>: ${out.html.slice(0, 120)}`);
+    assert.equal(paragraphCount(out.html), 3001);
   });
 
   test("a page with more elements than the cap is refused", async () => {
