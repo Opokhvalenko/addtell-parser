@@ -3,34 +3,10 @@ import { randomUUID } from "node:crypto";
 import { describe, test } from "node:test";
 import { loadConfig } from "../src/config/index.js";
 import { checkRedisConfig, parseRedisUrl } from "../src/config/redis.js";
+import { errorOf, withEnv } from "./with-env.js";
 
 /** Must never appear in an error: it stands for a real password (random, so no secret literal). */
 const PASSWORD_SENTINEL = `pw-${randomUUID()}`;
-
-/** Runs `fn` with `overrides` in process.env, then puts the previous values back. */
-function withEnv<T>(overrides: Record<string, string>, fn: () => T): T {
-  const previous = Object.fromEntries(Object.keys(overrides).map((k) => [k, process.env[k]]));
-  Object.assign(process.env, overrides);
-  try {
-    return fn();
-  } finally {
-    for (const [key, value] of Object.entries(previous)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  }
-}
-
-/** The error `fn` throws; fails the test when it does not throw. */
-function errorOf(fn: () => unknown): Error {
-  try {
-    fn();
-  } catch (error) {
-    assert.ok(error instanceof Error);
-    return error;
-  }
-  assert.fail("expected an error");
-}
 
 describe("parseRedisUrl", () => {
   test("unset, empty and blank values mean no Redis", () => {
