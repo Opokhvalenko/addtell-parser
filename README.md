@@ -215,7 +215,8 @@ without Redis; on MongoDB and ClickHouse Redis is not used (no read limit to sav
   (`REDIS_VALUE_VERSION` in `src/modules/analytics/redis-values.ts`) by hand when the shape or the
   aggregation of the rows or the summary changes. Values read back are checked (the query's
   columns and row limit, the summary's fields and days); anything else is a miss and gets
-  overwritten. Failed reads are never written; a value over 512 KB is not written.
+  overwritten. Failed reads are never written; a value over 64 KB is not written, and the skip
+  is logged at most once a minute (the database is shared with ServiceDesk, eviction off).
 - **Summary after a restart.** When Tinybird fails and memory has no summary of the day, today's
   kept entry in Redis (even if not fresh) is served, logged like the memory fallback.
 - **Fail-open.** Redis down, slow or out of quota never makes a request fail: commands time out
