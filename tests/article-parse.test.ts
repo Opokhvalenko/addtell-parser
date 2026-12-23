@@ -8,7 +8,8 @@ import { MAX_HTML_DEPTH, MAX_HTML_ELEMENTS } from "../src/utils/html-limits.js";
 import { UpstreamError } from "../src/utils/safe-fetch.js";
 
 // The article parser on its own (no database): output pinned against `main` ebc2e22, the
-// parse limits (ABE-R44, ABE-R47), the content-type check (ABE-R45) and <template> (ABE-R46).
+// parse limits (ABE-R44, ABE-R47), the content-type check (ABE-R45), <template> (ABE-R46) and
+// the URL schemes kept in links, images and the canonical URL (ABE-R49).
 // The route's 502 mapping is in article-routes.test.ts.
 
 const LOOPBACK = "127.0.0.1";
@@ -182,6 +183,147 @@ describe("changes from main, on purpose", () => {
     const out = await parse(`<body><article><p>${LONG}<base href="http://[bad">
       <a href="x">link</a></p></article></body>`);
     assert.ok(out.html.includes(`href="${origin}/dir/x"`));
+  });
+});
+
+// Attribute values below are raw HTML: parse5 decodes the entities before the sanitizer sees them
+describe("URL schemes (ABE-R49)", () => {
+  const linkPage = (href: string, base = "") =>
+    `<body><article><p>${LONG}${base}<a href="${href}">L</a></p></article></body>`;
+  const imagePage = (src: string) =>
+    `<body><article><p>${LONG}<img src="${src}" alt="i"></p></article></body>`;
+  const canonicalPage = (ogUrl: string) =>
+    `<html><head><meta property="og:url" content="${ogUrl}">
+    <link rel="canonical" href="https://ok.example/c"></head>
+    <body><article><p>${LONG}</p></article></body></html>`;
+
+  const BLOCKED_HREFS = [
+    "data:text/html,x",
+    "DaTa:text/html,x",
+    "vbscript:x",
+    "VBScript:x",
+    "file:///etc/passwd",
+    "blob:https://x.example/1",
+    "ftp://x.example/f",
+    " javascript:x",
+    "JAVASCRIPT:x",
+    "java&#x09;script:x",
+    "&#106;avascript:x",
+    "&#x6A;avascript:x",
+    "javascript&colon;x",
+    "java&Tab;script:x",
+    "&#x1;javascript:x",
+    "\njavascript:x",
+    " ",
+  ];
+  for (const href of BLOCKED_HREFS) {
+    test(`a link to ${JSON.stringify(href)} keeps its text and loses href, target and rel`, async () => {
+      const out = await parse(linkPage(href));
+      assert.ok(
+        out.html.includes("<a>L</a>"),
+        `${JSON.stringify(href)} gave ${out.html.slice(-120)}`,
+      );
+    });
+  }
+
+  const KEPT_HREFS: Array<[string, () => string]> = [
+    ["https://x.example/a", () => "https://x.example/a"],
+    ["http://x.example/a", () => "http://x.example/a"],
+    ["next.html", () => `${origin}/dir/next.html`],
+    ["//x.example/p", () => "http://x.example/p"],
+    ["mailto:a@b.example", () => "mailto:a@b.example"],
+    ["TEL:+1", () => "TEL:+1"],
+    ["#frag", () => "#frag"],
+    [" https://x.example/a", () => "https://x.example/a"],
+    [" mailto:a@b.example", () => "mailto:a@b.example"],
+    ["&#x68;ttps://x.example/a", () => "https://x.example/a"],
+  ];
+  for (const [href, expected] of KEPT_HREFS) {
+    test(`a link to ${JSON.stringify(href)} is kept`, async () => {
+      const out = await parse(linkPage(href));
+      const tag = `<a href="${expected()}" target="_blank" rel="noopener noreferrer nofollow">L</a>`;
+      assert.ok(out.html.includes(tag), `${JSON.stringify(href)} gave ${out.html.slice(-120)}`);
+    });
+  }
+
+  const BLOCKED_SRCS = [
+    "data:image/png;base64,iVBORw0KGgo=",
+    "DATA:image/svg+xml,%3Csvg%2F%3E",
+    "VBSCRIPT:x",
+    "javascript:x",
+    "mailto:x",
+    "tel:+1",
+    "file:///x",
+    " ",
+  ];
+  for (const src of BLOCKED_SRCS) {
+    test(`an image from ${JSON.stringify(src)} is dropped`, async () => {
+      const out = await parse(imagePage(src));
+      assert.ok(!out.html.includes("<img"), `${JSON.stringify(src)} gave ${out.html.slice(-120)}`);
+    });
+  }
+
+  const KEPT_SRCS: Array<[string, () => string]> = [
+    ["https://x.example/i.png", () => "https://x.example/i.png"],
+    ["pic.png", () => `${origin}/dir/pic.png`],
+    ["#x", () => "#x"],
+  ];
+  for (const [src, expected] of KEPT_SRCS) {
+    test(`an image from ${JSON.stringify(src)} is kept`, async () => {
+      const out = await parse(imagePage(src));
+      const tag = `<img src="${expected()}" alt="i">`;
+      assert.ok(out.html.includes(tag), `${JSON.stringify(src)} gave ${out.html.slice(-120)}`);
+    });
+  }
+
+  for (const base of ["data:text/html,x", "javascript:x", "ftp://x.example/"]) {
+    test(`a <base href="${base}"> leaves relative links without href, absolute ones kept`, async () => {
+      const tag = `<base href="${base}">`;
+      const relative = await parse(linkPage("rel", tag));
+      assert.ok(
+        relative.html.includes("<a>L</a>"),
+        `relative link gave ${relative.html.slice(-120)}`,
+      );
+      const absolute = await parse(linkPage("https://x.example/a", tag));
+      assert.ok(
+        absolute.html.includes('href="https://x.example/a"'),
+        `absolute link gave ${absolute.html.slice(-120)}`,
+      );
+    });
+  }
+
+  test("the paragraph fallback applies the same schemes to markup escaped in the text", async () => {
+    const out = await parse(`<body><p>${LONG} &lt;a href="data:text/html,x"&gt;d&lt;/a&gt;
+      &lt;img src="javascript:x"&gt;</p></body>`);
+    assert.ok(out.html.includes("<a>d</a>"), `fallback gave ${out.html.slice(-120)}`);
+    assert.ok(!out.html.includes("<img"), `fallback kept an image: ${out.html.slice(-120)}`);
+  });
+
+  for (const ogUrl of ["javascript:alert(1)", "data:text/html,x", "mailto:x", "#x"]) {
+    test(`og:url ${JSON.stringify(ogUrl)} gives no canonicalUrl, with no fallback to the link tag`, async () => {
+      const out = await parse(canonicalPage(ogUrl));
+      assert.equal(
+        out.canonicalUrl,
+        undefined,
+        `${JSON.stringify(ogUrl)} gave ${out.canonicalUrl}`,
+      );
+    });
+  }
+
+  test("without og:url a relative <link rel=canonical> is made absolute", async () => {
+    const out = await parse(`<html><head><link rel="canonical" href="/c"></head>
+      <body><article><p>${LONG}</p></article></body></html>`);
+    assert.equal(out.canonicalUrl, `${origin}/c`);
+  });
+
+  test("a page with no canonical URL gives none", async () => {
+    const out = await parse(`<body><article><p>${LONG}</p></article></body>`);
+    assert.equal(out.canonicalUrl, undefined);
+  });
+
+  test("an https og:url is the canonicalUrl", async () => {
+    const out = await parse(canonicalPage("https://x.example/c"));
+    assert.equal(out.canonicalUrl, "https://x.example/c");
   });
 });
 

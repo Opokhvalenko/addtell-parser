@@ -113,11 +113,36 @@ function textFromDoc($: CheerioAPI): string {
   return $("body").text().replace(/\s+/g, " ").trim();
 }
 
-function absolutizeUrl(base: URL, value?: string | null): string | undefined {
-  if (!value) return undefined;
+/** Which URLs an output keeps (ABE-R49): the allowed schemes, and whether an in-page `#fragment` is. */
+type UrlRule = { schemes: ReadonlySet<string>; fragment: boolean };
+
+const WEB_SCHEMES: ReadonlySet<string> = new Set(["http:", "https:"]);
+/** `<a href>`: any other scheme removes the href. */
+const LINK_URL: UrlRule = { schemes: new Set([...WEB_SCHEMES, "mailto:", "tel:"]), fragment: true };
+/** `<img src>`: any other scheme drops the image; `#x` is kept as before. */
+const IMAGE_URL: UrlRule = { schemes: WEB_SCHEMES, fragment: true };
+/** `canonicalUrl`: an absolute web URL or nothing. */
+const CANONICAL_URL: UrlRule = { schemes: WEB_SCHEMES, fragment: false };
+/** Schemes returned as written (not normalized by `URL`), as before: the pinned output has them. */
+const VERBATIM_SCHEMES = /^(mailto:|tel:)/i;
+
+/**
+ * `value` resolved against `base`, or undefined when it is empty, broken or not allowed by
+ * `rule`. The scheme is read from the parsed URL, which has already dropped the spaces, tabs
+ * and control characters that hide one (` java\tscript:`).
+ */
+function absolutizeUrl(
+  base: URL,
+  value: string | null | undefined,
+  rule: UrlRule,
+): string | undefined {
+  // " " resolved to the page itself
+  if (!value?.trim()) return undefined;
+  if (value.startsWith("#")) return rule.fragment ? value : undefined;
   try {
-    if (/^(#|mailto:|tel:)/i.test(value)) return value;
-    return new URL(value, base).toString();
+    const url = new URL(value, base);
+    if (!rule.schemes.has(url.protocol)) return undefined;
+    return VERBATIM_SCHEMES.test(value) ? value : url.toString();
   } catch {
     return undefined;
   }
@@ -176,7 +201,8 @@ type Fate = "drop" | "unwrap" | "keep";
 
 /**
  * Cleans an element in place and returns its fate. Attributes are cleaned only on kept
- * elements; an image whose source cannot be resolved is dropped. A link with an href gets
+ * elements; an image whose source cannot be resolved or is not http(s) is dropped, and a link
+ * whose scheme is not allowed loses its href (ABE-R49). A link with an href gets
  * `target` and `rel` after the loop, so a `target` or `rel` of its own listed after `href` no
  * longer removes them (main lost `target="_blank"` on `<a href target>`).
  */
@@ -202,8 +228,8 @@ function fateOf($: CheerioAPI, el: Element, base: URL, hrefBase: URL): Fate {
     }
 
     if (name === "a" && low === "href") {
-      const abs = absolutizeUrl(hrefBase, attrs[attrName]);
-      if (!abs || abs.toLowerCase().startsWith("javascript:")) {
+      const abs = absolutizeUrl(hrefBase, attrs[attrName], LINK_URL);
+      if (!abs) {
         $(el).removeAttr(attrName);
       } else {
         $(el).attr("href", abs);
@@ -212,7 +238,7 @@ function fateOf($: CheerioAPI, el: Element, base: URL, hrefBase: URL): Fate {
     }
 
     if (name === "img" && low === "src") {
-      const abs = absolutizeUrl(base, attrs[attrName]);
+      const abs = absolutizeUrl(base, attrs[attrName], IMAGE_URL);
       if (!abs) fate = "drop";
       else $(el).attr("src", abs);
     }
@@ -342,7 +368,8 @@ export async function parseArticleByUrl(
     $('meta[property="og:url"]').attr("content"),
     $('link[rel="canonical"]').attr("href"),
   );
-  const canonicalAbs = canonicalRaw ? absolutizeUrl(baseUrl, canonicalRaw) : undefined;
+  // A bad og:url gives none; it does not fall back to <link rel=canonical>
+  const canonicalAbs = absolutizeUrl(baseUrl, canonicalRaw, CANONICAL_URL);
 
   const siteName =
     firstNonEmpty($('meta[property="og:site_name"]').attr("content")) ?? baseUrl.hostname;

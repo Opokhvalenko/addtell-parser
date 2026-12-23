@@ -17,7 +17,7 @@ Backend service for a news platform with programmatic ad serving, real-time anal
 
 ## Features
 
-- **RSS Feed Aggregation** — cron-based feed sync, article extraction with HTML sanitization (DOMPurify)
+- **RSS Feed Aggregation** — cron-based feed sync, article extraction with an allow-list HTML sanitizer (tags, attributes, URL schemes)
 - **Ad Server** — line item management, bid endpoint with filtering pipeline (size, geo, floor CPM, frequency cap)
 - **Header Bidding Support** — bid/win endpoints for Prebid.js integration
 - **Analytics Pipeline** — validated, rate-limited event ingestion → bounded in-memory batching → MongoDB (8-day TTL, capped row count), ClickHouse or Tinybird → aggregated stats for signed-in users, CSV export and per-user saved views (slice templates)
