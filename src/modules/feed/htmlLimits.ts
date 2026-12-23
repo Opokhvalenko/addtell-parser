@@ -1,0 +1,148 @@
+import {
+  type AnyNode,
+  type ChildNode,
+  type Document,
+  type Element,
+  hasChildren,
+  isTag,
+  type ParentNode,
+} from "domhandler";
+import { parse } from "parse5";
+import { adapter } from "parse5-htmlparser2-tree-adapter";
+
+/**
+ * Bounded parsing of untrusted HTML and tree walks that never recurse, so a hostile page can
+ * neither exhaust memory nor overflow the stack nor make a walk quadratic. Pages come from
+ * links in the feed: anyone controls their HTML.
+ */
+
+/**
+ * The deepest element a page may have, counted from `<html>` = 1 (`<body>` = 2). Chrome's
+ * parser stops nesting at the same depth; real feed pages measured 23.12 reach 36.
+ */
+export const MAX_HTML_DEPTH = 512;
+
+/**
+ * The most elements one parse may create: 3× the largest real feed page measured 23.12
+ * (16 631), ≈ 45 MB of tree. The HTML spec re-creates every open formatting element in each
+ * new paragraph, so 26 KB of `<b id=…>` and `<p>` built 903 304 elements (ABE-R47): the byte
+ * cap alone does not bound the tree.
+ */
+export const MAX_HTML_ELEMENTS = 50_000;
+
+export type HtmlLimit = "elements" | "depth";
+
+export class HtmlLimitError extends Error {
+  readonly limit: HtmlLimit;
+  /** The cap that was passed. */
+  readonly max: number;
+
+  constructor(limit: HtmlLimit, max: number) {
+    super(limit === "elements" ? "Page is too large" : "Page is nested too deeply");
+    this.name = "HtmlLimitError";
+    this.limit = limit;
+    this.max = max;
+  }
+}
+
+export type HtmlLimits = { readonly maxElements: number; readonly maxDepth: number };
+
+const DEFAULT_LIMITS: HtmlLimits = { maxElements: MAX_HTML_ELEMENTS, maxDepth: MAX_HTML_DEPTH };
+
+/**
+ * Parses a whole document exactly as cheerio's `load()` does (parse5 with cheerio's own tree
+ * adapter, scripting on), but stops with `HtmlLimitError` once it has created more than
+ * `maxElements` elements, or when the result nests deeper than `maxDepth`. Hand the result to
+ * `load()`.
+ */
+export function parseBoundedHtml(html: string, limits: HtmlLimits = DEFAULT_LIMITS): Document {
+  let created = 0;
+  const counting: typeof adapter = {
+    ...adapter,
+    createElement(tagName, namespaceURI, attrs) {
+      created += 1;
+      if (created > limits.maxElements) throw new HtmlLimitError("elements", limits.maxElements);
+      return adapter.createElement(tagName, namespaceURI, attrs);
+    },
+  };
+  const document = parse(html, { treeAdapter: counting, scriptingEnabled: true });
+  if (exceedsHtmlDepth(document, limits.maxDepth))
+    throw new HtmlLimitError("depth", limits.maxDepth);
+  return document;
+}
+
+type Pending = { readonly node: AnyNode; readonly depth: number };
+
+/**
+ * True when an element sits deeper than `limit`. Only elements count; text and comments add
+ * nothing. The walk also goes through non-element parents (the document, `<template>`
+ * content), so nesting hidden there counts too. Stops at the first element over the limit.
+ */
+export function exceedsHtmlDepth(root: AnyNode, limit: number = MAX_HTML_DEPTH): boolean {
+  const stack: Pending[] = [{ node: root, depth: 0 }];
+  for (let item = stack.pop(); item !== undefined; item = stack.pop()) {
+    const depth = isTag(item.node) ? item.depth + 1 : item.depth;
+    if (depth > limit) return true;
+    if (!hasChildren(item.node)) continue;
+    for (const child of item.node.children) stack.push({ node: child, depth });
+  }
+  return false;
+}
+
+/**
+ * Every element below `root`, in document order, as cheerio's `.find("*")` on the document
+ * returns them: `<template>` content included. (`.find()` from an element skips that content,
+ * which let raw markup through the article sanitizer: ABE-R46.) Linear, where `.find()` on a
+ * node with many children is quadratic.
+ */
+export function descendantElements(root: AnyNode): Element[] {
+  const found: Element[] = [];
+  if (!hasChildren(root)) return found;
+  const stack: AnyNode[] = pushReversed([], root.children);
+  for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
+    if (isTag(node)) found.push(node);
+    if (hasChildren(node)) pushReversed(stack, node.children);
+  }
+  return found;
+}
+
+/**
+ * The elements below `root` that pass `matches` and have no matching ancestor, in document
+ * order; the walk does not enter a match. Same tree as `descendantElements`.
+ */
+export function topLevelElements(root: AnyNode, matches: (element: Element) => boolean): Element[] {
+  const found: Element[] = [];
+  if (!hasChildren(root)) return found;
+  const stack: AnyNode[] = pushReversed([], root.children);
+  for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
+    if (isTag(node) && matches(node)) {
+      found.push(node);
+      continue;
+    }
+    if (hasChildren(node)) pushReversed(stack, node.children);
+  }
+  return found;
+}
+
+/**
+ * Makes `children` the child list of `parent` in one step, setting each child's `parent`,
+ * `prev` and `next`. Linear, where moving nodes one at a time with cheerio is quadratic. The
+ * caller detaches whatever it leaves out.
+ */
+export function setChildren(parent: ParentNode, children: ChildNode[]): void {
+  children.forEach((child, index) => {
+    child.parent = parent;
+    child.prev = children[index - 1] ?? null;
+    child.next = children[index + 1] ?? null;
+  });
+  parent.children = children;
+}
+
+/** Pushes `nodes` last-first, so popping the stack visits them in document order. */
+function pushReversed(stack: AnyNode[], nodes: readonly AnyNode[]): AnyNode[] {
+  for (let index = nodes.length - 1; index >= 0; index -= 1) {
+    const node = nodes[index];
+    if (node !== undefined) stack.push(node);
+  }
+  return stack;
+}

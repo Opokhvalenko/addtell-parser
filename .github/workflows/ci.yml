@@ -50,8 +50,8 @@ jobs:
           docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/repo" zricethezav/gitleaks:v8.28.0 \
             git /repo --no-banner --redact --log-opts="$RANGE"
 
-      - name: Dependency vulnerabilities (production deps, high and critical)
-        run: npm audit --omit=dev --audit-level=high
+      - name: Dependency vulnerabilities (production deps, high and critical; allowlist in audit-allowlist.json)
+        run: npm run audit:prod
 
       - name: Biome check
         run: npm run lint

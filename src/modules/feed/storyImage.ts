@@ -1,5 +1,6 @@
-import { load } from "cheerio";
+import { type CheerioAPI, load } from "cheerio";
 import { assertSafeUrl } from "../../utils/safe-fetch.js";
+import { HtmlLimitError, parseBoundedHtml } from "./htmlLimits.js";
 
 /**
  * Story image helpers (pure, no I/O): the URL rule, the picture from an RSS item, the picture
@@ -127,10 +128,12 @@ export function storyImageOf(item: RssImageFields, feedUrl?: string): string | n
  * The picture named in a page's `<meta>` tags: keys in the contract's order, each matched in
  * both `property=` and `name=`, tags in document order. Values are trimmed; the first one that
  * passes the URL rule wins. A relative value resolves against `pageUrl` (the final URL after
- * redirects); `<base href>` is ignored. The HTML is parsed, never run.
+ * redirects); `<base href>` is ignored. The HTML is parsed, never run. A head over the parse
+ * limits (ABE-R47) has no picture, like a page without one.
  */
 export function metaImageOf(html: string, pageUrl: string): string | null {
-  const $ = load(html);
+  const $ = loadWithinLimits(html);
+  if ($ === null) return null;
   const valuesByKey = new Map<string, string[]>();
   $("meta").each((_index, element) => {
     const content = $(element).attr("content")?.trim();
@@ -151,4 +154,13 @@ export function metaImageOf(html: string, pageUrl: string): string | null {
     }
   }
   return null;
+}
+
+function loadWithinLimits(html: string): CheerioAPI | null {
+  try {
+    return load(parseBoundedHtml(html));
+  } catch (error) {
+    if (error instanceof HtmlLimitError) return null;
+    throw error;
+  }
 }

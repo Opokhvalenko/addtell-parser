@@ -1,5 +1,6 @@
 import { strict as assert } from "node:assert";
 import { describe, test } from "node:test";
+import { MAX_HTML_DEPTH } from "../src/modules/feed/htmlLimits.js";
 import {
   metaImageOf,
   STORY_IMAGE_MAX_INPUT_LENGTH,
@@ -197,6 +198,21 @@ describe("storyImageOf (RSS)", () => {
 });
 
 describe("metaImageOf (page head)", () => {
+  // `<html>` = 1, `<head>` = 2: a `<template>` in the head adds one level, its content the rest
+  const deepHead = (depth: number) =>
+    `<html><head>${meta("property", "og:image", IMAGE)}<template>${"<div>".repeat(depth - 3)}</template></head></html>`;
+
+  test(`a head ${MAX_HTML_DEPTH} deep still gives its picture; one level deeper gives none`, () => {
+    assert.equal(metaImageOf(deepHead(MAX_HTML_DEPTH), PAGE_URL), IMAGE);
+    assert.equal(metaImageOf(deepHead(MAX_HTML_DEPTH + 1), PAGE_URL), null);
+  });
+
+  test("a head that re-creates formatting elements past the element cap gives none (ABE-R47)", () => {
+    const formatting = Array.from({ length: 300 }, (_, i) => `<b id=${i}>`).join("");
+    const html = `<html><head>${meta("property", "og:image", IMAGE)}</head><p>${formatting}</p>${"<p>x</p>".repeat(3000)}`;
+    assert.equal(metaImageOf(html, PAGE_URL), null);
+  });
+
   test("og:image relative to the final URL (row 5)", () => {
     const html = head(meta("property", "og:image", "/img/b.png"));
     assert.equal(metaImageOf(html, PAGE_URL), "https://m.news.example/img/b.png");
