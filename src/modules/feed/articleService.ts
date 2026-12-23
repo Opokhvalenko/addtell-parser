@@ -1,16 +1,85 @@
 import { type Cheerio, type CheerioAPI, load } from "cheerio";
-import type { AnyNode, Element } from "domhandler";
-import { isTag } from "domutils";
+import {
+  type AnyNode,
+  type ChildNode,
+  type Element,
+  hasChildren,
+  isTag,
+  type ParentNode,
+} from "domhandler";
 import type { FastifyInstance } from "fastify";
 import {
+  isHtmlContentType,
   type SafeFetchOptions,
   type SafeFetchResult,
   safeFetch,
   UnsafeUrlError,
   UpstreamError,
 } from "../../utils/safe-fetch.js";
+import {
+  descendantElements,
+  HtmlLimitError,
+  parseBoundedHtml,
+  setChildren,
+  topLevelElements,
+} from "./htmlLimits.js";
 
 const ARTICLE_ACCEPT = "text/html,application/xhtml+xml";
+// Main-container text shorter than this falls back to the page's paragraphs
+const MIN_CONTENT_LENGTH = 200;
+// The wrapper a clone is parsed in; the article is its content
+const CLONE_ROOT_ID = "__root__";
+const CLONE_ROOT = `#${CLONE_ROOT_ID}`;
+
+/**
+ * Never part of an article: code, styles, embeds, and `<template>`, which a browser never
+ * renders and whose content the old selector walk left unsanitized (ABE-R46).
+ */
+const DROPPED_TAGS = new Set(["script", "style", "noscript", "iframe", "svg", "template"]);
+// The fallback picks the longest of these when no MAIN_CONTAINER_SELECTORS match
+const FALLBACK_CONTAINER_TAGS = new Set(["article", "div"]);
+
+function isDropped(element: Element): boolean {
+  return DROPPED_TAGS.has(element.name.toLowerCase());
+}
+
+/**
+ * Detaches every dropped element below the nodes of `sel`, rebuilding each affected child list
+ * once. (cheerio's `remove()` on a list searches and splices the parent's children per element:
+ * quadratic for 49 000 sibling `<script>`, 6.6 s.)
+ */
+function removeDropped(sel: Cheerio<AnyNode>): void {
+  for (const root of sel.toArray()) {
+    const dropped = new Set(topLevelElements(root, isDropped));
+    const parents = new Set<ParentNode>();
+    for (const el of dropped) if (el.parent) parents.add(el.parent);
+    for (const parent of parents) {
+      setChildren(
+        parent,
+        parent.children.filter((child) => !(isTag(child) && dropped.has(child))),
+      );
+    }
+    for (const el of dropped) {
+      el.parent = null;
+      el.prev = null;
+      el.next = null;
+    }
+  }
+}
+
+/**
+ * Parses a page or a clone within the element and depth caps (ABE-R44, ABE-R47); past either
+ * one the page is refused before any selector runs, as a site failure.
+ */
+function loadPage(html: string, app: FastifyInstance, url: string): CheerioAPI {
+  try {
+    return load(parseBoundedHtml(html));
+  } catch (error) {
+    if (!(error instanceof HtmlLimitError)) throw error;
+    app.log.warn({ url, limit: error.limit, max: error.max }, "article: page over a parse limit");
+    throw new UpstreamError(error.message);
+  }
+}
 
 export type ParsedArticle = {
   url: string;
@@ -35,12 +104,12 @@ function firstNonEmpty(...vals: Array<string | undefined | null>): string | unde
 }
 
 function textFromSelection(sel: Cheerio<AnyNode>): string {
-  sel.find("script, style, noscript, iframe, svg").remove();
+  removeDropped(sel);
   return sel.text().replace(/\s+/g, " ").trim();
 }
 
 function textFromDoc($: CheerioAPI): string {
-  $("script, style, noscript, iframe, svg").remove();
+  removeDropped($.root());
   return $("body").text().replace(/\s+/g, " ").trim();
 }
 
@@ -92,56 +161,106 @@ const ALLOWED_ATTR: Record<string, Set<string>> = {
   pre: new Set(["class"]),
 };
 
+/** `<base href>` of the clone, read once; a broken one counts as missing, as the page URL. */
+function linkBase($: CheerioAPI, base: URL): URL {
+  const baseHref = $.root().find("base").attr("href") || "";
+  try {
+    return new URL(baseHref, base);
+  } catch {
+    return base;
+  }
+}
+
+/** What the sanitizer does with an element: remove it with its content, keep only its content, or keep it. */
+type Fate = "drop" | "unwrap" | "keep";
+
+/**
+ * Cleans an element in place and returns its fate. Attributes are cleaned only on kept
+ * elements; an image whose source cannot be resolved is dropped. A link with an href gets
+ * `target` and `rel` after the loop, so a `target` or `rel` of its own listed after `href` no
+ * longer removes them (main lost `target="_blank"` on `<a href target>`).
+ */
+function fateOf($: CheerioAPI, el: Element, base: URL, hrefBase: URL): Fate {
+  const name = el.name.toLowerCase();
+  if (isDropped(el)) return "drop";
+  if (!ALLOWED_TAGS.has(name)) return "unwrap";
+
+  let fate: Fate = "keep";
+  let opensOutside = false;
+  const allowed = ALLOWED_ATTR[name] ?? new Set<string>();
+  const attrs: Record<string, string> = el.attribs ?? {};
+  for (const attrName of Object.keys(attrs)) {
+    const low = attrName.toLowerCase();
+
+    if (low.startsWith("on")) {
+      $(el).removeAttr(attrName);
+      continue;
+    }
+    if (!allowed.has(low)) {
+      $(el).removeAttr(attrName);
+      continue;
+    }
+
+    if (name === "a" && low === "href") {
+      const abs = absolutizeUrl(hrefBase, attrs[attrName]);
+      if (!abs || abs.toLowerCase().startsWith("javascript:")) {
+        $(el).removeAttr(attrName);
+      } else {
+        $(el).attr("href", abs);
+        opensOutside = true;
+      }
+    }
+
+    if (name === "img" && low === "src") {
+      const abs = absolutizeUrl(base, attrs[attrName]);
+      if (!abs) fate = "drop";
+      else $(el).attr("src", abs);
+    }
+  }
+  if (opensOutside) $(el).attr({ target: "_blank", rel: "noopener noreferrer nofollow" });
+  return fate;
+}
+
+/**
+ * The children `parent` ends up with: dropped elements left out, unwrapped ones replaced by
+ * their own children, recursively. Reads the parsed children, so the order the lists are
+ * rebuilt in does not matter; each node is visited by its nearest kept ancestor only.
+ */
+function keptChildren(parent: ParentNode, fates: ReadonlyMap<Element, Fate>): ChildNode[] {
+  const out: ChildNode[] = [];
+  const stack: ChildNode[] = [...parent.children].reverse();
+  for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
+    const fate = isTag(node) ? fates.get(node) : undefined;
+    if (fate === "drop") continue;
+    if (fate === "unwrap" && hasChildren(node)) {
+      for (let index = node.children.length - 1; index >= 0; index -= 1) {
+        const child = node.children[index];
+        if (child !== undefined) stack.push(child);
+      }
+      continue;
+    }
+    if (fate !== "unwrap") out.push(node);
+  }
+  return out;
+}
+
+/**
+ * Sanitizes the content of `$container` in place. Two linear passes: decide every element's
+ * fate, then rebuild the child lists once. (Unwrapping with cheerio's `replaceWith` moved
+ * children one at a time: quadratic for an element with 100 000 children.)
+ */
 function sanitizeAndAbsolutize($: CheerioAPI, $container: Cheerio<AnyNode>, base: URL) {
-  $container.find("*").each((_i: number, node: AnyNode) => {
-    if (!isTag(node)) return;
-    const el: Element = node;
-    const name = el.name?.toLowerCase();
-    if (!name) return;
-
-    if (["script", "style", "noscript", "iframe", "svg"].includes(name)) {
-      $(el).remove();
-      return;
-    }
-
-    if (!ALLOWED_TAGS.has(name)) {
-      $(el).replaceWith($(el).contents());
-      return;
-    }
-
-    const allowed = ALLOWED_ATTR[name] ?? new Set<string>();
-    const attrs: Record<string, string> = el.attribs ?? {};
-    for (const attrName of Object.keys(attrs)) {
-      const low = attrName.toLowerCase();
-
-      if (low.startsWith("on")) {
-        $(el).removeAttr(attrName);
-        continue;
-      }
-      if (!allowed.has(low)) {
-        $(el).removeAttr(attrName);
-        continue;
-      }
-
-      if (name === "a" && low === "href") {
-        const baseHref = $.root().find("base").attr("href") || "";
-        const abs = absolutizeUrl(new URL(baseHref || "", base), attrs[attrName]);
-        if (!abs || abs.toLowerCase().startsWith("javascript:")) {
-          $(el).removeAttr(attrName);
-        } else {
-          $(el).attr("href", abs);
-          $(el).attr("target", "_blank");
-          $(el).attr("rel", "noopener noreferrer nofollow");
-        }
-      }
-
-      if (name === "img" && low === "src") {
-        const abs = absolutizeUrl(base, attrs[attrName]);
-        if (!abs) $(el).remove();
-        else $(el).attr("src", abs);
-      }
-    }
-  });
+  const container = $container.get(0);
+  if (container === undefined || !hasChildren(container)) return;
+  const hrefBase = linkBase($, base);
+  const fates = new Map<Element, Fate>();
+  const parents: ParentNode[] = [container];
+  for (const el of descendantElements(container)) {
+    const fate = fateOf($, el, base, hrefBase);
+    fates.set(el, fate);
+    if (fate === "keep") parents.push(el);
+  }
+  for (const parent of parents) setChildren(parent, keptChildren(parent, fates));
 }
 
 // Tried in order; the first selector that matches anything wins
@@ -161,15 +280,20 @@ function pickMainContainer($: CheerioAPI): Cheerio<AnyNode> | null {
     const el = $(sel).first();
     if (el.length > 0) return el;
   }
+  const root = $.root().get(0);
+  if (root === undefined) return null;
+  // Only outermost candidates: a candidate's text contains the text of every candidate inside
+  // it, and it comes first in document order, so with `>` an inner one never wins. Measuring
+  // each one once keeps this linear (all `article, div` was O(nodes × depth))
   let best: Cheerio<AnyNode> | null = null;
   let bestLen = 0;
-  $("article, div").each((_i, el) => {
+  for (const el of topLevelElements(root, (e) => FALLBACK_CONTAINER_TAGS.has(e.name))) {
     const t = $(el).text().replace(/\s+/g, " ").trim();
     if (t.length > bestLen) {
       best = $(el);
       bestLen = t.length;
     }
-  });
+  }
   return best;
 }
 
@@ -205,9 +329,14 @@ export async function parseArticleByUrl(
     app.log.warn({ url: inputUrl, status: res.status }, "article: upstream status");
     throw new UpstreamError(`Upstream responded ${res.status}`);
   }
+  // A PDF or an image parsed as HTML took 30 s on prod and returned binary «text» (ABE-R45)
+  if (!isHtmlContentType(res.contentType)) {
+    app.log.warn({ url: inputUrl, contentType: res.contentType }, "article: not HTML");
+    throw new UpstreamError("Not an HTML page");
+  }
 
   const htmlRaw = res.body;
-  const $ = load(htmlRaw);
+  const $ = loadPage(htmlRaw, app, inputUrl);
 
   const canonicalRaw = firstNonEmpty(
     $('meta[property="og:url"]').attr("content"),
@@ -246,23 +375,29 @@ export async function parseArticleByUrl(
   let content = "";
 
   if (main && main.length > 0) {
-    const clone = load(`<div id="__root__">${main.html() ?? ""}</div>`);
-    sanitizeAndAbsolutize(clone, clone("#__root__"), baseUrl);
-    html = clone("#__root__").html() ?? "";
-    content = textFromSelection(clone("#__root__"));
+    // A reparse can nest deeper than its source (and `<template>` content is reparsed too)
+    const clone = loadPage(`<div id="${CLONE_ROOT_ID}">${main.html() ?? ""}</div>`, app, inputUrl);
+    sanitizeAndAbsolutize(clone, clone(CLONE_ROOT), baseUrl);
+    html = clone(CLONE_ROOT).html() ?? "";
+    content = textFromSelection(clone(CLONE_ROOT));
   }
 
-  if (!html || content.length < 200) {
+  if (!html || content.length < MIN_CONTENT_LENGTH) {
     let tmp = "";
-    $("p").each((_i, p) => {
+    // Outermost paragraphs only: `<p>` can nest through tables (quirks mode), and joining the
+    // text of every level turned a 1 MB page into 100 MB of content (15 s, 2.6 GB)
+    const root = $.root().get(0);
+    const paragraphs = root === undefined ? [] : topLevelElements(root, (e) => e.name === "p");
+    for (const p of paragraphs) {
       const t = $(p).text().replace(/\s+/g, " ").trim();
       if (t) tmp += `<p>${t}</p>`;
-    });
+    }
     if (tmp) {
-      const clone = load(`<div id="__root__">${tmp}</div>`);
-      sanitizeAndAbsolutize(clone, clone("#__root__"), baseUrl);
-      html = clone("#__root__").html() ?? html;
-      content = content || textFromSelection(clone("#__root__"));
+      // Paragraph text is joined as HTML: escaped markup in it becomes elements here
+      const clone = loadPage(`<div id="${CLONE_ROOT_ID}">${tmp}</div>`, app, inputUrl);
+      sanitizeAndAbsolutize(clone, clone(CLONE_ROOT), baseUrl);
+      html = clone(CLONE_ROOT).html() ?? html;
+      content = content || textFromSelection(clone(CLONE_ROOT));
     }
   }
 

@@ -222,6 +222,31 @@ describe("GET /api/article/:id", () => {
     assert.deepEqual(res.json(), { error: "Bad Gateway", statusCode: 502 });
   });
 
+  // The parser's own cases are in article-parse.test.ts; here only the route's answer
+  const refusedPages = {
+    "not HTML (ABE-R45)": { type: "application/pdf", body: "%PDF-1.7 binary" },
+    "nested too deeply (ABE-R44)": {
+      type: "text/html",
+      body: `<body>${"<div>".repeat(600)}</body>`,
+    },
+    "too many elements (ABE-R47)": {
+      type: "text/html",
+      body: `<body><p>${Array.from({ length: 300 }, (_, i) => `<b id=${i}>`).join("")}</p>${"<p>x</p>".repeat(3000)}</body>`,
+    },
+  };
+  for (const [name, page] of Object.entries(refusedPages)) {
+    test(`a page the parser refuses, ${name} → 502 without its reason`, async () => {
+      await site.close();
+      site = await startSite((_req, res) => {
+        res.writeHead(200, { "content-type": page.type });
+        res.end(page.body);
+      });
+      const res = await read(await seedItem(app, `${site.origin}/story`));
+      assert.equal(res.statusCode, 502);
+      assert.deepEqual(res.json(), { error: "Bad Gateway", statusCode: 502 });
+    });
+  }
+
   test("a stored link that redirects to a private address → 400", async () => {
     await site.close();
     site = await startSite((_req, res) => {

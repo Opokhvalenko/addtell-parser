@@ -1,0 +1,16 @@
+{
+  "advisories": [
+    {
+      "id": "GHSA-42h4-gpjh-8xhf",
+      "package": "domutils",
+      "reason": "ABE-R44: domutils 3 comes with cheerio 1.2.0 (latest); domutils 4 breaks it. The quadratic removeSubsets is no longer reached: article parsing walks the tree itself (htmlLimits.ts) under an element and depth cap. Drop when cheerio ships domutils 4.",
+      "expires": "2027-03-31"
+    },
+    {
+      "id": "GHSA-67qx-9g9r-35qr",
+      "package": "domutils",
+      "reason": "ABE-R44: deep recursion in domutils 3 through cheerio 1.2.0. Parsed pages are refused past 512 levels before any selector runs (htmlLimits.ts). Drop when cheerio ships domutils 4.",
+      "expires": "2027-03-31"
+    }
+  ]
+}
