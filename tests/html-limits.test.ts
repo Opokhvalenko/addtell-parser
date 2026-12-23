@@ -5,9 +5,12 @@ import type { AnyNode } from "domhandler";
 import {
   descendantElements,
   exceedsHtmlDepth,
+  HtmlLimitError,
   MAX_HTML_DEPTH,
+  MAX_HTML_ELEMENTS,
+  parseBoundedHtml,
   setChildren,
-} from "../src/modules/feed/htmlLimits.js";
+} from "../src/utils/html-limits.js";
 
 // `<html>` = 1 and `<body>` = 2, so a page whose deepest element is at `depth` has
 // `depth - BODY_DEPTH` nested elements inside `<body>`
@@ -147,5 +150,30 @@ describe("setChildren", () => {
     assert.ok(parent);
     setChildren(parent, []);
     assert.strictEqual($("#p").html(), "");
+  });
+});
+
+describe("parseBoundedHtml scripting", () => {
+  // Five elements inside <noscript>: text with scripts on, elements with scripts off
+  const html = `<noscript>${"<i>x</i>".repeat(5)}</noscript>`;
+  const limits = (maxElements: number, scriptingEnabled = true) => ({
+    maxElements,
+    maxDepth: MAX_HTML_DEPTH,
+    scriptingEnabled,
+  });
+  // html, head, body and noscript
+  const OUTER = 4;
+
+  test("by default (as cheerio's load()) <noscript> content is text", () => {
+    // No scriptingEnabled given: the default must be on
+    const noOption = { maxElements: OUTER, maxDepth: MAX_HTML_DEPTH };
+    assert.doesNotThrow(() => parseBoundedHtml(html, noOption));
+    assert.doesNotThrow(() => parseBoundedHtml(html));
+    assert.ok(MAX_HTML_ELEMENTS > OUTER);
+  });
+
+  test("with scripts off (as jsdom's DOMParser) its content counts", () => {
+    assert.doesNotThrow(() => parseBoundedHtml(html, limits(OUTER + 5, false)));
+    assert.throws(() => parseBoundedHtml(html, limits(OUTER + 4, false)), HtmlLimitError);
   });
 });

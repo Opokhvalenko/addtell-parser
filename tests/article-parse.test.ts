@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { after, before, beforeEach, describe, test } from "node:test";
 import Fastify, { type FastifyInstance } from "fastify";
 import { parseArticleByUrl } from "../src/modules/feed/articleService.js";
-import { MAX_HTML_DEPTH, MAX_HTML_ELEMENTS } from "../src/modules/feed/htmlLimits.js";
+import { MAX_HTML_DEPTH, MAX_HTML_ELEMENTS } from "../src/utils/html-limits.js";
 import { UpstreamError } from "../src/utils/safe-fetch.js";
 
 // The article parser on its own (no database): output pinned against `main` ebc2e22, the

@@ -3,7 +3,7 @@ import { Value } from "@sinclair/typebox/value";
 import { hasLoneSurrogate } from "../../../utils/unicode.js";
 
 /** A client mistake: the error handler answers 400 with this message. */
-function badRequest(message: string): Error {
+export function badRequest(message: string): Error {
   return Object.assign(new Error(message), { statusCode: 400 });
 }
 
