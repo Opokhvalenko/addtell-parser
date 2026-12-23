@@ -2,9 +2,11 @@ import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { imageSize } from "image-size";
 import DOMPurify from "isomorphic-dompurify";
+import { HtmlLimitError, parseBoundedHtml } from "../../utils/html-limits.js";
 import { OBJECT_ID } from "../../utils/object-id.js";
 import { CREATIVE_IMAGE_PATH, HTML_MIME } from "./creative-preview.js";
 import { makeRoomForCreative } from "./service/quota.js";
+import { badRequest } from "./utils/validate.js";
 
 /**
  * Ad creatives come from any registered user and end up on other people's pages, so:
@@ -44,6 +46,43 @@ const SAFE_URI = /^(?:https?:|data:image\/(?:png|jpe?g|gif|webp);base64,)/i;
 
 export const MAX_CREATIVE_HTML_LENGTH = 20_000;
 
+/**
+ * The most elements the user's markup may parse into; real ads have a few dozen. Two reasons
+ * (ABE-R48): the HTML spec re-creates open formatting elements in each new paragraph, so
+ * 11 493 characters of `<b id=…>` and `<p>` built 157 424 elements, 654 MB in jsdom; and
+ * DOMPurify's cost of removing a disallowed element grows with the square of its children:
+ * `<x>` around 6 600 `<p>` (19 803 characters) took 2.4 s, around 2 000 took 0.23 s.
+ */
+export const MAX_CREATIVE_ELEMENTS = 2_000;
+
+/**
+ * The deepest nesting of the user's markup (a top-level element = 1). Real ads stay under 15;
+ * DOMPurify spent 11 ms on 64 levels, 0.5 s on 1 024 and 25 s on 6 666 before it threw.
+ */
+export const MAX_CREATIVE_DEPTH = 64;
+
+/**
+ * What the parser adds around the user's markup: `<html>`, `<head>` and `<body>`. (Markup that
+ * starts with `<frameset>` gets no `<body>`, so it may have one element and one level more;
+ * DOMPurify drops a frameset anyway.)
+ */
+const DOCUMENT_ELEMENTS = 3;
+/** `<body>` sits at depth 2 (`<html>` = 1), so the user's top level is depth 3. */
+const DOCUMENT_DEPTH = 2;
+
+const CREATIVE_LIMITS = {
+  maxElements: MAX_CREATIVE_ELEMENTS + DOCUMENT_ELEMENTS,
+  maxDepth: MAX_CREATIVE_DEPTH + DOCUMENT_DEPTH,
+  // DOMPurify parses with jsdom's `DOMParser`, which runs with scripts off: `<noscript>`
+  // content becomes elements there, so it must count here too
+  scriptingEnabled: false,
+} as const;
+
+const CREATIVE_LIMIT_MESSAGES: Record<HtmlLimitError["limit"], string> = {
+  elements: `HTML has more than ${MAX_CREATIVE_ELEMENTS} elements`,
+  depth: `HTML is nested more than ${MAX_CREATIVE_DEPTH} levels deep`,
+};
+
 const IMAGE_TYPES: Record<string, { mime: string }> = {
   png: { mime: "image/png" },
   jpg: { mime: "image/jpeg" },
@@ -67,7 +106,22 @@ export function isServableCreative(creative: {
   return Boolean(creative.url?.startsWith(CREATIVE_IMAGE_PATH));
 }
 
+/**
+ * 400 when the markup would build more elements, or nest deeper, than an ad may have. Parses
+ * the markup as DOMPurify (jsdom) will, but stops early, so a hostile string never reaches it.
+ */
+export function assertCreativeHtmlBounds(html: string): void {
+  try {
+    parseBoundedHtml(html, CREATIVE_LIMITS);
+  } catch (error: unknown) {
+    if (error instanceof HtmlLimitError) throw badRequest(CREATIVE_LIMIT_MESSAGES[error.limit]);
+    throw error;
+  }
+}
+
+/** Untrusted markup is bounded first (`assertCreativeHtmlBounds`): jsdom builds every element. */
 export function sanitizeCreativeHtml(html: string): string {
+  assertCreativeHtmlBounds(html);
   return DOMPurify.sanitize(html, {
     ALLOWED_TAGS: AD_TAGS,
     ALLOWED_ATTR: AD_ATTRS,

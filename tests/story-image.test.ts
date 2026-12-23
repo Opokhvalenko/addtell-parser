@@ -1,6 +1,5 @@
 import { strict as assert } from "node:assert";
 import { describe, test } from "node:test";
-import { MAX_HTML_DEPTH } from "../src/modules/feed/htmlLimits.js";
 import {
   metaImageOf,
   STORY_IMAGE_MAX_INPUT_LENGTH,
@@ -8,6 +7,7 @@ import {
   storyImageOf,
   toStoryImageUrl,
 } from "../src/modules/feed/storyImage.js";
+import { MAX_HTML_DEPTH } from "../src/utils/html-limits.js";
 
 const FEED_URL = "https://feeds.example/rss";
 const PAGE_URL = "https://m.news.example/x";

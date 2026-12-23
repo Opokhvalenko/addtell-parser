@@ -9,6 +9,13 @@ import {
 } from "domhandler";
 import type { FastifyInstance } from "fastify";
 import {
+  descendantElements,
+  HtmlLimitError,
+  parseBoundedHtml,
+  setChildren,
+  topLevelElements,
+} from "../../utils/html-limits.js";
+import {
   isHtmlContentType,
   type SafeFetchOptions,
   type SafeFetchResult,
@@ -16,13 +23,6 @@ import {
   UnsafeUrlError,
   UpstreamError,
 } from "../../utils/safe-fetch.js";
-import {
-  descendantElements,
-  HtmlLimitError,
-  parseBoundedHtml,
-  setChildren,
-  topLevelElements,
-} from "./htmlLimits.js";
 
 const ARTICLE_ACCEPT = "text/html,application/xhtml+xml";
 // Main-container text shorter than this falls back to the page's paragraphs

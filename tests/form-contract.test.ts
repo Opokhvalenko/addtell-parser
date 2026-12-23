@@ -319,6 +319,16 @@ describe("the form's map of server errors", () => {
     ["a file that is not an image", {}, Buffer.from("%PDF-1.4 not an image"), "creative"],
     ["HTML with nothing allowed", { html: "<script>alert(1)</script>" }, undefined, "html"],
     ["HTML over the length", { html: `<b>${"x".repeat(20_001)}</b>` }, undefined, "html"],
+    [
+      "HTML over the element cap",
+      // Distinct ids: the parser re-creates at most 3 identical formatting elements
+      {
+        html: `<p>${Array.from({ length: 120 }, (_, i) => `<b id=${i}>`).join("")}${"<p>x</p>".repeat(1_300)}`,
+      },
+      undefined,
+      "html",
+    ],
+    ["HTML nested too deeply", { html: `${"<b>".repeat(70)}x` }, undefined, "html"],
   ];
 
   for (const [name, fields, file, expected] of cases) {

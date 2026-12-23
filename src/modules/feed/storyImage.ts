@@ -1,6 +1,6 @@
 import { type CheerioAPI, load } from "cheerio";
+import { HtmlLimitError, parseBoundedHtml } from "../../utils/html-limits.js";
 import { assertSafeUrl } from "../../utils/safe-fetch.js";
-import { HtmlLimitError, parseBoundedHtml } from "./htmlLimits.js";
 
 /**
  * Story image helpers (pure, no I/O): the URL rule, the picture from an RSS item, the picture

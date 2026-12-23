@@ -12,8 +12,8 @@ import { adapter } from "parse5-htmlparser2-tree-adapter";
 
 /**
  * Bounded parsing of untrusted HTML and tree walks that never recurse, so a hostile page can
- * neither exhaust memory nor overflow the stack nor make a walk quadratic. Pages come from
- * links in the feed: anyone controls their HTML.
+ * neither exhaust memory nor overflow the stack nor make a walk quadratic. Article pages come
+ * from links in the feed and ad markup from any signed-in user: anyone controls that HTML.
  */
 
 /**
@@ -45,15 +45,25 @@ export class HtmlLimitError extends Error {
   }
 }
 
-export type HtmlLimits = { readonly maxElements: number; readonly maxDepth: number };
+export type HtmlLimits = {
+  readonly maxElements: number;
+  readonly maxDepth: number;
+  /**
+   * Parse as a browser with scripts on (default; cheerio's `load()`), where `<noscript>` holds
+   * raw text, or with scripts off, where its content becomes elements. A check in front of
+   * another parser must use that parser's setting, or the two count different trees: jsdom's
+   * `DOMParser` (DOMPurify) parses with scripts off.
+   */
+  readonly scriptingEnabled?: boolean;
+};
 
 const DEFAULT_LIMITS: HtmlLimits = { maxElements: MAX_HTML_ELEMENTS, maxDepth: MAX_HTML_DEPTH };
 
 /**
  * Parses a whole document exactly as cheerio's `load()` does (parse5 with cheerio's own tree
- * adapter, scripting on), but stops with `HtmlLimitError` once it has created more than
- * `maxElements` elements, or when the result nests deeper than `maxDepth`. Hand the result to
- * `load()`.
+ * adapter, scripting on unless `limits.scriptingEnabled` is false), but stops with
+ * `HtmlLimitError` once it has created more than `maxElements` elements, or when the result
+ * nests deeper than `maxDepth`. Hand the result to `load()`.
  */
 export function parseBoundedHtml(html: string, limits: HtmlLimits = DEFAULT_LIMITS): Document {
   let created = 0;
@@ -65,7 +75,8 @@ export function parseBoundedHtml(html: string, limits: HtmlLimits = DEFAULT_LIMI
       return adapter.createElement(tagName, namespaceURI, attrs);
     },
   };
-  const document = parse(html, { treeAdapter: counting, scriptingEnabled: true });
+  const scriptingEnabled = limits.scriptingEnabled ?? true;
+  const document = parse(html, { treeAdapter: counting, scriptingEnabled });
   if (exceedsHtmlDepth(document, limits.maxDepth))
     throw new HtmlLimitError("depth", limits.maxDepth);
   return document;
