@@ -1,0 +1,304 @@
+import { strict as assert } from "node:assert";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { after, before, beforeEach, describe, test } from "node:test";
+import Fastify, { type FastifyInstance } from "fastify";
+import { parseArticleByUrl } from "../src/modules/feed/articleService.js";
+import { MAX_HTML_DEPTH, MAX_HTML_ELEMENTS } from "../src/modules/feed/htmlLimits.js";
+import { UpstreamError } from "../src/utils/safe-fetch.js";
+
+// The article parser on its own (no database): output pinned against `main` ebc2e22, the
+// parse limits (ABE-R44, ABE-R47), the content-type check (ABE-R45) and <template> (ABE-R46).
+// The route's 502 mapping is in article-routes.test.ts.
+
+const LOOPBACK = "127.0.0.1";
+const LONG = "Paragraph text long enough to pass the two hundred character floor. ".repeat(4);
+const LONG_TRIMMED = LONG.trim();
+/** `<html>` = 1 and `<body>` = 2: a page whose deepest element is at `depth` nests this many. */
+const BODY_DEPTH = 2;
+/** Linear work on the wide pages below takes well under a second; the old walks took 30 s+. */
+const LINEAR_BOUND_MS = 3000;
+/** Wide pages stay under the element cap, so they are parsed, not refused. */
+const UNDER_CAP = MAX_HTML_ELEMENTS - 5000;
+
+type Page = { type: string | null; body: string };
+let page: Page = { type: "text/html", body: "" };
+let server: Server;
+let origin = "";
+let app: FastifyInstance;
+const warnings: Array<Record<string, unknown>> = [];
+
+before(async () => {
+  server = createServer((_req, res) => {
+    if (page.type !== null) res.setHeader("content-type", page.type);
+    res.end(page.body);
+  });
+  await new Promise<void>((resolve) => server.listen(0, LOOPBACK, resolve));
+  origin = `http://${LOOPBACK}:${(server.address() as AddressInfo).port}`;
+  app = Fastify({
+    logger: {
+      level: "warn",
+      stream: { write: (line: string) => warnings.push(JSON.parse(line)) },
+    },
+  });
+});
+after(async () => {
+  await app.close();
+  server.closeAllConnections();
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+});
+beforeEach(() => {
+  warnings.length = 0;
+});
+
+function parse(body: string, type: string | null = "text/html") {
+  page = { type, body };
+  return parseArticleByUrl(app, `${origin}/dir/page`, {
+    isAllowedAddress: (address) => address === LOOPBACK,
+  });
+}
+
+function upstream(message: string) {
+  return (error: unknown) => error instanceof UpstreamError && error.message === message;
+}
+
+const nested = (count: number, tag = "div", leaf = "") =>
+  `<${tag}>`.repeat(count) + leaf + `</${tag}>`.repeat(count);
+
+/** The same sites as in the golden run; outputs below came from `main` with these inputs. */
+const FIXTURES = {
+  sanitized: `<!doctype html><html><head><title>T</title><base href="https://elsewhere.example/b/">
+<meta property="og:site_name" content="Site"><meta name="description" content="D"></head><body>
+<article class="x" onclick="evil()"><h2 id="h">Head <span class="s">line</span></h2>
+<p class="lead" style="color:red">${LONG}<a href="/rel/path?q=1" title="t" target="_self" data-x="1">rel</a>
+<a target="_top" href="next.html">target first</a> <a href="javascript:alert(1)">js</a> <a href="JavaScript:alert(1)">js2</a>
+<a href="mailto:a@b.example">mail</a> <a href="#frag">frag</a> <a href="http://[bad">bad</a></p>
+<img src="/img/a.png" alt="A" onerror="x()" width="10" loading="lazy"><img src="http://[bad" alt="gone">
+<div><section><p>in <b>div</b> and <em>section</em></p></section></div><!-- a comment -->
+<script>var s = 1;</script><style>p{}</style><noscript>ns</noscript><iframe src="https://f.example"></iframe>
+<svg><circle></circle></svg><pre class="language-js"><code class="c">code()</code></pre>
+<custom-el foo="1">custom <i>text</i></custom-el><table><tr><td>cell</td></tr></table>
+</article></body></html>`,
+  fallbackNested: `<body><div id="outer">short <div id="inner">${LONG}</div></div><div>${LONG}x</div></body>`,
+  fallbackTie: `<body><div>${LONG}first</div><div>${LONG}other</div></body>`,
+  paragraphs: `<body><section><p>One ${LONG}</p><p>  </p><p>Two &lt;b&gt;bold&lt;/b&gt; &amp; more</p></section></body>`,
+  shortMain: `<body><article><p>tiny</p></article><p>${LONG}</p></body>`,
+  noBody: `<html><head><title>Only title</title></head></html>`,
+} as const;
+
+// One deliberate difference from main: the first link keeps `target="_blank"` (main removed it
+// again when the link's own `target` came after `href`)
+const expected = (): Record<keyof typeof FIXTURES, { html: string; content: string }> => ({
+  sanitized: {
+    html: `<h2>Head line</h2>
+<p>${LONG}<a href="${origin}/rel/path?q=1" title="t" target="_blank" rel="noopener noreferrer nofollow">rel</a>
+<a href="${origin}/dir/next.html" target="_blank" rel="noopener noreferrer nofollow">target first</a> <a>js</a> <a>js2</a>
+<a href="mailto:a@b.example" target="_blank" rel="noopener noreferrer nofollow">mail</a> <a href="#frag" target="_blank" rel="noopener noreferrer nofollow">frag</a> <a>bad</a></p>
+<img src="${origin}/img/a.png" alt="A" width="10">
+<section><p>in <b>div</b> and <em>section</em></p></section><!-- a comment -->
+
+<pre class="language-js"><code class="c">code()</code></pre>
+custom <i>text</i>cell
+`,
+    content: `Head line ${LONG}rel target first js js2 mail frag bad in div and section code() custom textcell`,
+  },
+  fallbackNested: { html: `short ${LONG}`, content: `short ${LONG_TRIMMED}` },
+  fallbackTie: { html: `${LONG}first`, content: `${LONG}first` },
+  paragraphs: {
+    html: `<p>One ${LONG_TRIMMED}</p><p>Two <b>bold</b> &amp; more</p>`,
+    content: `One ${LONG_TRIMMED}Two bold & more`,
+  },
+  shortMain: { html: `<p>tiny</p><p>${LONG_TRIMMED}</p>`, content: `tiny` },
+  noBody: { html: ``, content: `` },
+});
+
+describe("article output is the same as on main", () => {
+  for (const name of Object.keys(FIXTURES) as Array<keyof typeof FIXTURES>) {
+    test(name, async () => {
+      const out = await parse(FIXTURES[name]);
+      assert.equal(out.html, expected()[name].html);
+      assert.equal(out.content, expected()[name].content);
+    });
+  }
+});
+
+describe("changes from main, on purpose", () => {
+  test("<template> content is removed, not passed through raw (ABE-R46)", async () => {
+    const out = await parse(`<body><article><p>${LONG}</p><template>
+      <img src="x" onerror="alert(1)"><script>alert(2)</script>
+      <iframe src="https://evil.example"></iframe><a href="javascript:alert(3)">t-link</a>
+      </template></article></body>`);
+    for (const payload of ["onerror", "<script", "<iframe", "javascript:", "t-link"]) {
+      assert.ok(!out.html.includes(payload), `html still has ${payload}`);
+    }
+    assert.ok(!out.content.includes("t-link"));
+    assert.ok(out.content.startsWith(LONG_TRIMMED));
+  });
+
+  test("the paragraph fallback reads nested <p> once, not once per level (ABE-R47)", async () => {
+    const levels = 30;
+    const text = "word ".repeat(100);
+    // Quirks mode (no doctype) lets a <p> open inside a table cell inside a <p>
+    const out = await parse(
+      `<html><body><section>${"<p>t<table><tr><td>".repeat(levels)}${text}</section></body></html>`,
+    );
+    assert.ok(out.content.includes(text.trim()));
+    assert.ok(out.content.length < 2 * text.length, `content is ${out.content.length} chars`);
+  });
+
+  test("a <base> inside the article applies to every link, before and after it", async () => {
+    const out = await parse(`<body><article><p>${LONG}<a href="a">before</a>
+      <base href="https://other.example/dir/"><a href="b">after</a></p></article></body>`);
+    assert.ok(out.html.includes('href="https://other.example/dir/a"'));
+    assert.ok(out.html.includes('href="https://other.example/dir/b"'));
+  });
+
+  test("a link's own target and rel, in any order, end as _blank and noopener", async () => {
+    const out = await parse(`<body><article><p>${LONG}
+      <a href="a" target="_self" rel="opener">after</a><a rel="opener" target="_top" href="b">before</a>
+      </p></article></body>`);
+    const links = out.html.match(/<a [^>]*>/g) ?? [];
+    assert.equal(links.length, 2);
+    for (const link of links) {
+      assert.ok(link.includes('target="_blank"'), link);
+      assert.ok(link.includes('rel="noopener noreferrer nofollow"'), link);
+    }
+  });
+
+  // The sanitizer strips `id` before the text is read, so only the wrapper matches
+  test("an element with the clone's own id does not count its text twice", async () => {
+    const out = await parse(`<body><article><div id="__root__">${LONG}</div></article></body>`);
+    assert.equal(out.content, LONG_TRIMMED);
+  });
+
+  test("a javascript: link keeps no target or rel of its own, and gets none", async () => {
+    const out = await parse(`<body><article><p>${LONG}
+      <a href="javascript:x()" target="_self" rel="opener">js</a><a target="_top" rel="x">none</a>
+      </p></article></body>`);
+    assert.ok(out.html.includes("<a>js</a><a>none</a>"), out.html.slice(-80));
+  });
+
+  test("a broken <base href> counts as missing (main threw on it: 500)", async () => {
+    const out = await parse(`<body><article><p>${LONG}<base href="http://[bad">
+      <a href="x">link</a></p></article></body>`);
+    assert.ok(out.html.includes(`href="${origin}/dir/x"`));
+  });
+});
+
+describe("parse limits", () => {
+  const pageWithDepth = (depth: number) =>
+    `<!doctype html><html><head></head><body>${nested(depth - BODY_DEPTH, "div", LONG)}</body></html>`;
+
+  test(`a page exactly ${MAX_HTML_DEPTH} deep is read; one level deeper is refused`, async () => {
+    const out = await parse(pageWithDepth(MAX_HTML_DEPTH));
+    assert.equal(out.content, LONG_TRIMMED);
+    await assert.rejects(
+      parse(pageWithDepth(MAX_HTML_DEPTH + 1)),
+      upstream("Page is nested too deeply"),
+    );
+    const warning = warnings.find((w) => w.msg === "article: page over a parse limit");
+    assert.equal(warning?.limit, "depth");
+    assert.equal(warning?.max, MAX_HTML_DEPTH);
+  });
+
+  test("100 000 nested elements are refused without overflowing the stack", async () => {
+    for (const tag of ["div", "span", "b"]) {
+      await assert.rejects(parse(`<body>${nested(100_000, tag)}</body>`), UpstreamError);
+    }
+  });
+
+  test("open formatting elements re-created in every paragraph are refused (26 KB, ~900 000 elements)", async () => {
+    const formatting = Array.from({ length: 300 }, (_, i) => `<b id=${i}>`).join("");
+    const started = performance.now();
+    await assert.rejects(
+      parse(`<body><p>${formatting}</p>${"<p>x</p>".repeat(3000)}</body>`),
+      upstream("Page is too large"),
+    );
+    assert.ok(performance.now() - started < LINEAR_BOUND_MS);
+    const warning = warnings.find((w) => w.msg === "article: page over a parse limit");
+    assert.equal(warning?.limit, "elements");
+    assert.equal(warning?.max, MAX_HTML_ELEMENTS);
+  });
+
+  test("the paragraph fallback's own parse is bounded too (escaped markup becomes elements)", async () => {
+    const formatting = Array.from({ length: 300 }, (_, i) => `&lt;b id=${i}&gt;`).join("");
+    // No container: the fallback joins paragraph text as HTML and parses it again
+    const body = `<body><section><p>${formatting}</p>${"<p>x</p>".repeat(3000)}</section></body>`;
+    await assert.rejects(parse(body), upstream("Page is too large"));
+  });
+
+  test("a page with more elements than the cap is refused", async () => {
+    const body = `<body><article>${"<p>x</p>".repeat(MAX_HTML_ELEMENTS)}</article></body>`;
+    await assert.rejects(parse(body), upstream("Page is too large"));
+  });
+});
+
+describe("wide pages under the cap are read in linear time", () => {
+  const timed = async (body: string) => {
+    const started = performance.now();
+    const out = await parse(body);
+    return { out, ms: performance.now() - started };
+  };
+
+  test("an article with tens of thousands of paragraphs", async () => {
+    const { out, ms } = await timed(
+      `<body><article>${"<p>x</p>".repeat(UNDER_CAP)}</article></body>`,
+    );
+    assert.equal(out.content.length, UNDER_CAP);
+    assert.ok(ms < LINEAR_BOUND_MS, `${Math.round(ms)} ms`);
+  });
+
+  test("a node with tens of thousands of children at depth 510", async () => {
+    const leaves = "<b>x</b>".repeat(UNDER_CAP);
+    const { out, ms } = await timed(
+      `<body>${nested(MAX_HTML_DEPTH - BODY_DEPTH - 1, "div", leaves)}</body>`,
+    );
+    assert.equal(out.content.length, UNDER_CAP);
+    assert.ok(ms < LINEAR_BOUND_MS, `${Math.round(ms)} ms`);
+  });
+
+  test("tens of thousands of sibling <script> on a page read as plain text", async () => {
+    // No container and no <p>: the whole body is read, after the scripts are removed
+    const { out, ms } = await timed(`<body>${"<script>s()</script>x ".repeat(UNDER_CAP)}</body>`);
+    const wanted = "x ".repeat(UNDER_CAP).trim();
+    assert.ok(
+      out.content === wanted,
+      `content is ${out.content.length} chars, not ${wanted.length}`,
+    );
+    assert.ok(ms < LINEAR_BOUND_MS, `${Math.round(ms)} ms`);
+  });
+
+  test("twenty thousand links, each made absolute", async () => {
+    const links = 20_000;
+    const { out, ms } = await timed(
+      `<body><article>${'<a href="/x">l</a> '.repeat(links)}</article></body>`,
+    );
+    assert.equal(out.html.split(`href="${origin}/x"`).length - 1, links);
+    assert.ok(ms < LINEAR_BOUND_MS, `${Math.round(ms)} ms`);
+  });
+});
+
+describe("content type (ABE-R45)", () => {
+  for (const type of ["application/pdf", "image/png", "text/plain", "application/octet-stream"]) {
+    test(`${type} → refused, logged with its type`, async () => {
+      await assert.rejects(
+        parse(`<body><article><p>${LONG}</p></article></body>`, type),
+        upstream("Not an HTML page"),
+      );
+      const warning = warnings.find((w) => w.msg === "article: not HTML");
+      assert.equal(warning?.contentType, type);
+    });
+  }
+
+  for (const type of [
+    null,
+    "text/html; charset=utf-8",
+    "TEXT/HTML",
+    "application/xhtml+xml; charset=utf-8",
+  ]) {
+    test(`${type ?? "no content-type"} → read as HTML`, async () => {
+      const out = await parse(`<body><article><p>${LONG}</p></article></body>`, type);
+      assert.equal(out.content, LONG_TRIMMED);
+    });
+  }
+});

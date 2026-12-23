@@ -158,7 +158,7 @@ Vercel with the new value; then remove (or empty) `EDGE_PROXY_SECRET_PREVIOUS` o
 
 ### Feed
 - `GET /api/feed` — news feed (cached, RSS parsed). Every item has `image`: an absolute `https` URL of the story's picture (≤ 2048 characters, no credentials), or `null`. The picture comes from the RSS item (`media:content`, `media:thumbnail`, an image `enclosure`) or, when it has none, from a background image lookup after each sync: up to `FEED_IMAGE_LOOKUPS` story pages per feed per refresh (default 20, `0` = off), 3 at a time, through the same SSRF-guarded fetch as articles, reading only the `<head>` (≤ 512 KB, 5 s) for `og:image`, `og:image:secure_url` or `twitter:image`. The lookup never delays an answer: pictures show up on a later read. A failed page is tried again no sooner than 1 hour later, at most 3 times; the server never downloads the image itself
-- `GET /api/article/:id` — public: the article of a feed item with sanitized HTML. Only items the feed serves (fresh, from a configured source); the server fetches the item's stored link, never a URL from the caller. 400 bad id or unsafe link, 404 not a feed article, 429 over `ARTICLE_RATE_LIMIT_MAX` per minute (default 30), 503 over `ARTICLE_MAX_IN_FLIGHT` fetches at once (default 8), 502 the site failed
+- `GET /api/article/:id` — public: the article of a feed item with sanitized HTML. Only items the feed serves (fresh, from a configured source); the server fetches the item's stored link, never a URL from the caller. 400 bad id or unsafe link, 404 not a feed article, 429 over `ARTICLE_RATE_LIMIT_MAX` per minute (default 30), 503 over `ARTICLE_MAX_IN_FLIGHT` fetches at once (default 8), 502 the site failed, answered something other than HTML (`content-type` not `text/html` / `application/xhtml+xml`; none counts as HTML), or sent a page over the parse limits: 50 000 elements or 512 levels of nesting (`src/modules/feed/htmlLimits.ts`; real pages have under 17 000 and 40). The story-image lookup applies the same limits and finds no picture past them
 - `GET /api/article?url=...` — the same for signed-in users by URL; only the link of a served feed item (404 otherwise), with the same limits (own per-client counter, shared fetch cap). Kept until the site uses `/article/:id`
 
 ### Ad Server
@@ -325,6 +325,14 @@ health filter, the `job` variable and the datasource input.
 
 `tests/cheerio-selectors.test.ts` checks every selector shape the feed parser uses (including `MAIN_CONTAINER_SELECTORS`), so a `css-what` change that alters matching fails there.
 
+## Dependency audit
+
+CI runs `npm run audit:prod` (`scripts/audit-prod.ts`): `npm audit --omit=dev`, where a high or critical advisory fails the build unless `audit-allowlist.json` lists its GHSA id and package with a reason and an `expires` date. `npm audit` alone cannot skip one advisory. The gate also fails when an entry has expired (fix the dependency or renew it with a new reason) and when npm no longer reports an entry (the fix has landed, for example in a Dependabot PR: delete the entry). It fails closed: an npm error, a timeout or a report it cannot read is a failure.
+
+| Allowlisted | Package | Why it is accepted | Expires |
+| --- | --- | --- | --- |
+| GHSA-42h4-gpjh-8xhf, GHSA-67qx-9g9r-35qr | `domutils` 3.2.2 (through `cheerio` 1.2.0, the latest) | `domutils` 4 breaks `cheerio` 1.2.0, so no override is possible. The article parser does not reach the slow paths: it walks the tree itself and refuses pages over 50 000 elements or 512 levels before any selector runs | 2027-03-31 |
+
 ## Docker
 
 ```bash
@@ -346,6 +354,7 @@ npm run build          # TypeScript + Tailwind CSS, from an empty dist/
 npm start              # Production server
 npm test               # Run tests (Node.js test runner)
 npm run lint           # Biome check
+npm run audit:prod     # npm audit of production deps against audit-allowlist.json (CI gate)
 npm run prisma:generate # Generate Prisma client
 npm run db:push        # Push schema to MongoDB and restore the TTL indexes it drops
                        # (another host than localhost: npm run db:push -- --yes)

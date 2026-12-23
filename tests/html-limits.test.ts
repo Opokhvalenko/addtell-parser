@@ -1,0 +1,151 @@
+import assert from "node:assert";
+import { describe, test } from "node:test";
+import { load } from "cheerio";
+import type { AnyNode } from "domhandler";
+import {
+  descendantElements,
+  exceedsHtmlDepth,
+  MAX_HTML_DEPTH,
+  setChildren,
+} from "../src/modules/feed/htmlLimits.js";
+
+// `<html>` = 1 and `<body>` = 2, so a page whose deepest element is at `depth` has
+// `depth - BODY_DEPTH` nested elements inside `<body>`
+const BODY_DEPTH = 2;
+// `<template>` / `<svg>` sit inside `<body>` and add one level of their own
+const WRAPPER_DEPTH = BODY_DEPTH + 1;
+const HUGE = 100_000;
+const WIDE = 50_000;
+
+function nested(count: number, tag = "div", leaf = ""): string {
+  return `<${tag}>`.repeat(count) + leaf + `</${tag}>`.repeat(count);
+}
+
+function pageWithDepth(depth: number, leaf = ""): string {
+  return `<!doctype html><html><head></head><body>${nested(depth - BODY_DEPTH, "div", leaf)}</body></html>`;
+}
+
+function rootOf(html: string): AnyNode {
+  const root = load(html).root().get(0);
+  assert.ok(root, "cheerio always has a root");
+  return root;
+}
+
+describe("exceedsHtmlDepth", () => {
+  test("a page exactly at the limit passes, one level more does not", () => {
+    assert.strictEqual(exceedsHtmlDepth(rootOf(pageWithDepth(MAX_HTML_DEPTH))), false);
+    assert.strictEqual(exceedsHtmlDepth(rootOf(pageWithDepth(MAX_HTML_DEPTH + 1))), true);
+  });
+
+  test("the limit argument moves the edge", () => {
+    const root = rootOf(pageWithDepth(10));
+    assert.strictEqual(exceedsHtmlDepth(root, 10), false);
+    assert.strictEqual(exceedsHtmlDepth(root, 9), true);
+  });
+
+  test("text and comments in the deepest element add nothing", () => {
+    const html = pageWithDepth(MAX_HTML_DEPTH, "text <!-- a comment --> more text");
+    assert.strictEqual(exceedsHtmlDepth(rootOf(html)), false);
+  });
+
+  test("nesting inside <template> content counts", () => {
+    const inside = MAX_HTML_DEPTH - WRAPPER_DEPTH;
+    const page = (count: number) => `<body><template>${nested(count)}</template></body>`;
+    assert.strictEqual(exceedsHtmlDepth(rootOf(page(inside))), false);
+    assert.strictEqual(exceedsHtmlDepth(rootOf(page(inside + 1))), true);
+  });
+
+  test("nesting inside <svg> counts", () => {
+    const inside = MAX_HTML_DEPTH - WRAPPER_DEPTH;
+    const page = (count: number) => `<body><svg>${nested(count, "g")}</svg></body>`;
+    assert.strictEqual(exceedsHtmlDepth(rootOf(page(inside))), false);
+    assert.strictEqual(exceedsHtmlDepth(rootOf(page(inside + 1))), true);
+  });
+
+  test("100 000 nested elements answer true without overflowing the stack", () => {
+    for (const tag of ["div", "span"]) {
+      assert.strictEqual(exceedsHtmlDepth(rootOf(`<body>${nested(HUGE, tag)}</body>`)), true);
+    }
+  });
+
+  test("a wide, flat page passes", () => {
+    const html = `<body><article>${"<p>x</p>".repeat(WIDE)}</article></body>`;
+    assert.strictEqual(exceedsHtmlDepth(rootOf(html)), false);
+  });
+});
+
+describe("descendantElements", () => {
+  function assertSameElements(actual: readonly AnyNode[], expected: readonly AnyNode[]): void {
+    assert.strictEqual(actual.length, expected.length);
+    assert.ok(actual.every((element, index) => element === expected[index]));
+  }
+
+  const TEMPLATE_PAGE = `<!doctype html><html><head><title>t</title><style>p{}</style></head>
+    <body><!-- c --><div id="a">text<p id="b"><b>x</b><i>y</i></p>
+    <template><div id="hidden"><p>in template</p></div></template>
+    <svg><g><circle></circle></g></svg><ul><li>1</li><li>2</li></ul></div>
+    <script>1</script></body></html>`;
+
+  test("returns what .find('*') on the document returns, in the same order", () => {
+    const $ = load(TEMPLATE_PAGE);
+    const root = $.root().get(0);
+    assert.ok(root);
+    assertSameElements(descendantElements(root), $.root().find("*").toArray());
+  });
+
+  test("from an element: as .find('*'), plus the <template> content it skips", () => {
+    const $ = load(TEMPLATE_PAGE);
+    const element = $("#a").get(0);
+    assert.ok(element);
+    const actual = descendantElements(element);
+    const inTemplate = new Set($.root().find("#hidden, #hidden *").toArray());
+    assert.strictEqual(inTemplate.size, 2);
+    assertSameElements(
+      actual.filter((node) => !inTemplate.has(node)),
+      $("#a").find("*").toArray(),
+    );
+    assert.ok([...inTemplate].every((node) => actual.includes(node)));
+  });
+
+  test("a node without children has no descendants", () => {
+    const $ = load("<p>only text</p>");
+    const text = $("p").contents().get(0);
+    assert.ok(text);
+    assert.deepStrictEqual(descendantElements(text), []);
+  });
+
+  test("walks 100 000 nested elements without overflowing the stack", () => {
+    const root = rootOf(`<body>${nested(HUGE)}</body>`);
+    // html, head, body and the nested divs
+    assert.strictEqual(descendantElements(root).length, HUGE + 3);
+  });
+});
+
+describe("setChildren", () => {
+  test("links every child to its parent and siblings, and the parent to the new list", () => {
+    const $ = load("<div id=p><i>a</i>t<b>b</b><u>c</u></div><s>moved</s>");
+    const parent = $("#p").get(0);
+    const [i, text, , u] = $("#p").contents().toArray();
+    const moved = $("s").get(0);
+    assert.ok(parent && i && text && u && moved);
+    // drop <b>, reorder, and take in a node from elsewhere
+    const list = [u, i, moved, text];
+    setChildren(parent, list);
+    assert.strictEqual(parent.children, list);
+    for (const [index, child] of list.entries()) {
+      assert.strictEqual(child.parent, parent);
+      assert.strictEqual(child.prev, list[index - 1] ?? null);
+      assert.strictEqual(child.next, list[index + 1] ?? null);
+    }
+    assert.strictEqual($("#p").text(), "camovedt");
+    assert.strictEqual($("#p > i").next().text(), "moved");
+  });
+
+  test("an empty list empties the parent", () => {
+    const $ = load("<div id=p><i>a</i></div>");
+    const parent = $("#p").get(0);
+    assert.ok(parent);
+    setChildren(parent, []);
+    assert.strictEqual($("#p").html(), "");
+  });
+});
