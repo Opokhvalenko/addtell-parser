@@ -446,6 +446,7 @@ describe("reporter batches", () => {
       register,
       ingestCounter: counter("ingest_test_total", "source"),
       droppedCounter: counter("dropped_test_total", "reason"),
+      impressionSkipCounter: counter("impression_skip_test_total", "reason"),
     });
     const store = {
       name: "mongo",

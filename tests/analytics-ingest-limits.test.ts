@@ -9,15 +9,17 @@ import {
 } from "../src/modules/analytics/schemas.js";
 import {
   createDropLog,
-  createIngestBudget,
   cutUtf8,
   isAnalyticsEvent,
-  STORED_COUNT_REFRESH_MS,
-  STORED_COUNT_TIMEOUT_MS,
   toRow,
 } from "../src/modules/analytics/service.js";
-import { parseCountResult } from "../src/modules/analytics/store.js";
+import { parseCountResult } from "../src/utils/mongo-count.js";
 import { ensureTtlIndex, type RawCommandClient } from "../src/utils/mongo-ttl.js";
+import {
+  createWriteBudget,
+  STORED_COUNT_REFRESH_MS,
+  STORED_COUNT_TIMEOUT_MS,
+} from "../src/utils/write-budget.js";
 import { closeTestApp, createTestAppWithEnv, MINUTE_MS } from "./setup.js";
 
 /**
@@ -200,10 +202,10 @@ describe("parseCountResult", () => {
   }
 });
 
-describe("createIngestBudget: per-minute window", () => {
+describe("createWriteBudget: per-minute window", () => {
   test("takes what fits, drops the rest, and opens again in the next minute", async () => {
     const clock = fakeClock();
-    const budget = createIngestBudget({ perMinute: 5, maxStored: 1000, now: clock.now });
+    const budget = createWriteBudget({ perMinute: 5, maxStored: 1000, now: clock.now });
     assert.deepEqual(await budget.take(3), { accepted: 3, dropped: 0 });
     assert.deepEqual(await budget.take(3), { accepted: 2, dropped: 1, reason: "rate" });
     assert.deepEqual(await budget.take(1), { accepted: 0, dropped: 1, reason: "rate" });
@@ -215,16 +217,16 @@ describe("createIngestBudget: per-minute window", () => {
   });
 
   test("a store without a count has no stored cap", async () => {
-    const budget = createIngestBudget({ perMinute: 100, maxStored: 1 });
+    const budget = createWriteBudget({ perMinute: 100, maxStored: 1 });
     assert.deepEqual(await budget.take(50), { accepted: 50, dropped: 0 });
   });
 });
 
-describe("createIngestBudget: stored cap", () => {
+describe("createWriteBudget: stored cap", () => {
   test("drops everything at the cap, and accepts again once a later count is lower", async () => {
     const clock = fakeClock();
     let stored = 10;
-    const budget = createIngestBudget({
+    const budget = createWriteBudget({
       perMinute: 1000,
       maxStored: 10,
       countStored: async () => stored,
@@ -241,7 +243,7 @@ describe("createIngestBudget: stored cap", () => {
   });
 
   test("rows accepted since the last count are added to it", async () => {
-    const budget = createIngestBudget({
+    const budget = createWriteBudget({
       perMinute: 1000,
       maxStored: 10,
       countStored: async () => 0,
@@ -253,7 +255,7 @@ describe("createIngestBudget: stored cap", () => {
   test("the first call waits for the first count; parallel calls share one count", async () => {
     const pending = deferredCount();
     let calls = 0;
-    const budget = createIngestBudget({
+    const budget = createWriteBudget({
       perMinute: 1000,
       maxStored: 1000,
       countStored: () => {
@@ -283,7 +285,7 @@ describe("createIngestBudget: stored cap", () => {
     let calls = 0;
     let fail = true;
     const errors: unknown[] = [];
-    const budget = createIngestBudget({
+    const budget = createWriteBudget({
       perMinute: 1000,
       maxStored: 1000,
       countStored: async () => {
@@ -314,7 +316,7 @@ describe("createIngestBudget: stored cap", () => {
     let calls = 0;
     let hang = true;
     const errors: unknown[] = [];
-    const budget = createIngestBudget({
+    const budget = createWriteBudget({
       perMinute: 1000,
       maxStored: 1000,
       countStored: () => {
@@ -338,7 +340,7 @@ describe("createIngestBudget: stored cap", () => {
 
   test("a count that answers after its timeout is ignored: the cap stays closed", async () => {
     const late = deferredCount();
-    const budget = createIngestBudget({
+    const budget = createWriteBudget({
       perMinute: 1000,
       maxStored: 1000,
       countStored: () => late.promise,
@@ -352,7 +354,7 @@ describe("createIngestBudget: stored cap", () => {
 
   test("a count that throws at once is a failed count, not a failed request", async () => {
     const errors: unknown[] = [];
-    const budget = createIngestBudget({
+    const budget = createWriteBudget({
       perMinute: 1000,
       maxStored: 1000,
       countStored: () => {
@@ -367,7 +369,7 @@ describe("createIngestBudget: stored cap", () => {
   test("a refresh that fails after a good count closes the cap until the next one", async () => {
     const clock = fakeClock();
     let fail = false;
-    const budget = createIngestBudget({
+    const budget = createWriteBudget({
       perMinute: 1000,
       maxStored: 1000,
       countStored: async () => {
@@ -386,7 +388,7 @@ describe("createIngestBudget: stored cap", () => {
 
   test("a malformed count closes the cap like a failed one", async () => {
     const errors: unknown[] = [];
-    const budget = createIngestBudget({
+    const budget = createWriteBudget({
       perMinute: 1000,
       maxStored: 1000,
       countStored: async () => parseCountResult({ n: "lots" }),

@@ -25,10 +25,16 @@ const DAY_SECONDS = 86_400;
 /** MongoDB removes a refresh token this long after it expires (the TTL monitor runs every 60 s). */
 const EXPIRED_TOKEN_GRACE_SECONDS = 1;
 
-/** Every anonymous `/api/bid` stores an impression; only the frequency window is ever read. */
+/** The collection behind the Prisma model `Impression`. */
+export const IMPRESSION_COLLECTION = "Impression";
+
+/**
+ * A `/api/bid` of a line item with a frequency cap stores an impression; only the frequency
+ * window is ever read.
+ */
 export function impressionTtl(config: TtlConfig): TtlIndexSpec {
   return {
-    collection: "Impression",
+    collection: IMPRESSION_COLLECTION,
     field: "at",
     seconds: config.FREQUENCY_WINDOW_HOURS * HOUR_SECONDS,
   };
