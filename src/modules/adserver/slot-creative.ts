@@ -6,7 +6,7 @@ export type HexColor = `#${string}`;
 
 /**
  * A text card filling one slot: headline, an optional tagline and a label (a button look for
- * the demo set, a plain tag for the house ads). Plain HTML, no links or images.
+ * the demo set, plain text for the house ads). Plain HTML, no links or images.
  */
 export type SlotCreativeSpec = {
   /** `{w}x{h}`, the slot the card fills exactly. */
@@ -18,8 +18,11 @@ export type SlotCreativeSpec = {
   text: HexColor;
   headline: string;
   headlineColor: HexColor;
-  /** Shown only when the slot is taller than the tagline threshold. */
-  tagline?: string;
+  /**
+   * Shown only when the slot is taller than the tagline threshold. A list is drawn as lines
+   * joined by `<br>`, each escaped on its own, to break the text where it reads well.
+   */
+  tagline?: string | readonly [string, ...string[]];
   label: string;
   /** Inline style of the label span. */
   labelStyle: string;
@@ -47,9 +50,10 @@ function layoutOf(height: number): { flex: string; headlinePx: number } {
 }
 
 /** The tagline span, or nothing when there is none or the slot is too short for it. */
-function taglineHtml(tagline: string | undefined, height: number): string {
+function taglineHtml(tagline: SlotCreativeSpec["tagline"], height: number): string {
   if (tagline === undefined || height <= TAGLINE_MIN_HEIGHT) return "";
-  return `<span style="font-size:${TAGLINE_FONT_PX}px">${escapeHtml(tagline)}</span>`;
+  const lines = [tagline].flat().map(escapeHtml);
+  return `<span style="font-size:${TAGLINE_FONT_PX}px">${lines.join("<br>")}</span>`;
 }
 
 export function slotCreativeHtml(spec: SlotCreativeSpec): string {

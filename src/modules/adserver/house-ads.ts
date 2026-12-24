@@ -22,7 +22,11 @@ export const HOUSE_AD_CPM = 1;
 /** Plain text only: `escapeHtml` writes `'` as `&#39;`, which the sanitiser would rewrite. */
 export const HOUSE_AD_COPY = {
   headline: "AdTell",
-  about: "Header bidding demo: Prebid and our own ad server",
+  /**
+   * Broken on purpose into two lines: as one line it is 302px of Arial 13px in the 266px of a 300x250,
+   * so it wrapped and left «server» alone on the second line.
+   */
+  about: ["Header bidding demo:", "Prebid and our own ad server"],
   served: `This slot was filled by the AdTell ad server at ${HOUSE_AD_CPM.toFixed(2)} CPM`,
   label: "House ad",
 } as const;
@@ -46,10 +50,10 @@ const TAGLINE_BY_SIZE: Readonly<Record<HouseAdSize, Tagline | null>> = {
 };
 
 /**
- * An outlined tag, not a filled button: it is not a link and asks nothing of the visitor.
- * Smaller than the 13px tagline, so it reads as a label and not as the message.
+ * Plain coloured text, no frame, padding or fill: framed it looked like a button, and it is not
+ * a link and asks nothing of the visitor. Smaller than the 13px tagline, so it reads as a label.
  */
-const LABEL_STYLE = `border:1px solid ${HOUSE_AD_PALETTE.label};color:${HOUSE_AD_PALETTE.label};padding:6px 12px;border-radius:4px;white-space:nowrap;font-size:12px`;
+const LABEL_STYLE = `color:${HOUSE_AD_PALETTE.label};white-space:nowrap;font-size:12px`;
 
 export function houseAdHtml(size: HouseAdSize): string {
   const spec: SlotCreativeSpec = {
