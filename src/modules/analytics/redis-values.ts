@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { RedisCachePolicy } from "../../utils/redis-cache.js";
 import { exportColumns } from "./csv.js";
 import { SummaryResponseSchema } from "./schemas.js";
 import type { AudienceSummary, SummaryWindow } from "./service.js";
@@ -15,6 +16,45 @@ export const REDIS_VALUE_VERSION = "v1";
 /** `adtell:<NODE_ENV>:v1:<store>:<kind>`: a local run and prod, or two stores, never share a value. */
 export function redisNamespace(nodeEnv: string, storeName: string, kind: "stats" | "summary") {
   return `adtell:${nodeEnv}:${REDIS_VALUE_VERSION}:${storeName}:${kind}`;
+}
+
+/**
+ * How long Redis serves the rows of a stats range that has not ended yet («open»): new events
+ * still fall into it, so 30 min would hide them. Clamped by `REDIS_CACHE_FRESH_MS`.
+ */
+export const REDIS_OPEN_FRESH_MS = 5 * 60_000;
+/**
+ * A range stays open this long after its end, for events stamped before it but stored later: the
+ * reporter's flush (`ANALYTICS_FLUSH_MS`, 1 s by default, 10 s on Render), Tinybird's ingest and
+ * one read (`TINYBIRD_TIMEOUT_MS`), since an entry is stamped when its load ends. A flush interval
+ * near this margin would let a day's last events miss its cache for the long freshness.
+ */
+export const LATE_EVENT_MARGIN_MS = 60_000;
+
+/** The open freshness for a cache whose long freshness is `cacheFreshMs`: never longer. */
+export function openFreshnessMs(cacheFreshMs: number): number {
+  return Math.min(REDIS_OPEN_FRESH_MS, cacheFreshMs);
+}
+
+/** Whether rows loaded at `loadedAt` may miss events still to come in `query`'s range. */
+export function isOpenRange(query: Pick<StatsRequest, "toExclusive">, loadedAt: number): boolean {
+  return loadedAt < query.toExclusive.getTime() + LATE_EVENT_MARGIN_MS;
+}
+
+/**
+ * The Redis rules for one stats query. Freshness follows the load time, not the request time:
+ * rows loaded at 23:58 for «today» stay short-lived after midnight. An empty result of an open
+ * range is not written (the first event may come any second); a closed one is final.
+ */
+export function statsRedisPolicy(
+  query: Pick<StatsRequest, "toExclusive">,
+  freshness: { freshMs: number; openFreshMs: number },
+): Required<RedisCachePolicy<StatRow[]>> {
+  return {
+    freshMs: (loadedAt) =>
+      isOpenRange(query, loadedAt) ? freshness.openFreshMs : freshness.freshMs,
+    keep: (rows, loadedAt) => rows.length > 0 || !isOpenRange(query, loadedAt),
+  };
 }
 
 /** The stats key: a hash of the memory cache's key, so one key definition serves both levels. */

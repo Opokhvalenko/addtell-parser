@@ -11,7 +11,14 @@ import { createRedisCache, createRedisGuard } from "../../utils/redis-cache.js";
 import { exportColumns, exportFileName, statsToCsv } from "./csv.js";
 import { createLoadCache } from "./load-cache.js";
 import { createReadBudget, type ReadBudget, ReadBudgetExceededError } from "./read-budget.js";
-import { isStatRowsFor, isSummaryFor, redisNamespace, statsRedisKey } from "./redis-values.js";
+import {
+  isStatRowsFor,
+  isSummaryFor,
+  openFreshnessMs,
+  redisNamespace,
+  statsRedisKey,
+  statsRedisPolicy,
+} from "./redis-values.js";
 import {
   EVENTS_BODY_LIMIT_BYTES,
   EventsBodySchema,
@@ -148,7 +155,7 @@ function createRedisCaches(app: FastifyInstance, store: AnalyticsStore, onTinybi
   app.addHook("onClose", async () => {
     await Promise.all([caches.stats.settled(), caches.summary.settled()]);
   });
-  return caches;
+  return { ...caches, statsFreshness: { freshMs, openFreshMs: openFreshnessMs(freshMs) } };
 }
 
 export default fp(
@@ -221,7 +228,13 @@ export default fp(
         const loadRows = () => store.stats(query, "stats");
         const rows = await statsCache.get(statsCacheKey(query), () =>
           redisCaches
-            ? redisCaches.stats.through(statsRedisKey(query), loadRows, isStatRowsFor(query))
+            ? redisCaches.stats.through(
+                statsRedisKey(query),
+                loadRows,
+                isStatRowsFor(query),
+                undefined,
+                statsRedisPolicy(query, redisCaches.statsFreshness),
+              )
             : loadRows(),
         );
         return { query, rows };

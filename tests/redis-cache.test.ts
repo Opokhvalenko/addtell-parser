@@ -259,6 +259,89 @@ describe("Redis cache with a spy client", () => {
     assert.equal(seen.length, 2, "a fresh hit does not call it");
   });
 
+  describe("a per-call policy", () => {
+    const KEY = "adtell:test:spy:k";
+    const sets = (calls: string[]) => calls.filter((call) => call.startsWith("set "));
+
+    test("keep decides per loaded value whether it is written", async () => {
+      const { client, calls } = spyClient();
+      const cache = cacheWith(client);
+      const keep = (value: Value) => value.n > 0;
+      assert.deepEqual(
+        await cache.through("k", async () => ({ n: 0 }), isValue, undefined, { keep }),
+        { n: 0 },
+        "a value not kept is still the answer",
+      );
+      await cache.settled();
+      assert.deepEqual(sets(calls), [], "keep false: no SET");
+      await cache.through("k", async () => ({ n: 2 }), isValue, undefined, { keep });
+      await cache.settled();
+      assert.deepEqual(sets(calls), [`set ${KEY}`], "keep true: one SET");
+    });
+
+    test("keep gets the `at` the entry is stamped with", async () => {
+      const { client, data } = spyClient();
+      const cache = cacheWith(client);
+      const seenAt: number[] = [];
+      const keep = (_value: Value, at: number) => {
+        seenAt.push(at);
+        return true;
+      };
+      // The load moves the clock: the stamp is the time the load ended, as without a policy
+      await cache.through(
+        "k",
+        async () => {
+          clock += 7;
+          return { n: 3 };
+        },
+        isValue,
+        undefined,
+        { keep },
+      );
+      await cache.settled();
+      const stored = JSON.parse(data.get(KEY) ?? "null") as { at: number } | null;
+      assert.deepEqual(seenAt, [T0 + 7], "keep sees the load's end time");
+      assert.equal(stored?.at, T0 + 7, "the entry carries the same at");
+    });
+
+    test("freshMs gets the entry's `at` and decides whether it is fresh", async () => {
+      const { client, data } = spyClient();
+      const cache = cacheWith(client);
+      const loadedAt = clock - 10;
+      data.set(KEY, JSON.stringify({ at: loadedAt, value: { n: 7 } }));
+      const seenAt: number[] = [];
+      const short = (at: number) => {
+        seenAt.push(at);
+        return 10;
+      };
+      let loads = 0;
+      const load = async () => {
+        loads += 1;
+        return { n: 1 };
+      };
+
+      assert.deepEqual(await cache.through("k", load, isValue), { n: 7 }, "default: fresh");
+      assert.equal(loads, 0, "no policy: served as today");
+      data.set(KEY, JSON.stringify({ at: loadedAt, value: { n: 7 } }));
+      assert.deepEqual(await cache.through("k", load, isValue, undefined, { freshMs: short }), {
+        n: 1,
+      });
+      assert.equal(loads, 1, "10 ms after the load at a 10 ms freshness: not fresh");
+      assert.deepEqual(seenAt, [loadedAt], "freshMs is called with the entry's at");
+      await cache.settled();
+    });
+
+    test("read applies the per-call freshness too", async () => {
+      const { client, data } = spyClient();
+      const cache = cacheWith(client);
+      data.set(KEY, JSON.stringify({ at: clock, value: { n: 7 } }));
+      assert.equal((await cache.read("k", isValue))?.fresh, true, "default freshness");
+      const read = await cache.read("k", isValue, { freshMs: () => 0 });
+      assert.deepEqual(read?.value, { n: 7 }, "still valid: kept for a fallback");
+      assert.equal(read?.fresh, false, "freshMs 0: not fresh");
+    });
+  });
+
   test("while not connected nothing is sent and the store answers", async () => {
     const { client, calls } = spyClient();
     client.status = "reconnecting";
