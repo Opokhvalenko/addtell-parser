@@ -141,6 +141,17 @@ export function createRedisGuard(opts: {
 /** What is stored under a key: `at` = when the value was loaded from the store (ms). */
 export type RedisEntry<T> = { at: number; value: T };
 
+/**
+ * Per-call rules for one key, when they depend on the request (a stats range that has not ended
+ * yet). Each one left out keeps the cache's behaviour.
+ */
+export interface RedisCachePolicy<T> {
+  /** How long an entry loaded at `at` is fresh; default the cache's `freshMs`. */
+  freshMs?: (at: number) => number;
+  /** Whether a loaded value is written, given the `at` it would be stamped with; default true. */
+  keep?: (value: T, at: number) => boolean;
+}
+
 export interface RedisCache<T> {
   /**
    * A valid entry under `key` (fresh or only kept), or undefined: absent, bad, or an error.
@@ -150,6 +161,7 @@ export interface RedisCache<T> {
   read(
     key: string,
     isValid: (value: unknown) => value is T,
+    policy?: RedisCachePolicy<T>,
   ): Promise<(RedisEntry<T> & { fresh: boolean }) | undefined>;
   /** Stores `value` with the time it was loaded; never awaited by a request, never throws. */
   write(key: string, value: T, at?: number): void;
@@ -157,13 +169,14 @@ export interface RedisCache<T> {
    * A fresh value from Redis, else `load()`, whose result is then written. Load errors pass.
    * Before a load, `onNotFresh` gets what the read found: a valid but not fresh value, or
    * undefined (no entry, a bad one, or Redis skipped); a caller can fall back on it without a
-   * second GET.
+   * second GET. `policy` changes the freshness and whether the loaded value is written.
    */
   through(
     key: string,
     load: () => Promise<T>,
     isValid: (value: unknown) => value is T,
     onNotFresh?: (kept: T | undefined) => void,
+    policy?: RedisCachePolicy<T>,
   ): Promise<T>;
   /** Resolves once the writes started so far are done (tests and the close hook). */
   settled(): Promise<void>;
@@ -215,7 +228,11 @@ export function createRedisCache<T>(opts: {
     return { at, value };
   }
 
-  async function read(key: string, isValid: (value: unknown) => value is T) {
+  async function read(
+    key: string,
+    isValid: (value: unknown) => value is T,
+    policy?: RedisCachePolicy<T>,
+  ) {
     if (!opts.guard.allow(opts.client.status)) return undefined;
     let raw: string | null;
     try {
@@ -228,7 +245,8 @@ export function createRedisCache<T>(opts: {
     if (raw === null) return undefined;
     const entry = parse(raw, isValid);
     if (!entry) return undefined;
-    return { ...entry, fresh: now() - entry.at < opts.freshMs };
+    const freshMs = policy?.freshMs?.(entry.at) ?? opts.freshMs;
+    return { ...entry, fresh: now() - entry.at < freshMs };
   }
 
   function write(key: string, value: T, at: number = now()) {
@@ -263,12 +281,14 @@ export function createRedisCache<T>(opts: {
   return {
     read,
     write,
-    async through(key, load, isValid, onNotFresh) {
-      const entry = await read(key, isValid);
+    async through(key, load, isValid, onNotFresh, policy) {
+      const entry = await read(key, isValid, policy);
       if (entry?.fresh) return entry.value;
       onNotFresh?.(entry?.value);
       const value = await load();
-      write(key, value);
+      // One stamp for the decision and the entry: they cannot see two different times
+      const at = now();
+      if (policy?.keep?.(value, at) ?? true) write(key, value, at);
       return value;
     },
     async settled() {

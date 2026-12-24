@@ -209,8 +209,16 @@ without Redis; on MongoDB and ClickHouse Redis is not used (no read limit to sav
 - **Read-through.** A memory miss asks Redis (`GET`); a value loaded less than
   `REDIS_CACHE_FRESH_MS` ago (default 30 min, longer than the sleep) is served, else Tinybird is
   read and the value written back (`SET … PX`, not awaited by the request). The oldest number a
-  visitor can see is that freshness plus the memory cache time: 31 min for `/stats`, 35 min for
-  the summary.
+  visitor can see is that freshness plus the memory cache time: 31 min for a `/stats` range that
+  has ended, 35 min for the summary.
+- **Stats ranges not yet ended.** New events still fall into a range that has not ended yet
+  (its last day is today or later) or ended less than 60 s ago (`LATE_EVENT_MARGIN_MS`: late
+  flushes and one read). Rows loaded then are fresh for 5 min (`REDIS_OPEN_FRESH_MS`, or `REDIS_CACHE_FRESH_MS` if lower),
+  so the oldest number is 6 min, and two groupings of today disagree for at most that long.
+  Open or not is decided by when the rows were loaded, not by when they are asked: rows loaded
+  at 23:58 stay short-lived after midnight. An empty result of such a range is not written to
+  Redis (the first event may come any second), only kept in memory; an empty ended range is
+  written. The key's TTL stays `REDIS_CACHE_FRESH_MS`.
 - **Keys** `adtell:<NODE_ENV>:v1:tinybird:stats:<sha256 of the query>` (TTL = the freshness) and
   `…:summary:<UTC day>` (TTL 26 h). Each is stored as `{ at, value }`. Bump `v1`
   (`REDIS_VALUE_VERSION` in `src/modules/analytics/redis-values.ts`) by hand when the shape or the

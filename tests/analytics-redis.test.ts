@@ -4,7 +4,7 @@ import { createServer, type Socket } from "node:net";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import type { FastifyInstance } from "fastify";
 import { Redis } from "ioredis";
-import { statsRedisKey } from "../src/modules/analytics/redis-values.js";
+import { openFreshnessMs, statsRedisKey } from "../src/modules/analytics/redis-values.js";
 import {
   type AudienceSummary,
   parseStatsQuery,
@@ -32,6 +32,10 @@ const TINYBIRD_ENV = {
   REDIS_URL: REDIS_TEST_URL,
 };
 const FRESH_MS = 1_800_000;
+/** Freshness of a range not yet ended: the source constant, clamped by FRESH_MS. */
+const OPEN_FRESH_MS = openFreshnessMs(FRESH_MS);
+const MINUTE_MS = 60_000;
+const DAY_MS = 86_400_000;
 const SUMMARY_KEEP_MS = 26 * 60 * 60_000;
 const HTTP_OK = 200;
 const HTTP_UNAVAILABLE = 503;
@@ -75,6 +79,10 @@ async function close(app: FastifyInstance): Promise<void> {
 }
 
 const today = () => new Date().toISOString().slice(0, 10);
+const daysAgo = (days: number) => new Date(Date.now() - days * DAY_MS).toISOString().slice(0, 10);
+/** `day` shifted by `days` (UTC): a range built from one captured day, not from a second clock read. */
+const shiftDay = (day: string, days: number) =>
+  new Date(Date.parse(day) + days * DAY_MS).toISOString().slice(0, 10);
 const window = () => summaryWindow(new Date());
 // Written out, not built with redisNamespace: the test pins the key format (AC 3)
 const summaryKey = (day: string) => `adtell:test:v1:tinybird:summary:${day}`;
@@ -157,7 +165,10 @@ describe("analytics reads with the Redis cache", () => {
 
       const stored = await entry(summaryKey(today()));
       assert.deepEqual(stored?.value, first.json());
-      assert.ok(typeof stored?.at === "number" && stored.at <= Date.now());
+      assert.ok(
+        typeof stored?.at === "number" && stored.at <= Date.now(),
+        `stored at ${stored?.at} is a past time`,
+      );
       const ttl = await redis.pttl(summaryKey(today()));
       assert.ok(ttl > 0 && ttl <= SUMMARY_KEEP_MS, `PTTL ${ttl}`);
 
@@ -206,14 +217,55 @@ describe("analytics reads with the Redis cache", () => {
       assert.equal(sqlCalls, 0);
     });
 
-    test("an empty result is cached and served the same way", async () => {
-      const query = { limit: 7 };
+    test("an empty result of a range not yet ended is not written: app B reads again", async () => {
+      const day = today();
+      const query = { from: day, to: day, limit: 7 };
+      const a = await tinybirdApp();
+      assert.deepEqual((await getAs(a, statsUrl("stats", query))).json(), []);
+      assert.deepEqual((await getAs(a, statsUrl("stats", query))).json(), []);
+      assert.equal(sqlCalls, 1, "app A: the second ask is served from memory");
+      await close(a);
+      assert.equal(await entry(statsKey(query)), null, "no key for an empty open result");
+      const b = await tinybirdApp();
+      assert.deepEqual((await getAs(b, statsUrl("stats", query))).json(), []);
+      assert.equal(sqlCalls, 1, "app B asks Tinybird: the first event may have arrived");
+    });
+
+    test("an empty result of an ended range is written and served the same way", async () => {
+      const past = daysAgo(5);
+      const query = { from: past, to: past, limit: 7 };
       const a = await tinybirdApp();
       assert.deepEqual((await getAs(a, statsUrl("stats", query))).json(), []);
       await close(a);
+      assert.ok(await entry(statsKey(query)), "the key of a closed empty result is written");
       const b = await tinybirdApp();
       assert.deepEqual((await getAs(b, statsUrl("stats", query))).json(), []);
-      assert.equal(sqlCalls, 0);
+      assert.equal(sqlCalls, 0, "app B is served from Redis");
+    });
+
+    test("rows of a range not yet ended are written, then served for the open freshness", async () => {
+      const day = today();
+      sqlAnswer = rowsAnswer([{ day, count: 4 }]);
+      const query = { from: day, to: day, limit: 8 };
+      const a = await tinybirdApp();
+      const rowsA = (await getAs(a, statsUrl("stats", query))).json();
+      await close(a);
+      const stored = await entry(statsKey(query));
+      assert.deepEqual(stored?.value, rowsA, "open rows are written");
+      const ttl = await redis.pttl(statsKey(query));
+      assert.ok(ttl > 0 && ttl <= FRESH_MS, `PTTL ${ttl} stays REDIS_CACHE_FRESH_MS`);
+
+      const b = await tinybirdApp();
+      assert.deepEqual((await getAs(b, statsUrl("stats", query))).json(), rowsA);
+      assert.equal(sqlCalls, 0, "app B: young open entry served");
+      await close(b);
+
+      const at = Date.now() - OPEN_FRESH_MS - 1_000;
+      await redis.set(statsKey(query), JSON.stringify({ at, value: rowsA }));
+      sqlAnswer = rowsAnswer([{ day, count: 6 }]);
+      const c = await tinybirdApp();
+      assert.deepEqual((await getAs(c, statsUrl("stats", query))).json(), [{ day, count: 6 }]);
+      assert.equal(sqlCalls, 1, "app C: 1 s past the open freshness, read again");
     });
   });
 
@@ -235,6 +287,123 @@ describe("analytics reads with the Redis cache", () => {
       const b = await tinybirdApp();
       assert.deepEqual((await summary(b)).json(), summaryOf(50));
       assert.equal(sqlCalls, 0);
+    });
+  });
+
+  describe("stats freshness: open ranges short, ended ranges long", () => {
+    const seeded = (day: string, count: number) => [{ day, count }];
+    async function seed(query: Record<string, string | number>, at: number, day: string) {
+      await redis.set(statsKey(query), JSON.stringify({ at, value: seeded(day, 5) }));
+    }
+    /** Today, read once per test: the seed, the key and the URL use the same day. */
+    let day = today();
+    beforeEach(() => {
+      day = today();
+    });
+    const open = (query: Record<string, string | number>) => ({ from: day, to: day, ...query });
+
+    for (const [label, firstDay] of [
+      ["from=to=today", (last: string) => last],
+      ["a 7-day range ending today", (last: string) => shiftDay(last, -6)],
+    ] as const) {
+      test(`${label}: an entry past the open freshness is loaded again and overwritten`, async () => {
+        const query = { from: firstDay(day), to: day, limit: 11 };
+        const at = Date.now() - OPEN_FRESH_MS - MINUTE_MS;
+        await seed(query, at, day);
+        sqlAnswer = rowsAnswer(seeded(day, 9));
+        const app = await tinybirdApp();
+        const res = await getAs(app, statsUrl("stats", query));
+        assert.deepEqual(res.json(), seeded(day, 9), "the store's rows, not the old entry");
+        assert.equal(sqlCalls, 1, "one Tinybird read");
+        await close(app);
+        const stored = await entry(statsKey(query));
+        assert.ok((stored?.at ?? 0) > at, `the key is re-stamped: ${stored?.at} > ${at}`);
+        assert.deepEqual(stored?.value, seeded(day, 9), "the key holds the new rows");
+      });
+    }
+
+    test("an open entry 5 s inside the open freshness is served without a read", async () => {
+      const query = open({ limit: 12 });
+      await seed(query, Date.now() - OPEN_FRESH_MS + 5_000, day);
+      const app = await tinybirdApp();
+      assert.deepEqual((await getAs(app, statsUrl("stats", query))).json(), seeded(day, 5));
+      assert.equal(sqlCalls, 0);
+    });
+
+    test("an ended range keeps the long freshness: 10 min served, 31 min read again", async () => {
+      const past = daysAgo(5);
+      const query = { from: past, to: past, limit: 13 };
+      sqlAnswer = rowsAnswer(seeded(past, 9));
+      await seed(query, Date.now() - 10 * MINUTE_MS, past);
+      const a = await tinybirdApp();
+      assert.deepEqual((await getAs(a, statsUrl("stats", query))).json(), seeded(past, 5));
+      assert.equal(sqlCalls, 0, "10 min old, inside 30 min: served");
+      await close(a);
+
+      await seed(query, Date.now() - FRESH_MS - MINUTE_MS, past);
+      const b = await tinybirdApp();
+      assert.deepEqual((await getAs(b, statsUrl("stats", query))).json(), seeded(past, 9));
+      assert.equal(sqlCalls, 1, "31 min old: read again");
+    });
+
+    test("REDIS_CACHE_FRESH_MS below 5 min clamps the open freshness", async () => {
+      const shortFreshMs = MINUTE_MS;
+      const query = open({ limit: 17 });
+      sqlAnswer = rowsAnswer(seeded(day, 9));
+      await seed(query, Date.now() - shortFreshMs / 2, day);
+      const a = await tinybirdApp({ REDIS_CACHE_FRESH_MS: String(shortFreshMs) });
+      assert.deepEqual((await getAs(a, statsUrl("stats", query))).json(), seeded(day, 5));
+      assert.equal(sqlCalls, 0, "30 s old at a 60 s freshness: served");
+      await close(a);
+
+      await seed(query, Date.now() - shortFreshMs - 30_000, day);
+      const b = await tinybirdApp({ REDIS_CACHE_FRESH_MS: String(shortFreshMs) });
+      assert.deepEqual((await getAs(b, statsUrl("stats", query))).json(), seeded(day, 9));
+      assert.equal(sqlCalls, 1, "90 s old: past the clamped freshness, read again");
+    });
+
+    test("/stats/export follows the same policy: an old open entry is read again", async () => {
+      const query = open({ limit: 14 });
+      await seed(query, Date.now() - OPEN_FRESH_MS - MINUTE_MS, day);
+      sqlAnswer = rowsAnswer(seeded(day, 9));
+      const app = await tinybirdApp();
+      const csv = await getAs(app, statsUrl("stats/export", query));
+      assert.equal(csv.statusCode, HTTP_OK);
+      assert.equal(csv.body, `\ufeffday,count\r\n${day},9`, "the store's rows in the CSV");
+      assert.equal(sqlCalls, 1);
+    });
+
+    test("an open entry stamped 4 s ahead (another instance's clock) is served", async () => {
+      const query = open({ limit: 15 });
+      await seed(query, Date.now() + 4_000, day);
+      const app = await tinybirdApp();
+      assert.deepEqual((await getAs(app, statsUrl("stats", query))).json(), seeded(day, 5));
+      assert.equal(sqlCalls, 0, "inside REDIS_MAX_CLOCK_SKEW_MS: valid and fresh");
+    });
+
+    test("a stale open entry and a failed read: 503, the entry is not overwritten", async () => {
+      const query = open({ limit: 16 });
+      const at = Date.now() - OPEN_FRESH_MS - MINUTE_MS;
+      await seed(query, at, day);
+      sqlAnswer = OUTAGE;
+      const app = await tinybirdApp();
+      assert.equal(
+        (await getAs(app, statsUrl("stats", query))).statusCode,
+        HTTP_UNAVAILABLE,
+        "stats have no stale fallback",
+      );
+      await close(app);
+      assert.equal((await entry(statsKey(query)))?.at, at, "the old entry stays as it was");
+    });
+
+    test("/summary for today keeps the long freshness: a 10 min entry is served", async () => {
+      await redis.set(
+        summaryKey(day),
+        JSON.stringify({ at: Date.now() - 10 * MINUTE_MS, value: summaryOf(50) }),
+      );
+      const app = await tinybirdApp();
+      assert.deepEqual((await summary(app)).json(), summaryOf(50));
+      assert.equal(sqlCalls, 0, "the summary gets no open policy");
     });
   });
 
