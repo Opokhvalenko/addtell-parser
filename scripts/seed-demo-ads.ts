@@ -1,7 +1,9 @@
 /**
- * Publishes the demo line items every visitor sees: one HTML ad per common slot size, owned by
- * the operator account (the first email in PUBLIC_AD_OWNER_EMAILS). Safe to run again: an
- * existing demo item is updated, not duplicated.
+ * Publishes the house ads (`house-ads.ts`): one HTML ad per slot size, shown in every slot no
+ * pricier (or equally priced newer) line item of our ad server takes; the site always picks our
+ * bid over Prebid's. Owned by the operator account (the first email in PUBLIC_AD_OWNER_EMAILS).
+ * Safe to run again: every existing item of that name is updated in place, not duplicated, so a
+ * new creative reaches prod by running this once more.
  *
  *   npm run seed:demo-ads              local database only
  *   npm run seed:demo-ads -- --yes     any other host (production): asks for nothing else
@@ -11,29 +13,13 @@ import { PrismaClient } from "@prisma/client";
 import { hash } from "argon2";
 import { assertDemoIsNotOperator, publicOwnerEmails } from "../src/config/accounts.js";
 import { sanitizeCreativeHtml } from "../src/modules/adserver/creative.js";
+import { HOUSE_AD_CPM, HOUSE_AD_SIZES, houseAdHtml } from "../src/modules/adserver/house-ads.js";
+import { firstSize } from "../src/modules/adserver/service/create.js";
 import { assertWritableDatabase, failWith } from "./lib/database-target.js";
 
-const DEMO_CPM = 1;
 const NAME_PREFIX = "AdTell demo";
-
-const DEMO_SIZES = [
-  { w: 300, h: 250, color: "#1f6f50" },
-  { w: 728, h: 90, color: "#24507a" },
-  { w: 970, h: 90, color: "#5b3f8c" },
-  { w: 320, h: 50, color: "#8a4b16" },
-  { w: 300, h: 600, color: "#7a2440" },
-] as const;
-
-function demoHtml(w: number, h: number, color: string): string {
-  const size = `${w}x${h}`;
-  return [
-    `<div style="width:${w}px;height:${h}px;box-sizing:border-box;padding:8px;background:${color};`,
-    "color:#fff;font-family:Arial,sans-serif;display:flex;flex-direction:column;",
-    'justify-content:center;align-items:center;text-align:center;overflow:hidden">',
-    `<strong>AdTell demo ad</strong><small>${size} · create your own after signing in</small>`,
-    "</div>",
-  ].join("");
-}
+/** The line item name of one size: the key the seed updates by. */
+const itemName = (size: string): string => `${NAME_PREFIX} ${size}`;
 
 const SCRIPT = "seed-demo-ads";
 // A declaration, not an arrow: TypeScript narrows only after calls to declared `never` functions
@@ -68,28 +54,32 @@ async function main(): Promise<void> {
         select: { id: true },
       }));
 
-    for (const { w, h, color } of DEMO_SIZES) {
-      const size = `${w}x${h}`;
-      const name = `${NAME_PREFIX} ${size}`;
-      const html = sanitizeCreativeHtml(demoHtml(w, h, color));
-      const existing = await prisma.lineItem.findFirst({
+    for (const size of HOUSE_AD_SIZES) {
+      const { w, h } = firstSize([size]);
+      const name = itemName(size);
+      const html = sanitizeCreativeHtml(houseAdHtml(size));
+      // Every item of that name: /api/bid serves the newest of equal CPM, so none may keep old copy
+      const existing = await prisma.lineItem.findMany({
         where: { ownerId: owner.id, name },
         select: { id: true, creativeId: true },
       });
-      if (existing) {
-        await prisma.creative.update({ where: { id: existing.creativeId }, data: { html } });
+      for (const item of existing) {
+        await prisma.creative.update({ where: { id: item.creativeId }, data: { html } });
         await prisma.lineItem.update({
-          where: { id: existing.id },
+          where: { id: item.id },
           data: {
             sizes: [size],
             adType: "banner",
+            // An item created by hand under this name may carry targeting or a cap
+            geo: [],
+            frequencyPerDay: null,
             active: true,
-            minCpm: DEMO_CPM,
-            maxCpm: DEMO_CPM,
+            minCpm: HOUSE_AD_CPM,
+            maxCpm: HOUSE_AD_CPM,
           },
         });
-        continue;
       }
+      if (existing.length > 0) continue;
       const creative = await prisma.creative.create({
         data: {
           ownerId: owner.id,
@@ -109,18 +99,20 @@ async function main(): Promise<void> {
           sizes: [size],
           adType: "banner",
           geo: [],
-          minCpm: DEMO_CPM,
-          maxCpm: DEMO_CPM,
+          minCpm: HOUSE_AD_CPM,
+          maxCpm: HOUSE_AD_CPM,
           creativeId: creative.id,
           active: true,
         },
       });
     }
 
+    // Only the names this seed owns; a duplicated name counts once per item
+    const names = HOUSE_AD_SIZES.map(itemName);
     const count = await prisma.lineItem.count({
-      where: { ownerId: owner.id, name: { startsWith: NAME_PREFIX }, active: true },
+      where: { ownerId: owner.id, name: { in: names }, active: true },
     });
-    process.stdout.write(`seed-demo-ads: ${count} demo line items are published\n`);
+    process.stdout.write(`seed-demo-ads: ${count} house ad line items are published\n`);
   } finally {
     await prisma.$disconnect();
   }

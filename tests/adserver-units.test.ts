@@ -1,10 +1,11 @@
 import { strict as assert } from "node:assert";
 import { describe, test } from "node:test";
 import { Type } from "@sinclair/typebox";
-import { type DemoAd, demoAdBody, demoAdHtml } from "../src/modules/adserver/demo-ads.js";
+import { DEMO_ADS, type DemoAd, demoAdBody, demoAdHtml } from "../src/modules/adserver/demo-ads.js";
 import { filterGeo } from "../src/modules/adserver/pipeline/filters/geo.js";
 import { slotSizeKey } from "../src/modules/adserver/routes.js";
 import { assertMatches, formNumber, normalizeGeo } from "../src/modules/adserver/utils/validate.js";
+import { DEMO_AD_HTML } from "./fixtures/demo-ads-html.js";
 
 /** A fixed ad, so later copy or colour edits of `DEMO_ADS` do not touch these strings. */
 const PIN_AD: DemoAd = {
@@ -60,6 +61,18 @@ describe("demoAdHtml", () => {
   for (const [size, expected] of cases) {
     test(`${size}: layout, headline size and tagline`, () => {
       assert.equal(demoAdHtml({ ...PIN_AD, size }), expected);
+    });
+  }
+});
+
+describe("demoAdHtml of the demo set", () => {
+  // The restore matches stored html: a changed byte deletes and recreates every set ad once
+  test("the fixtures cover every entry of the set", () => {
+    assert.deepEqual(Object.keys(DEMO_AD_HTML).sort(), DEMO_ADS.map((ad) => ad.name).sort());
+  });
+  for (const ad of DEMO_ADS) {
+    test(`${ad.name}: byte for byte as before the shared slot layout`, () => {
+      assert.equal(demoAdHtml(ad), DEMO_AD_HTML[ad.name]);
     });
   }
 });

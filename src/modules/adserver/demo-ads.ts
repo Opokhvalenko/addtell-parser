@@ -1,10 +1,10 @@
 import type { FastifyBaseLogger, FastifyInstance } from "fastify";
-import { escapeHtml } from "../../utils/escape-html.js";
 import { withTimeout } from "../../utils/with-timeout.js";
 import { sanitizeCreativeHtml } from "./creative.js";
 import type { LineItemBody } from "./schemas.js";
-import { createLineItem, firstSize } from "./service/create.js";
+import { createLineItem } from "./service/create.js";
 import { deleteOwnLineItem } from "./service/manage.js";
+import { type HexColor, slotCreativeHtml } from "./slot-creative.js";
 import { normalizeGeo, normalizeSizes } from "./utils/validate.js";
 
 /**
@@ -23,15 +23,14 @@ export type DemoAd = {
   headline: string;
   tagline: string;
   cta: string;
-  /** `#rrggbb`: put into a style attribute as is. */
-  background: `#${string}`;
-  accent: `#${string}`;
+  background: HexColor;
+  accent: HexColor;
 };
 
 /**
  * Table order is the order «My ads» shows (newest first): created from the last entry to the
- * first. One active ad per slot size of the site, each above the operator's 1.00 CPM, so a demo
- * session sees them win. Only the paused ad has a frequency cap: every bid of a capped ad counts
+ * first. One active ad per slot size of the site, each above the operator's house ad CPM
+ * (`HOUSE_AD_CPM`), so a demo session sees them win. Only the paused ad has a frequency cap: every bid of a capped ad counts
  * as an impression, and a cap on an active ad would hide it after a few page loads.
  */
 export const DEMO_ADS: readonly DemoAd[] = [
@@ -114,50 +113,22 @@ export const DEMO_RESTORE_TIMEOUT_MS = 5_000;
  */
 const UNUSED_CREATIVE_GRACE_MS = 60_000;
 
-/** Wide, short slots get one line; the rest stack headline, tagline and button. */
-const ONE_LINE_MAX_HEIGHT = 90;
-/** Below this height (the 50 px phone banner) there is room for the name and the button only. */
-const TAGLINE_MIN_HEIGHT = 45;
-const HEADLINE_FONT_PX = { oneLine: 16, stacked: 20 } as const;
-const TAGLINE_FONT_PX = 13;
-
-/** The flex rules and headline size for a slot of this height. */
-function layoutOf(height: number): { flex: string; headlinePx: number } {
-  if (height <= ONE_LINE_MAX_HEIGHT) {
-    return {
-      flex: "flex-direction:row;justify-content:space-between;gap:12px;padding:0 16px",
-      headlinePx: HEADLINE_FONT_PX.oneLine,
-    };
-  }
-  return {
-    flex: "flex-direction:column;justify-content:center;gap:10px;padding:16px",
-    headlinePx: HEADLINE_FONT_PX.stacked,
-  };
-}
-
-/** The tagline span, or nothing when the slot is too short for it. */
-function taglineHtml(ad: DemoAd, height: number): string {
-  if (height <= TAGLINE_MIN_HEIGHT) return "";
-  return `<span style="font-size:${TAGLINE_FONT_PX}px">${escapeHtml(ad.tagline)}</span>`;
-}
+/** The tagline colour of every set ad; the headline takes the ad's accent. */
+const DEMO_TEXT: HexColor = "#ffffff";
+/** The button is filled with the accent, with dark bold text. */
+const DEMO_BUTTON_TEXT: HexColor = "#1a1a1a";
 
 export function demoAdHtml(ad: DemoAd): string {
-  const { w, h } = firstSize([ad.size]);
-  const layout = layoutOf(h);
-  const box = [
-    `width:${w}px;height:${h}px;box-sizing:border-box;overflow:hidden`,
-    `background:${ad.background};color:#ffffff;font-family:Arial,sans-serif`,
-    "display:flex;align-items:center;text-align:center",
-    layout.flex,
-  ].join(";");
-  const button = `background:${ad.accent};color:#1a1a1a;padding:6px 12px;border-radius:4px;white-space:nowrap;font-weight:bold`;
-  return [
-    `<div style="${box}">`,
-    `<strong style="color:${ad.accent};font-size:${layout.headlinePx}px">${escapeHtml(ad.headline)}</strong>`,
-    taglineHtml(ad, h),
-    `<span style="${button}">${escapeHtml(ad.cta)}</span>`,
-    "</div>",
-  ].join("");
+  return slotCreativeHtml({
+    size: ad.size,
+    background: ad.background,
+    text: DEMO_TEXT,
+    headline: ad.headline,
+    headlineColor: ad.accent,
+    tagline: ad.tagline,
+    label: ad.cta,
+    labelStyle: `background:${ad.accent};color:${DEMO_BUTTON_TEXT};padding:6px 12px;border-radius:4px;white-space:nowrap;font-weight:bold`,
+  });
 }
 
 /** The entry as the create form would send it; a test checks it against the route schema. */

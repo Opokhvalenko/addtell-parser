@@ -1,0 +1,16 @@
+/**
+ * `demoAdHtml` of every `DEMO_ADS` entry, captured on main 8b02453 before the shared slot
+ * layout: the refactor must not change a byte, or every demo sign-in rewrites the set.
+ */
+export const DEMO_AD_HTML: Readonly<Record<string, string>> = {
+  "Fernhill Coffee — winter blend":
+    '<div style="width:300px;height:250px;box-sizing:border-box;overflow:hidden;background:#3b2a20;color:#ffffff;font-family:Arial,sans-serif;display:flex;align-items:center;text-align:center;flex-direction:column;justify-content:center;gap:10px;padding:16px"><strong style="color:#f2c48d;font-size:20px">Fernhill Coffee</strong><span style="font-size:13px">Winter blend: cocoa, orange peel and a slow finish</span><span style="background:#f2c48d;color:#1a1a1a;padding:6px 12px;border-radius:4px;white-space:nowrap;font-weight:bold">Order a bag</span></div>',
+  "Velo Lane Bikes — city commuter":
+    '<div style="width:728px;height:90px;box-sizing:border-box;overflow:hidden;background:#123b4a;color:#ffffff;font-family:Arial,sans-serif;display:flex;align-items:center;text-align:center;flex-direction:row;justify-content:space-between;gap:12px;padding:0 16px"><strong style="color:#7fd6c2;font-size:16px">Velo Lane Bikes</strong><span style="font-size:13px">The city commuter: 11 kg, belt drive, lights built in</span><span style="background:#7fd6c2;color:#1a1a1a;padding:6px 12px;border-radius:4px;white-space:nowrap;font-weight:bold">Book a test ride</span></div>',
+  "Paperback Corner — weekend sale":
+    '<div style="width:970px;height:90px;box-sizing:border-box;overflow:hidden;background:#4a1f2e;color:#ffffff;font-family:Arial,sans-serif;display:flex;align-items:center;text-align:center;flex-direction:row;justify-content:space-between;gap:12px;padding:0 16px"><strong style="color:#ffd27a;font-size:16px">Paperback Corner</strong><span style="font-size:13px">Weekend sale: second book half price, Friday to Sunday</span><span style="background:#ffd27a;color:#1a1a1a;padding:6px 12px;border-radius:4px;white-space:nowrap;font-weight:bold">Browse the shelves</span></div>',
+  "Saltway Travel — last-minute trips":
+    '<div style="width:320px;height:50px;box-sizing:border-box;overflow:hidden;background:#0f3d66;color:#ffffff;font-family:Arial,sans-serif;display:flex;align-items:center;text-align:center;flex-direction:row;justify-content:space-between;gap:12px;padding:0 16px"><strong style="color:#ffe08a;font-size:16px">Saltway Travel</strong><span style="font-size:13px">Last-minute trips from 89 EUR</span><span style="background:#ffe08a;color:#1a1a1a;padding:6px 12px;border-radius:4px;white-space:nowrap;font-weight:bold">See trips</span></div>',
+  "Kettle & Oak Fitness — new year plan":
+    '<div style="width:300px;height:250px;box-sizing:border-box;overflow:hidden;background:#22302a;color:#ffffff;font-family:Arial,sans-serif;display:flex;align-items:center;text-align:center;flex-direction:column;justify-content:center;gap:10px;padding:16px"><strong style="color:#c6e377;font-size:20px">Kettle &amp; Oak Fitness</strong><span style="font-size:13px">New year plan: 12 weeks, 3 sessions a week, coach included</span><span style="background:#c6e377;color:#1a1a1a;padding:6px 12px;border-radius:4px;white-space:nowrap;font-weight:bold">Start in January</span></div>',
+};
