@@ -8,6 +8,8 @@ const EMAIL = "Owner@Example.com";
 const PASSWORD = "correct-horse-1";
 const GRACE_EXPIRED_MS = 60_000;
 const PARALLEL_REFRESHES = 5;
+const REGULAR_ACCESS_SECONDS = 900;
+const REGULAR_REFRESH_SECONDS = 604_800;
 
 let app: FastifyInstance;
 
@@ -68,6 +70,14 @@ describe("auth session", () => {
     assert.ok(access?.httpOnly && access.sameSite === "Lax" && access.path === "/");
     assert.ok(refreshCookie?.httpOnly && refreshCookie.sameSite === "Lax");
     assert.equal(refreshCookie.path, "/api/auth");
+
+    // Regular lifetimes, pinned: 15 min access (cookie = JWT), 7 days refresh
+    assert.equal(access.maxAge, REGULAR_ACCESS_SECONDS, "access cookie Max-Age");
+    const jwt = app.unsignCookie(access.value).value ?? "";
+    const payload = app.jwt.decode<{ exp: number; iat: number }>(jwt);
+    assert.ok(payload, "access token decodes");
+    assert.equal(payload.exp - payload.iat, REGULAR_ACCESS_SECONDS, "JWT lifetime");
+    assert.equal(refreshCookie.maxAge, REGULAR_REFRESH_SECONDS, "refresh cookie Max-Age");
   });
 
   test("e-mail is case-insensitive for login and registration", async () => {
