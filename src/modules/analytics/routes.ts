@@ -8,6 +8,7 @@ import {
 import { type LimitHook, limitOrThrow } from "../../plugins/rate-limit.plugin.js";
 import { analyticsEventTtl, ensureTtlIndex } from "../../utils/mongo-ttl.js";
 import { createRedisCache, createRedisGuard } from "../../utils/redis-cache.js";
+import { createWriteBudget } from "../../utils/write-budget.js";
 import { exportColumns, exportFileName, statsToCsv } from "./csv.js";
 import { createLoadCache } from "./load-cache.js";
 import { createReadBudget, type ReadBudget, ReadBudgetExceededError } from "./read-budget.js";
@@ -34,7 +35,6 @@ import type { SummaryWindow } from "./service.js";
 import {
   type AudienceSummary,
   createDropLog,
-  createIngestBudget,
   createReporter,
   createSummaryCache,
   InvalidStatsQueryError,
@@ -171,7 +171,7 @@ export default fp(
     if (readBudget) app.decorate("analyticsReadBudget", readBudget);
     app.addHook("onClose", async () => reporter.flush());
     const recordDropped = createDropLog(app);
-    const budget = createIngestBudget({
+    const budget = createWriteBudget({
       perMinute: app.config.ANALYTICS_GLOBAL_EVENTS_PER_MINUTE,
       maxStored: app.config.ANALYTICS_MAX_STORED_EVENTS,
       countStored: store.countStored?.bind(store),

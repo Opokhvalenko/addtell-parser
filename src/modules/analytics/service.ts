@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
+import { createThrottledCountLog, type Schedule } from "../../utils/throttled-log.js";
 import { LONE_SURROGATE } from "../../utils/unicode.js";
-import { withTimeout } from "../../utils/with-timeout.js";
+import type { BudgetSkipReason } from "../../utils/write-budget.js";
 import { createLoadCache } from "./load-cache.js";
 import { ReadBudgetExceededError } from "./read-budget.js";
 import {
@@ -88,145 +89,25 @@ export function toRow(e: IncomingEvent, now = new Date()): AnalyticsRow {
   };
 }
 
-export type DropReason = "unknown_event" | "rate" | "stored_cap" | "buffer" | "write_failed";
+export type DropReason = "unknown_event" | BudgetSkipReason | "buffer" | "write_failed";
 
-const MINUTE_MS = 60_000;
-/** How often the stored-row count is read again. */
-export const STORED_COUNT_REFRESH_MS = 60_000;
-/** A count that takes longer fails: a stalled query must not hold requests or stop refreshes. */
-export const STORED_COUNT_TIMEOUT_MS = 5_000;
-
-export type IngestBudget = {
-  /** How many of `n` events may be stored now; the rest are dropped for `reason`. */
-  take(n: number): Promise<{ accepted: number; dropped: number; reason?: DropReason }>;
-};
-
-/**
- * The ingest budget across all clients. Two bounds, either one is enough to stop a flood:
- * - `perMinute` events in a fixed one-minute window (in memory: bounds bursts);
- * - `maxStored` rows in the store, read from the store itself, so it also holds after a restart.
- *   The first call waits for the first count; later calls use the last one (plus what was
- *   accepted since) and refresh it in the background at most every `refreshMs`. Until a count
- *   is known, or when it failed or took over `countTimeoutMs`, nothing is stored: the bound is
- *   never assumed to be fine. A count does not see rows still in the reporter buffer, so the
- *   store can pass the cap by at most that buffer (`MAX_BUFFERED_EVENTS`).
- */
-export function createIngestBudget(opts: {
-  perMinute: number;
-  maxStored: number;
-  countStored?: (() => Promise<number>) | undefined;
-  onCountError?: (err: unknown) => void;
-  refreshMs?: number;
-  countTimeoutMs?: number;
-  now?: () => number;
-}): IngestBudget {
-  const now = opts.now ?? Date.now;
-  const refreshMs = opts.refreshMs ?? STORED_COUNT_REFRESH_MS;
-  const countTimeoutMs = opts.countTimeoutMs ?? STORED_COUNT_TIMEOUT_MS;
-  const countStored = opts.countStored;
-  let windowStart = Number.NEGATIVE_INFINITY;
-  let usedInWindow = 0;
-  /** Rows in the store as last counted, plus those accepted since; null = unknown or failed. */
-  let stored: number | null = null;
-  let countedAt = Number.NEGATIVE_INFINITY;
-  let counting: Promise<void> | null = null;
-  /** The first count: every call waits for it, also those that arrive while it runs. */
-  let firstCount: Promise<void> | null = null;
-
-  function refresh(counter: () => Promise<number>): Promise<void> {
-    if (!counting) {
-      countedAt = now();
-      // Through a promise, so a count that throws at once is a failed count too
-      counting = withTimeout(Promise.resolve().then(counter), countTimeoutMs)
-        .then(
-          (n) => {
-            stored = n;
-          },
-          (err: unknown) => {
-            stored = null;
-            opts.onCountError?.(err);
-          },
-        )
-        .finally(() => {
-          counting = null;
-        });
-    }
-    return counting;
-  }
-
-  return {
-    async take(n) {
-      let capRoom = Number.POSITIVE_INFINITY;
-      if (countStored) {
-        firstCount ??= refresh(countStored);
-        await firstCount;
-        if (now() - countedAt >= refreshMs) void refresh(countStored);
-        capRoom = stored === null ? 0 : Math.max(0, opts.maxStored - stored);
-      }
-
-      const t = now();
-      if (t - windowStart >= MINUTE_MS) {
-        windowStart = t;
-        usedInWindow = 0;
-      }
-      const rateRoom = Math.max(0, opts.perMinute - usedInWindow);
-
-      const accepted = Math.min(n, rateRoom, capRoom);
-      usedInWindow += accepted;
-      if (stored !== null) stored += accepted;
-      const dropped = n - accepted;
-      if (dropped === 0) return { accepted, dropped };
-      return { accepted, dropped, reason: capRoom < rateRoom ? "stored_cap" : "rate" };
-    },
-  };
-}
-
-type Schedule = (fn: () => void, ms: number) => void;
-const scheduleUnref: Schedule = (fn, ms) => {
-  setTimeout(fn, ms).unref();
-};
-
-/**
- * Counts dropped events in the metric at once, and logs them at most once a minute (a flood
- * must not turn into a flood of log lines). Drops held back in a minute are logged when it ends.
- */
+/** Counts dropped events in the metric at once, and logs them at most once a minute. */
 export function createDropLog(
   app: FastifyInstance,
   now: () => number = Date.now,
-  schedule: Schedule = scheduleUnref,
+  schedule?: Schedule,
 ) {
-  let pending: Partial<Record<DropReason, number>> = {};
-  let loggedAt = Number.NEGATIVE_INFINITY;
-  let timerSet = false;
-
-  const untilNextLine = () => loggedAt + MINUTE_MS - now();
-
-  function log() {
-    loggedAt = now();
-    app.log.warn({ dropped: pending }, "analytics events dropped");
-    pending = {};
-  }
-
-  function setTimer() {
-    timerSet = true;
-    // Never longer than a minute, even if the wall clock was set back
-    schedule(onTimer, Math.min(untilNextLine(), MINUTE_MS));
-  }
-
-  // A timer may fire after a line was already written in the meantime: it then waits again
-  function onTimer() {
-    timerSet = false;
-    if (Object.keys(pending).length === 0) return;
-    if (untilNextLine() <= 0) log();
-    else setTimer();
-  }
-
+  const log = createThrottledCountLog<DropReason>({
+    log: app.log,
+    message: "analytics events dropped",
+    field: "dropped",
+    now,
+    schedule,
+  });
   return function record(reason: DropReason, n: number) {
     if (n <= 0) return;
     app.metrics?.droppedCounter.inc({ reason }, n);
-    pending[reason] = (pending[reason] ?? 0) + n;
-    if (untilNextLine() <= 0) log();
-    else if (!timerSet) setTimer();
+    log(reason, n);
   };
 }
 

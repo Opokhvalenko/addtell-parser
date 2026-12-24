@@ -25,6 +25,7 @@ declare module "fastify" {
       register: Registry;
       ingestCounter: Counter<string>;
       droppedCounter: Counter<string>;
+      impressionSkipCounter: Counter<string>;
     };
     prisma: PrismaClient;
     feedRefresher: FeedRefresher;

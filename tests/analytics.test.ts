@@ -148,7 +148,7 @@ describe("analytics", () => {
 
     for (const [collection, field, seconds] of [
       ["AnalyticsEvent", "ts", RETENTION_SECONDS],
-      // Impressions are written by every anonymous /api/bid; only the frequency window is read
+      // Only a bid of a capped line item stores an impression; only the frequency window is read
       ["Impression", "at", FREQUENCY_WINDOW_SECONDS],
     ] as const) {
       test(`${collection} documents expire: a TTL index on ${field}`, async () => {

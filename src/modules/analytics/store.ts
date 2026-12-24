@@ -1,6 +1,7 @@
 import type { ClickHouseClient } from "@clickhouse/client";
 import type { Prisma } from "@prisma/client";
 import type { FastifyInstance } from "fastify";
+import { countCollection } from "../../utils/mongo-count.js";
 import { ANALYTICS_EVENT_COLLECTION } from "../../utils/mongo-ttl.js";
 import { type ReadBudget, ReadBudgetExceededError, type ReadShare } from "./read-budget.js";
 import type { StatRow } from "./types.js";
@@ -57,10 +58,7 @@ export function mongoStore(app: FastifyInstance): AnalyticsStore {
       await app.prisma.analyticsEvent.createMany({ data: rows });
     },
     // `count` without a query reads the collection metadata: no scan, cheap on every refresh
-    async countStored() {
-      const res = await app.prisma.$runCommandRaw({ count: ANALYTICS_EVENT_COLLECTION });
-      return parseCountResult(res);
-    },
+    countStored: () => countCollection(app.prisma, ANALYTICS_EVENT_COLLECTION),
     async stats(q) {
       const isWin: Prisma.InputJsonValue = { $in: ["$event", [...WIN_EVENTS]] };
       const groupFields: Record<GroupKey, Prisma.InputJsonValue> = {
@@ -360,20 +358,6 @@ function isCount(value: unknown): value is number {
 function toClickHouseRow(row: AnalyticsRow) {
   return { ...row, ts: toClickHouseDateTime(row.ts) };
 }
-
-/**
- * The `n` of a `count` command answer. The driver gives extended JSON, so a 64-bit count may come
- * as `{ $numberLong: "…" }`. Anything that is not a whole number ≥ 0 is an error, never a count.
- */
-export function parseCountResult(res: unknown): number {
-  const n = prop(res, "n");
-  const wrapped = prop(n, "$numberLong") ?? prop(n, "$numberInt");
-  const value = typeof wrapped === "string" && DIGITS.test(wrapped) ? Number(wrapped) : n;
-  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return value;
-  throw new Error("analytics: unexpected answer to the count command");
-}
-
-const DIGITS = /^\d+$/;
 
 function prop(value: unknown, key: string): unknown {
   return value !== null && typeof value === "object"

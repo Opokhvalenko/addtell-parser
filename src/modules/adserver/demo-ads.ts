@@ -31,8 +31,8 @@ export type DemoAd = {
 /**
  * Table order is the order «My ads» shows (newest first): created from the last entry to the
  * first. One active ad per slot size of the site, each above the operator's 1.00 CPM, so a demo
- * session sees them win. Only the paused ad has a frequency cap: every bid counts as an
- * impression, and a cap on an active ad would hide it after a few page loads.
+ * session sees them win. Only the paused ad has a frequency cap: every bid of a capped ad counts
+ * as an impression, and a cap on an active ad would hide it after a few page loads.
  */
 export const DEMO_ADS: readonly DemoAd[] = [
   {

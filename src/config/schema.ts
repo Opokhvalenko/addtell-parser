@@ -123,6 +123,12 @@ export const EnvSchema = {
     // Impressions older than this are deleted (TTL index); 0 would delete them after 1 s and turn
     // the frequency cap off
     FREQUENCY_WINDOW_HOURS: { type: "integer", minimum: 1, maximum: 8760, default: 24 },
+    // Only a bid of a line item with a frequency cap stores an impression. Across all visitors:
+    // stored per minute, beyond it the ad is served without one
+    IMPRESSION_GLOBAL_PER_MINUTE: { type: "integer", minimum: 1, maximum: 100000, default: 600 },
+    // No new impression while the collection holds this many. ≈ 248 B a row with its indexes:
+    // 200 000 ≈ 50 MB, the maximum ≈ 74 MB, next to the analytics cap within the 512 MB quota
+    IMPRESSION_MAX_STORED: { type: "integer", minimum: 1, maximum: 300000, default: 200000 },
     RATE_LIMIT_MAX: { type: "integer", minimum: 1 },
     RATE_LIMIT_WINDOW: { type: "string" },
     AUTH_RATE_LIMIT_MAX: { type: "integer", minimum: 1 },

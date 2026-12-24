@@ -10,6 +10,7 @@ declare module "fastify" {
       register: client.Registry;
       ingestCounter: client.Counter<string>;
       droppedCounter: client.Counter<string>;
+      impressionSkipCounter: client.Counter<string>;
     };
   }
 }
@@ -51,6 +52,12 @@ export default fp(
       registers: [register],
       labelNames: ["reason"],
     });
+    const impressionSkipCounter = new client.Counter({
+      name: "adserver_impressions_skipped_total",
+      help: "Impressions of capped line items served but not stored, by reason",
+      registers: [register],
+      labelNames: ["reason"],
+    });
     const requestDuration = new client.Histogram({
       name: "http_request_duration_seconds",
       help: "HTTP request duration by route pattern",
@@ -70,7 +77,7 @@ export default fp(
         for (const share of READ_SHARES) this.set({ share }, budget.used(share));
       },
     });
-    app.decorate("metrics", { register, ingestCounter, droppedCounter });
+    app.decorate("metrics", { register, ingestCounter, droppedCounter, impressionSkipCounter });
 
     app.addHook("onResponse", async (req, reply) => {
       const route = routeLabel(req);
