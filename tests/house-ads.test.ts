@@ -1,0 +1,98 @@
+import { strict as assert } from "node:assert";
+import { describe, test } from "node:test";
+import { sanitizeCreativeHtml } from "../src/modules/adserver/creative.js";
+import {
+  HOUSE_AD_SIZES,
+  type HouseAdSize,
+  houseAdHtml,
+} from "../src/modules/adserver/house-ads.js";
+
+/** The operator's house ads (DES14-8): one quiet palette, no sign-in text, no link. */
+const PALETTE = ["#1c1a2e", "#3a3566", "#ffffff", "#c9cbd6", "#b4a5ff"];
+/** The loud per-size colours of the old seed creatives. */
+const OLD_COLORS = ["#1f6f50", "#24507a", "#5b3f8c", "#8a4b16", "#7a2440"];
+const SIGN_IN_TEXT = /sign[\s-]?(in|up)|signing in|signed in|log[\s-]?in|create your own/i;
+
+const ABOUT = "Header bidding demo: Prebid and our own ad server";
+const SERVED = "This slot was filled by the AdTell ad server at 1.00 CPM";
+
+const ONE_LINE = "flex-direction:row;justify-content:space-between;gap:12px;padding:0 16px";
+const STACKED = "flex-direction:column;justify-content:center;gap:10px;padding:16px";
+const box = (w: number, h: number, flex: string) =>
+  `width:${w}px;height:${h}px;box-sizing:border-box;overflow:hidden;background:#1c1a2e;` +
+  `border:1px solid #3a3566;color:#c9cbd6;font-family:Arial,sans-serif;display:flex;` +
+  `align-items:center;text-align:center;${flex}`;
+const headline = (px: number) => `<strong style="color:#ffffff;font-size:${px}px">AdTell</strong>`;
+const tagline = (text: string) => `<span style="font-size:13px">${text}</span>`;
+const LABEL =
+  '<span style="border:1px solid #b4a5ff;color:#b4a5ff;padding:6px 12px;border-radius:4px;' +
+  'white-space:nowrap;font-size:12px">House ad</span>';
+
+/** Exact output per size: layout, headline size and which tagline (none on the phone banner). */
+const EXPECTED: Record<HouseAdSize, string> = {
+  "300x250": `<div style="${box(300, 250, STACKED)}">${headline(20)}${tagline(ABOUT)}${LABEL}</div>`,
+  "300x600": `<div style="${box(300, 600, STACKED)}">${headline(20)}${tagline(ABOUT)}${LABEL}</div>`,
+  "728x90": `<div style="${box(728, 90, ONE_LINE)}">${headline(16)}${tagline(SERVED)}${LABEL}</div>`,
+  "970x90": `<div style="${box(970, 90, ONE_LINE)}">${headline(16)}${tagline(SERVED)}${LABEL}</div>`,
+  "320x50": `<div style="${box(320, 50, ONE_LINE)}">${headline(16)}${LABEL}</div>`,
+};
+
+/** The text a visitor reads: the markup with its tags removed. */
+const visibleText = (html: string) => html.replace(/<[^>]*>/g, " ");
+
+describe("house ads (DES14-8)", () => {
+  test("one house ad per site slot size, the five the seed publishes", () => {
+    assert.deepEqual([...HOUSE_AD_SIZES].sort(), Object.keys(EXPECTED).sort());
+  });
+
+  for (const size of HOUSE_AD_SIZES) {
+    describe(size, () => {
+      const html = houseAdHtml(size);
+
+      test("says nothing about signing in and links nowhere", () => {
+        assert.doesNotMatch(visibleText(html), SIGN_IN_TEXT);
+        assert.ok(!html.includes("<a"), `a link in the ${size} house ad: ${html}`);
+      });
+
+      test("the outer box is the slot size, border included", () => {
+        const [w, h] = size.split("x");
+        const outer = /^<div style="([^"]*)">/.exec(html)?.[1] ?? "";
+        assert.ok(
+          outer.startsWith(`width:${w}px;height:${h}px;box-sizing:border-box;overflow:hidden;`),
+          `outer box of ${size}: ${outer}`,
+        );
+      });
+
+      test("the sanitiser keeps every byte, so this is what the database stores", () => {
+        assert.equal(sanitizeCreativeHtml(html), html);
+      });
+
+      test("every colour is from the palette", () => {
+        const colors = html.match(/#[0-9a-fA-F]{3,8}\b/g) ?? [];
+        assert.ok(colors.length > 0, `no colour in the ${size} house ad`);
+        for (const color of colors) {
+          assert.ok(PALETTE.includes(color.toLowerCase()), `${color} is not in the palette`);
+        }
+      });
+
+      test("none of the old loud colours is left", () => {
+        // On its own, not after the palette check: it still fails if the palette takes an old colour
+        const lower = html.toLowerCase();
+        for (const color of OLD_COLORS) {
+          assert.ok(!lower.includes(color), `${color} is an old colour, in the ${size} house ad`);
+        }
+      });
+
+      test("exact markup: headline, tagline for the size, label", () => {
+        assert.equal(html, EXPECTED[size]);
+      });
+    });
+  }
+
+  test("the sidebar rectangle and the wide banners next to it say different things", () => {
+    const text = (size: (typeof HOUSE_AD_SIZES)[number]) => visibleText(houseAdHtml(size));
+    for (const wide of ["728x90", "970x90"] as const) {
+      assert.notEqual(text(wide), text("300x250"), `${wide} repeats the 300x250 text`);
+    }
+  });
+});

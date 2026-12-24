@@ -11,6 +11,7 @@ import {
   restoreDemoAdsForSignIn,
   restoreDemoAdsUnlocked,
 } from "../src/modules/adserver/demo-ads.js";
+import { HOUSE_AD_CPM } from "../src/modules/adserver/house-ads.js";
 import { lineItemBodySchema } from "../src/modules/adserver/schemas.js";
 import { createLineItem } from "../src/modules/adserver/service/create.js";
 import { closeTestApp, createAccount, createTestAppWithEnv, signInAs, stubQuery } from "./setup.js";
@@ -18,8 +19,8 @@ import { closeTestApp, createAccount, createTestAppWithEnv, signInAs, stubQuery 
 const DEMO_EMAIL = "demo@example.com";
 const OPERATOR_EMAIL = "operator@example.com";
 const VISITOR_EMAIL = "visitor@example.com";
-/** `DEMO_CPM` of scripts/seed-demo-ads.ts: the operator's published ads bid this. */
-const OPERATOR_CPM = 1;
+/** The operator's house ads (`npm run seed:demo-ads`) bid this. */
+const OPERATOR_CPM = HOUSE_AD_CPM;
 /** Every slot size of the site (FE `src/components/ads/placements.ts`). */
 const SITE_SIZES = new Set(["970x90", "728x90", "320x50", "300x250"]);
 const LINE_CAP = 20;
