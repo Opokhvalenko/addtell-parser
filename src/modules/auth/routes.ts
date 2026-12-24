@@ -21,7 +21,6 @@ import {
   loginUser,
   normalizeEmail,
   registerUser,
-  trimDemoSessions,
   warmUpLoginTiming,
 } from "./service.js";
 import {
@@ -30,6 +29,7 @@ import {
   REFRESH_COOKIE,
   rotateSession,
   type SessionUser,
+  startDemoSession,
   startSession,
 } from "./session.js";
 
@@ -97,8 +97,7 @@ const routes: FastifyPluginAsync = async (app) => {
     async (req, reply) => {
       const demo = await findDemoUser(app);
       if (!demo) return reply.notFound();
-      await startSession(app, reply, demo);
-      await trimDemoSessions(app, demo.id);
+      await startDemoSession(app, reply, demo);
       // Awaited, so «My ads» and the saved views are full on the first fetch; both are bounded,
       // never throw and run together, so the sign-in waits at most one timeout
       await Promise.all([
