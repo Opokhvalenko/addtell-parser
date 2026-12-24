@@ -6,6 +6,7 @@ import {
   type HouseAdSize,
   houseAdHtml,
 } from "../src/modules/adserver/house-ads.js";
+import { type SlotCreativeSpec, slotCreativeHtml } from "../src/modules/adserver/slot-creative.js";
 
 /** The operator's house ads (DES14-8): one quiet palette, no sign-in text, no link. */
 const PALETTE = ["#1c1a2e", "#3a3566", "#ffffff", "#c9cbd6", "#b4a5ff"];
@@ -13,7 +14,8 @@ const PALETTE = ["#1c1a2e", "#3a3566", "#ffffff", "#c9cbd6", "#b4a5ff"];
 const OLD_COLORS = ["#1f6f50", "#24507a", "#5b3f8c", "#8a4b16", "#7a2440"];
 const SIGN_IN_TEXT = /sign[\s-]?(in|up)|signing in|signed in|log[\s-]?in|create your own/i;
 
-const ABOUT = "Header bidding demo: Prebid and our own ad server";
+/** Broken on purpose into two lines: as one line it wraps in 300x250 and leaves «server» alone. */
+const ABOUT = "Header bidding demo:<br>Prebid and our own ad server";
 const SERVED = "This slot was filled by the AdTell ad server at 1.00 CPM";
 
 const ONE_LINE = "flex-direction:row;justify-content:space-between;gap:12px;padding:0 16px";
@@ -24,9 +26,9 @@ const box = (w: number, h: number, flex: string) =>
   `align-items:center;text-align:center;${flex}`;
 const headline = (px: number) => `<strong style="color:#ffffff;font-size:${px}px">AdTell</strong>`;
 const tagline = (text: string) => `<span style="font-size:13px">${text}</span>`;
-const LABEL =
-  '<span style="border:1px solid #b4a5ff;color:#b4a5ff;padding:6px 12px;border-radius:4px;' +
-  'white-space:nowrap;font-size:12px">House ad</span>';
+/** Plain text, no frame: a label, not something to press. */
+const LABEL = '<span style="color:#b4a5ff;white-space:nowrap;font-size:12px">House ad</span>';
+const BUTTON_LOOK = /border|padding|background/;
 
 /** Exact output per size: layout, headline size and which tagline (none on the phone banner). */
 const EXPECTED: Record<HouseAdSize, string> = {
@@ -83,6 +85,12 @@ describe("house ads (DES14-8)", () => {
         }
       });
 
+      test("the label has no frame, padding or fill, so it does not look like a button", () => {
+        const label = /<span style="([^"]*)">House ad<\/span>/.exec(html)?.[1];
+        assert.ok(label !== undefined, `no House ad label in ${size}: ${html}`);
+        assert.doesNotMatch(label, BUTTON_LOOK);
+      });
+
       test("exact markup: headline, tagline for the size, label", () => {
         assert.equal(html, EXPECTED[size]);
       });
@@ -94,5 +102,42 @@ describe("house ads (DES14-8)", () => {
     for (const wide of ["728x90", "970x90"] as const) {
       assert.notEqual(text(wide), text("300x250"), `${wide} repeats the 300x250 text`);
     }
+  });
+});
+
+describe("slotCreativeHtml tagline lines", () => {
+  const spec = (
+    size: string,
+    tagline: NonNullable<SlotCreativeSpec["tagline"]>,
+  ): SlotCreativeSpec => ({
+    size,
+    background: "#000000",
+    text: "#ffffff",
+    headline: "H",
+    headlineColor: "#ffffff",
+    tagline,
+    label: "L",
+    labelStyle: "color:#ffffff",
+  });
+  const taglineOf = (html: string) => /<span style="font-size:13px">(.*?)<\/span>/.exec(html)?.[1];
+
+  test("each line is escaped on its own and the lines are joined by one real <br>", () => {
+    const html = slotCreativeHtml(spec("300x250", ["<i>a</i>", "b & c"]));
+    assert.equal(taglineOf(html), "&lt;i&gt;a&lt;/i&gt;<br>b &amp; c");
+  });
+
+  test("one string is still one escaped line", () => {
+    const html = slotCreativeHtml(spec("300x250", "x <br> y"));
+    assert.equal(taglineOf(html), "x &lt;br&gt; y");
+  });
+
+  test("the tagline shows from 1px above the threshold", () => {
+    const html = slotCreativeHtml(spec("320x46", ["a", "b"]));
+    assert.equal(taglineOf(html), "a<br>b");
+  });
+
+  test("no tagline of any kind in a slot too short for it", () => {
+    const html = slotCreativeHtml(spec("320x45", ["a", "b"]));
+    assert.equal(taglineOf(html), undefined, html);
   });
 });
