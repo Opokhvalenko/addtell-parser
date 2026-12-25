@@ -24,6 +24,7 @@ import {
   UnsafeUrlError,
   UpstreamError,
 } from "../../utils/safe-fetch.js";
+import { findEmptyLinks } from "./emptyLinks.js";
 
 const ARTICLE_ACCEPT = "text/html,application/xhtml+xml";
 // Main-container text shorter than this falls back to the page's paragraphs
@@ -272,9 +273,24 @@ function keptChildren(parent: ParentNode, fates: ReadonlyMap<Element, Fate>): Ch
 }
 
 /**
+ * Unwraps the links left with nothing to read or see (AFE-R94), rebuilding the child lists once
+ * more. Unwrapped, not removed: a space or `<br>` inside such a link stays between the words.
+ */
+function unwrapEmptyLinks(container: ParentNode): void {
+  const empty = findEmptyLinks(container);
+  if (empty.size === 0) return;
+  const fates = new Map<Element, Fate>();
+  for (const link of empty) fates.set(link, "unwrap");
+  const parents: ParentNode[] = [container];
+  for (const el of descendantElements(container)) if (!empty.has(el)) parents.push(el);
+  for (const parent of parents) setChildren(parent, keptChildren(parent, fates));
+}
+
+/**
  * Sanitizes the content of `$container` in place. Two linear passes: decide every element's
  * fate, then rebuild the child lists once. (Unwrapping with cheerio's `replaceWith` moved
- * children one at a time: quadratic for an element with 100 000 children.)
+ * children one at a time: quadratic for an element with 100 000 children.) Links left empty
+ * by it are unwrapped last, since a link's fate is decided before its children are cleaned.
  */
 function sanitizeAndAbsolutize($: CheerioAPI, $container: Cheerio<AnyNode>, base: URL) {
   const container = $container.get(0);
@@ -288,6 +304,7 @@ function sanitizeAndAbsolutize($: CheerioAPI, $container: Cheerio<AnyNode>, base
     if (fate === "keep") parents.push(el);
   }
   for (const parent of parents) setChildren(parent, keptChildren(parent, fates));
+  unwrapEmptyLinks(container);
 }
 
 // Tried in order; the first selector that matches anything wins
