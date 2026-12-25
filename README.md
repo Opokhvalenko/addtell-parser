@@ -4,7 +4,7 @@ Backend service for a news platform with programmatic ad serving, real-time anal
 
 ## Demo
 
-- [Live site](https://adtell-react-app.vercel.app) (the frontend that uses this API): press **Demo** to sign in to a shared demo account, no password; the session lasts 2 hours (see `POST /api/auth/demo` under [Auth](#auth)).
+- [Live site](https://adtell-react-app.vercel.app) (the frontend that uses this API): press **Try the demo account** to sign in to a shared demo account, no password; the session lasts 2 hours (see `POST /api/auth/demo` under [Auth](#auth)).
 - [API Docs (Swagger)](https://adtell-api.onrender.com/docs)
 
 The API runs on Render's free plan and sleeps after 15 idle minutes: the first request after that can take about a minute.
@@ -37,6 +37,7 @@ The API runs on Render's free plan and sleeps after 15 idle minutes: the first r
 - **Per-email login limit:** 10 tries in 15 minutes per email (`AUTH_EMAIL_RATE_LIMIT_MAX`), so anyone can block sign-in for an address for up to 15 minutes. The demo account signs in through `/api/auth/demo` without a password, so this limit does not affect it.
 - **Shared limits:** requests to unknown paths and requests the session check refuses share one limit per client (60 a minute, `ANON_RATE_LIMIT_MAX`). Login and register share one limit across all clients (60 a minute, `AUTH_GLOBAL_RATE_LIMIT_MAX`; demo sign-in is not in it), so a few addresses can hold up password sign-in and registration for everyone for up to a minute. At most 2 password hashes run at once with 20 waiting (`HASH_CONCURRENCY`, `HASH_QUEUE_MAX`); past that the answer is 503 with `Retry-After`.
 - **Cookies:** the visitor cookie `uid` (set only by `/api/bid`, for the frequency cap) is `SameSite=None; Secure` in production, so it is also sent when the bid call is cross-site; the session cookies are `SameSite=Lax`.
+- **Inline style in ads.** HTML creatives keep the `style` attribute, and the server's HTML pages (the form, the API docs) allow `style-src 'unsafe-inline'`; API responses themselves send `default-src 'none'`. The site draws ads in a sandboxed iframe; any other consumer of `adm` should do the same, since style can still overlay content.
 
 ## Architecture
 
@@ -46,11 +47,12 @@ src/
 │   ├── auth/             # Register, login, JWT, password hashing
 │   ├── feed/             # RSS parsing, article extraction, caching
 │   ├── adserver/         # Line items, bid auction, filtering pipeline
-│   │   ├── service/      # create, manage, quota, pick (auction)
+│   │   ├── service/      # create, manage, quota, pick (auction), bid-response
 │   │   ├── pipeline/     # Filters (active, adType, floor, geo, size) and frequency cap, called from service/pick.ts
 │   │   ├── repo/         # Data access (line items, impressions)
 │   │   └── ssr/          # Server-rendered pages
-│   └── analytics/        # Event ingestion and stats (MongoDB, ClickHouse or Tinybird; Redis cache)
+│   ├── analytics/        # Event ingestion and stats (MongoDB, ClickHouse or Tinybird; Redis cache)
+│   └── saved-views/      # Saved analytics views per user (slice templates)
 ├── plugins/              # Fastify plugins (auth, jwt, cors, rate limits, headers, swagger, otel, schedule, …)
 ├── telemetry/            # OpenTelemetry setup, exported only when configured (see below)
 ├── config/               # Env validation (JSON Schema)
@@ -364,11 +366,13 @@ CI runs `npm run audit:prod` (`scripts/audit-prod.ts`): `npm audit --omit=dev`, 
 ## Docker
 
 Set `CLICKHOUSE_URL`, `CLICKHOUSE_DB`, `CLICKHOUSE_USER` and `CLICKHOUSE_PASSWORD` in `.env` first
-(they are commented out in `.env.example`; inside compose the URL host is `clickhouse`): without them
-`docker compose` stops with `set-in-.env`.
+(they are commented out in `.env.example`; inside compose the URL host is `clickhouse`), and
+`MONGO_INITDB_ROOT_PASSWORD` (for example `openssl rand -hex 32`), even without the MongoDB profile:
+without them `docker compose` stops with `set-in-.env`. MongoDB applies the password only to an empty
+`mongo_data` volume. Ports are published on `127.0.0.1` only.
 
 ```bash
-docker compose up -d                      # ClickHouse, Tabix and backend
+docker compose up -d                      # ClickHouse and backend
 docker compose --profile local-db up -d   # the same plus MongoDB (replica set)
 ```
 

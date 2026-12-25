@@ -3,7 +3,7 @@ import { describe, test } from "node:test";
 import { Type } from "@sinclair/typebox";
 import { DEMO_ADS, type DemoAd, demoAdBody, demoAdHtml } from "../src/modules/adserver/demo-ads.js";
 import { filterGeo } from "../src/modules/adserver/pipeline/filters/geo.js";
-import { slotSizeKey } from "../src/modules/adserver/routes.js";
+import { slotSizeKey } from "../src/modules/adserver/service/bid-response.js";
 import { assertMatches, formNumber, normalizeGeo } from "../src/modules/adserver/utils/validate.js";
 import { DEMO_AD_HTML } from "./fixtures/demo-ads-html.js";
 

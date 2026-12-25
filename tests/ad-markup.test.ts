@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { randomUUID } from "node:crypto";
 import { describe, test } from "node:test";
-import { getAdMarkup } from "../src/modules/adserver/routes.js";
+import { getAdMarkup } from "../src/modules/adserver/service/bid-response.js";
 
 const W = 300;
 const H = 250;
