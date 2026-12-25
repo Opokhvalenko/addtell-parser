@@ -71,6 +71,28 @@ describe("security headers", () => {
     }
   });
 
+  test("the line-item page runs only its own script: a fresh nonce, no 'unsafe-inline'", async () => {
+    const cookie = await signedInCookie(app, "nonce@example.com");
+    const nonces: string[] = [];
+    for (let i = 0; i < 2; i++) {
+      const res = await app.inject({ method: "GET", url: "/create-lineitem", headers: { cookie } });
+      assert.equal(res.statusCode, 200);
+      const scriptSrc = directives(res.headers["content-security-policy"]).get("script-src") ?? "";
+      assert.doesNotMatch(scriptSrc, /'unsafe-inline'/, "no inline script without the nonce");
+      const nonce = /'nonce-([A-Za-z0-9+/]+={0,2})'/.exec(scriptSrc)?.[1];
+      assert.ok(nonce, `script-src has a nonce: ${scriptSrc}`);
+      // 16 random bytes, base64
+      assert.equal(Buffer.from(nonce, "base64").length, 16, "16 bytes");
+      // Tags only: the script itself has "<script" in its own regexes
+      const scripts = res.body.match(/<script(?:\s[^>]*)?>/g) ?? [];
+      assert.ok(scripts.length > 0, "the page has its script");
+      for (const tag of scripts) assert.equal(tag, `<script nonce="${nonce}">`, "every script");
+      assert.ok(!res.body.includes("%%NONCE%%"), "no placeholder left");
+      nonces.push(nonce);
+    }
+    assert.notEqual(nonces[0], nonces[1], "a new nonce per request");
+  });
+
   test("API docs run without eval", async () => {
     const res = await app.inject({ method: "GET", url: "/docs/" });
     assert.equal(res.statusCode, 200);

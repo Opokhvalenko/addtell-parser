@@ -117,12 +117,14 @@ export async function buildApp(options: AppOptions = {}): Promise<FastifyInstanc
   // internal error messages (hostnames, driver errors) to the client
   await app.register((await import("./plugins/error-handling.plugin.js")).default);
 
-  await app.register((await import("./plugins/swagger.plugin.js")).default);
-
   await app.register((await import("./plugins/otel.plugin.js")).default);
-  await app.register((await import("./plugins/health.plugin.js")).default);
   await app.register((await import("./plugins/security-headers.plugin.js")).default);
   await app.register((await import("./plugins/rate-limit.plugin.js")).default);
+  // After rate-limit: the docs routes get the default limit, the 404 handler the anonymous one
+  await app.register((await import("./plugins/swagger.plugin.js")).default);
+  await app.register((await import("./plugins/not-found.plugin.js")).default);
+  // After swagger, so the docs list it; its routes opt out of the rate limit themselves
+  await app.register((await import("./plugins/health.plugin.js")).default);
 
   await app.register((await import("./plugins/jwt.plugin.js")).default);
   await app.register((await import("./plugins/cookie.plugin.js")).default);
@@ -135,7 +137,7 @@ export async function buildApp(options: AppOptions = {}): Promise<FastifyInstanc
   await app.register(AutoLoad, {
     dir: join(__dirname, "plugins"),
     ignorePattern:
-      /^(error-handling|otel|health|security-headers|rate-limit|jwt|auth|clickhouse|redis|analytics|cookie|swagger)\.plugin\.(js|mjs|cjs|ts|mts|cts)$/i,
+      /^(error-handling|otel|health|security-headers|rate-limit|jwt|auth|clickhouse|redis|analytics|cookie|swagger|not-found)\.plugin\.(js|mjs|cjs|ts|mts|cts)$/i,
     encapsulate: true,
   });
 

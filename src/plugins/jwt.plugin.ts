@@ -84,10 +84,16 @@ export default fp(
       if (req.routeOptions.config?.public === true) return;
       if (PUBLIC_STATIC_ROUTES.has(route) || isDocsRoute(route)) return;
 
+      if (await app.verifyAccess(req)) return;
+      // Only a refused request counts, so a signed-in user is never charged; this hook answers
+      // before the route's own limit runs, which would otherwise never see a 401. Here and not
+      // in `verifyAccess`: guest bids call that one for every ad
+      await app.anonymousLimit(req, reply);
       // Return the reply (Fastify's rule for async hooks). The old preHandler version did not,
       // and unauthenticated requests to the static wildcard route hung.
-      if (!(await app.verifyAccess(req))) return reply.unauthorized();
+      return reply.unauthorized();
     });
   },
-  { name: "jwt" },
+  // The refused-session check charges the anonymous bucket of the rate-limit plugin
+  { name: "jwt", decorators: { fastify: ["anonymousLimit"] } },
 );

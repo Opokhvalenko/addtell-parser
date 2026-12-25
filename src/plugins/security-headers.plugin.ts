@@ -1,4 +1,19 @@
+import { randomBytes } from "node:crypto";
+import type { FastifyReply } from "fastify";
 import fp from "fastify-plugin";
+
+declare module "fastify" {
+  interface FastifyReply {
+    /**
+     * A fresh random value for this response, made on first read. A page puts it on its own
+     * `<script>` tags; the CSP then allows those scripts and no other inline script.
+     */
+    readonly cspNonce: string;
+  }
+}
+
+/** 128 bits, the size CSP asks for. */
+const NONCE_BYTES = 16;
 
 /** An uploaded ad image: even a mislabelled one can never run as a page on the API origin. */
 const IMAGE_CSP = "default-src 'none'; img-src 'self'; sandbox";
@@ -20,13 +35,17 @@ const API_CSP = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; fo
 const DEFAULT_FRAME_ANCESTORS = "'self'";
 
 /**
- * HTML of this server: inline scripts and styles of its own templates, nothing from elsewhere.
- * `extra` adds what one kind of page needs on top.
+ * HTML of this server: its own scripts and styles, nothing from elsewhere. `extra` adds what one
+ * kind of page needs on top. Inline styles stay allowed (the templates and the ads use `style`
+ * attributes; a style cannot run script).
  */
-function htmlCsp(frameAncestors: string, extra: { imgSrc: string; frameSrc?: string }): string {
+function htmlCsp(
+  frameAncestors: string,
+  extra: { scriptSrc: string; imgSrc: string; frameSrc?: string },
+): string {
   return [
     "default-src 'self'",
-    "script-src 'self' 'unsafe-inline'",
+    `script-src ${extra.scriptSrc}`,
     "style-src 'self' 'unsafe-inline'",
     `img-src ${extra.imgSrc}`,
     "connect-src 'self'",
@@ -44,12 +63,31 @@ export default fp(
     const configured = (app.config as { FRAME_ANCESTORS?: string }).FRAME_ANCESTORS?.trim();
     const frameAncestors = configured || DEFAULT_FRAME_ANCESTORS;
     // The line-item form previews a picked file (blob:), a pasted data URL, a remote creative
-    // image, and an HTML creative in a srcdoc frame
-    const pageCsp = htmlCsp(frameAncestors, {
-      imgSrc: "'self' data: blob: https:",
-      frameSrc: "'self'",
+    // image, and an HTML creative in a srcdoc frame. Inline scripts run only with the nonce of
+    // this response; a page that asked for none runs no inline script at all
+    const pageCsp = (nonce: string | undefined) =>
+      htmlCsp(frameAncestors, {
+        scriptSrc: nonce === undefined ? "'self'" : `'self' 'nonce-${nonce}'`,
+        imgSrc: "'self' data: blob: https:",
+        frameSrc: "'self'",
+      });
+    // Swagger UI's page is the library's own, with inline scripts and no nonce
+    const docsCsp = htmlCsp(frameAncestors, {
+      scriptSrc: "'self' 'unsafe-inline'",
+      imgSrc: "'self' data: https:",
     });
-    const docsCsp = htmlCsp(frameAncestors, { imgSrc: "'self' data: https:" });
+
+    const nonces = new WeakMap<FastifyReply, string>();
+    app.decorateReply("cspNonce", {
+      getter(this: FastifyReply): string {
+        let nonce = nonces.get(this);
+        if (nonce === undefined) {
+          nonce = randomBytes(NONCE_BYTES).toString("base64");
+          nonces.set(this, nonce);
+        }
+        return nonce;
+      },
+    });
 
     app.addHook("onSend", async (request, reply, _payload) => {
       const isLineItemPage = request.url.startsWith("/create-lineitem");
@@ -58,7 +96,13 @@ export default fp(
       const isHtml = String(reply.getHeader("content-type") ?? "").startsWith("text/html");
 
       const isImage = request.routeOptions?.url === IMAGE_ROUTE;
-      const csp = isImage ? IMAGE_CSP : isDocs ? docsCsp : isHtml ? pageCsp : API_CSP;
+      const csp = isImage
+        ? IMAGE_CSP
+        : isDocs
+          ? docsCsp
+          : isHtml
+            ? pageCsp(nonces.get(reply))
+            : API_CSP;
       reply.header("Content-Security-Policy", csp);
 
       if (csp === API_CSP || frameAncestors === "'none'") {

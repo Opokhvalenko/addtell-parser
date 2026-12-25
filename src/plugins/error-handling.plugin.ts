@@ -43,15 +43,6 @@ export default fp(
         .send({ error: err.message ?? STATUS_CODES[statusCode], statusCode });
     });
 
-    app.setNotFoundHandler(async (request, reply) => {
-      reply.code(404);
-      return {
-        error: "Not Found",
-        statusCode: 404,
-        message: `Route ${request.method}:${request.url} not found`,
-      };
-    });
-
     app.log.info("Error handling plugin registered");
   },
   {

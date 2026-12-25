@@ -22,6 +22,11 @@ const TEST_DEFAULTS = {
   REGISTER_PER_IP_DAILY_MAX: "1000",
   AD_CREATE_RATE_LIMIT_MAX: "1000",
   ARTICLE_RATE_LIMIT_MAX: "1000",
+  // Suites make many 401/404 and logins from one address; these limits have their own tests
+  ANON_RATE_LIMIT_MAX: "1000",
+  AUTH_GLOBAL_RATE_LIMIT_MAX: "1000",
+  // Each check pings the database, so a test sees a change at once; the cache has its own test
+  HEALTH_CACHE_MS: "0",
 };
 
 for (const [key, value] of Object.entries(TEST_DEFAULTS)) {

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import Fastify, { type FastifyInstance } from "fastify";
 import { makeLogger } from "../src/app.js";
 import { healthRouteOptions } from "../src/plugins/health.plugin.js";
-import { closeTestApp, createTestApp, stubQuery } from "./setup.js";
+import { closeTestApp, createTestApp, createTestAppWithEnv, stubQuery } from "./setup.js";
 
 let app: FastifyInstance;
 
@@ -135,5 +135,65 @@ test("Health Endpoints - platform checks write no access log line, failures stil
     assert.ok(lines.some((line) => line.includes('"incoming request"')));
   } finally {
     await logged.close();
+  }
+});
+
+/** Short, so the test waits for it; production keeps the default 2 s. */
+const TEST_HEALTH_CACHE_MS = 300;
+const BURST = 20;
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+test("Health Endpoints - a burst of checks pings the database once per cache time", async () => {
+  app = await createTestAppWithEnv({ HEALTH_CACHE_MS: String(TEST_HEALTH_CACHE_MS) });
+  let pings = 0;
+  const restore = stubQuery(app.prisma, "$runCommandRaw", async () => {
+    pings++;
+    return { ok: 1 };
+  });
+  try {
+    const burst = () =>
+      Promise.all(
+        Array.from({ length: BURST }, (_, i) =>
+          app.inject({ method: "GET", url: i % 2 ? "/health" : "/api/health" }),
+        ),
+      );
+    for (const res of await burst()) assert.strictEqual(res.statusCode, 200);
+    assert.strictEqual(pings, 1, "both routes share one ping");
+    for (const res of await burst()) assert.strictEqual(res.statusCode, 200);
+    assert.strictEqual(pings, 1, "within the cache time no new ping");
+    // The health route itself is never limited: the platform must not get a 429
+    const res = await app.inject({ method: "GET", url: "/api/health" });
+    assert.strictEqual(res.headers["x-ratelimit-limit"], undefined, "no rate limit");
+
+    await sleep(TEST_HEALTH_CACHE_MS + 50);
+    await burst();
+    assert.strictEqual(pings, 2, "after the cache time, one new ping");
+  } finally {
+    restore();
+    await closeTestApp(app);
+  }
+});
+
+test("Health Endpoints - a failed check is kept for the cache time too (no retry storm)", async () => {
+  app = await createTestAppWithEnv({ HEALTH_CACHE_MS: String(TEST_HEALTH_CACHE_MS) });
+  let pings = 0;
+  let up = false;
+  const restore = stubQuery(app.prisma, "$runCommandRaw", async () => {
+    pings++;
+    if (!up) throw new Error("down");
+    return { ok: 1 };
+  });
+  try {
+    assert.strictEqual((await app.inject({ method: "GET", url: "/health" })).statusCode, 503);
+    up = true;
+    const cached = await app.inject({ method: "GET", url: "/health" });
+    assert.strictEqual(cached.statusCode, 503, "the status code follows the cached result");
+    assert.strictEqual(pings, 1);
+    await sleep(TEST_HEALTH_CACHE_MS + 50);
+    assert.strictEqual((await app.inject({ method: "GET", url: "/health" })).statusCode, 200);
+    assert.strictEqual(pings, 2);
+  } finally {
+    restore();
+    await closeTestApp(app);
   }
 });
