@@ -47,10 +47,7 @@ export type EdgeSecretDigests = readonly Buffer[];
  * public address, or Cloudflare's header came with a chain of another shape.
  */
 export type ClientIpRejection =
-  | "edge-secret-unconfigured"
-  | "edge-secret"
-  | "visitor-header"
-  | "direct-shape";
+  "edge-secret-unconfigured" | "edge-secret" | "visitor-header" | "direct-shape";
 
 export interface ResolvedClientIp {
   readonly ip: string;

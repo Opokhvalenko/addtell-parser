@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { readFileSync } from "node:fs";
 import { after, before, describe, test } from "node:test";
-import { runInNewContext } from "node:vm";
+import { runInNewContext, Script } from "node:vm";
 import { Value } from "@sinclair/typebox/value";
 import type { FastifyInstance } from "fastify";
 import { formToBody } from "../src/modules/adserver/routes.js";
@@ -87,6 +87,16 @@ function attrOf(id: string, attr: string): string | undefined {
   const tag = TEMPLATE.match(new RegExp(`<[a-z]+ id="${id}"[^>]*>`))?.[0] ?? "";
   return tag.match(new RegExp(`\\s${attr}="([^"]*)"`))?.[1];
 }
+
+// The blocks above run only their own parts; this parses the whole inline script, so a syntax
+// error outside them fails here instead of only in the browser
+test("the form's whole inline script parses", () => {
+  const open = '<script nonce="%%NONCE%%">';
+  const start = TEMPLATE.indexOf(open);
+  const end = TEMPLATE.indexOf("</script>", start);
+  assert.ok(start >= 0 && end > start, "the template has the inline script");
+  assert.doesNotThrow(() => new Script(TEMPLATE.slice(start + open.length, end)));
+});
 
 describe("the form's limits are the server's", () => {
   const props = lineItemBodySchema(10).properties;

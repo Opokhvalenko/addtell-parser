@@ -91,7 +91,7 @@ const meWith = (target: FastifyInstance, accessCookie: string) =>
 /** True when the response clears the cookie: empty value and an expiry in the past. */
 function clears(res: LightMyRequestResponse, name: string, path: string): boolean {
   const set = res.cookies.find((c) => c.name === name);
-  if (!set || set.value !== "" || set.path !== path) return false;
+  if (set?.value !== "" || set.path !== path) return false;
   const expired = set.expires !== undefined && set.expires.getTime() <= Date.now();
   return expired || set.maxAge === 0;
 }

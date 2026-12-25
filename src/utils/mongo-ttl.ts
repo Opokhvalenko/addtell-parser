@@ -87,8 +87,7 @@ async function listIndexes(client: RawCommandClient, collection: string): Promis
 
 /** What `ensureTtlIndex` did; `rebuilt`: collMod failed (`reason`), so drop + create. */
 export type TtlIndexOutcome =
-  | { action: "created" | "updated" | "unchanged" }
-  | { action: "rebuilt"; reason: unknown };
+  { action: "created" | "updated" | "unchanged" } | { action: "rebuilt"; reason: unknown };
 
 /** MongoDB's answer to dropping an index that is not there (Prisma gives only the text). */
 const INDEX_NOT_FOUND = "IndexNotFound";

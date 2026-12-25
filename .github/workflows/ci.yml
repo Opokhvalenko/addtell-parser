@@ -2,9 +2,9 @@ name: CI
 
 on:
   pull_request:
-    branches: [ "main" ]
+    branches: ["main"]
   push:
-    branches: [ "main" ]
+    branches: ["main"]
   # Weekly run on main: new advisories against unchanged dependencies show up without a push
   schedule:
     - cron: "0 6 * * 1"

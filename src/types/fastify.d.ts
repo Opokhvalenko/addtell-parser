@@ -1,8 +1,8 @@
-import type { FastifyRequest, FastifyReply } from "fastify";
-import type { PrismaClient } from "@prisma/client";
 import type { ClickHouseClient } from "@clickhouse/client";
+import type { PrismaClient } from "@prisma/client";
+import type { FastifyReply, FastifyRequest } from "fastify";
 import type { Redis } from "ioredis";
-import type { Registry, Counter } from "prom-client";
+import type { Counter, Registry } from "prom-client";
 import type { Config } from "../config/schema";
 import type { ReadBudget } from "../modules/analytics/read-budget";
 import type { createReporter } from "../modules/analytics/service";

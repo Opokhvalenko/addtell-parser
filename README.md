@@ -161,9 +161,11 @@ Vercel with the new value; then remove (or empty) `EDGE_PROXY_SECRET_PREVIOUS` o
 `/docs` (Swagger UI) and `/docs/json` (the OpenAPI spec) are public on purpose: this is a portfolio API. They list routes and schemas only, never data or secrets. Auth is the signed session cookie set by `/api/auth/login` (`cookieAuth`; `Authorization: Bearer` is accepted too), so «Try it out» on a protected route works only in a browser that holds a session on the API's own domain. Routes marked public in the code need no auth in the spec. Unset, both flags are on in development and off in production; the demo host sets `SWAGGER_ENABLE=true` and `SWAGGER_UI=true`. `SWAGGER_UI=false` removes `/docs`, `/docs/json` and `/docs/yaml`; `SWAGGER_ENABLE=false` also skips building the spec. Only `true` (any case) turns a flag on. In production the spec's server URL is `PUBLIC_URL` (its origin), never the request's host: Render's proxy is trusted and passes on whatever `X-Forwarded-Host` a client sends. With the docs UI on, production refuses to start unless `PUBLIC_URL` is an `https` URL. Elsewhere the server URL comes from the request, so a local server on any port documents itself (a host open to the internet must therefore run with `NODE_ENV=production`); the served spec carries `Vary: Host, X-Forwarded-Host, X-Forwarded-Proto` and `Cache-Control: no-store` for that reason.
 
 ### Health
+
 - `GET /health` and `GET /api/health` — one handler: server and database status (Render probes `/api/health`; the Docker `HEALTHCHECK` and the FE deploy check use `/health`); on Tinybird `checks.tinybird` comes from the app's own writes (a failed write marks it down until the next success or 15 min), never from a call to Tinybird
 
 ### Auth
+
 - `POST /api/auth/register` — create user (Argon2 hash)
 - `POST /api/auth/login` — login (JWT in HttpOnly cookie)
 - `POST /api/auth/refresh` — new access and refresh tokens from the refresh cookie (valid 7 days, stored as a hash, rotated on every use; a reused old token revokes every session of the user); no body; 401 without a valid refresh token
@@ -172,11 +174,13 @@ Vercel with the new value; then remove (or empty) `EDGE_PROXY_SECRET_PREVIOUS` o
 - `GET /api/auth/me` — current user (requires auth)
 
 ### Feed
+
 - `GET /api/feed` — news feed (cached, RSS parsed). Every item has `image`: an absolute `https` URL of the story's picture (≤ 2048 characters, no credentials), or `null`. The picture comes from the RSS item (`media:content`, `media:thumbnail`, an image `enclosure`) or, when it has none, from a background image lookup after each sync: up to `FEED_IMAGE_LOOKUPS` story pages per feed per refresh (default 20, `0` = off), 3 at a time, through the same SSRF-guarded fetch as articles, reading only the `<head>` (≤ 512 KB, 5 s) for `og:image`, `og:image:secure_url` or `twitter:image`. The lookup never delays an answer: pictures show up on a later read. A failed page is tried again no sooner than 1 hour later, at most 3 times; the server never downloads the image itself
 - `GET /api/article/:id` — public: the article of a feed item with sanitized HTML. Only items the feed serves (fresh, from a configured source); the server fetches the item's stored link, never a URL from the caller. 400 bad id or unsafe link, 404 not a feed article, 429 over `ARTICLE_RATE_LIMIT_MAX` per minute (default 30), 503 over `ARTICLE_MAX_IN_FLIGHT` fetches at once (default 8), 502 the site failed, answered something other than HTML (`content-type` not `text/html` / `application/xhtml+xml`; none counts as HTML), or sent a page over the parse limits: 50 000 elements or 512 levels of nesting (`src/utils/html-limits.ts`; real pages have under 17 000 and 40). The story-image lookup applies the same limits and finds no picture past them
 - `GET /api/article?url=...` — the same for signed-in users by URL; only the link of a served feed item (404 otherwise), with the same limits (own per-client counter, shared fetch cap). Kept until the site uses `/article/:id`
 
 ### Ad Server
+
 - `POST /api/adserver/line-items` — create a line item (JSON, requires auth)
 - `GET /api/adserver/line-items` — `{ items }`: the caller's own line items, newest first (ties by id), at most 1000 (requires auth)
 - `PATCH /api/adserver/line-items/:id` — body `{ active }`: pause or resume one of the caller's line items (requires auth)
@@ -187,13 +191,16 @@ Vercel with the new value; then remove (or empty) `EDGE_PROXY_SECRET_PREVIOUS` o
 - `GET /create-lineitem` — the server-rendered "Create ad" form (requires auth)
 
 ### Analytics
+
 - `POST /api/analytics/events` — public: a batch of up to 50 events, body ≤ 64 KB (schema-validated, rate-limited per IP). Only `pageLoad` and the 12 relayed Prebid events are stored, with strings cut to fixed byte budgets; a global budget (`ANALYTICS_GLOBAL_EVENTS_PER_MINUTE`) and, on MongoDB and ClickHouse, a stored-row cap (`ANALYTICS_MAX_STORED_EVENTS`) bound the collection. Dropped events still get `204` and are counted in `analytics_events_dropped_total{reason}` (`unknown_event`, `rate`, `stored_cap`, `buffer`, `write_failed`: the store refused a batch, which and the rest of that flush are lost)
 - `GET /api/analytics/summary` — public: site-wide audience totals of the last 7 days (cached; on a failed read the last good totals of the same UTC day are served; 503 when there are none)
 - `GET /api/analytics/stats?from=YYYY-MM-DD&to=YYYY-MM-DD&groupBy=day,event,adapter&metrics=count,wins,cpmAvg` — requires a session, range ≤ 90 days; `groupBy` / `metrics` take only those keys (case-sensitive): an unknown one is a 400 before any read, an absent or empty list means `day` / `count`; equal queries are cached for `ANALYTICS_STATS_CACHE_MS` (default 60 s). On Tinybird: 429 over `ANALYTICS_STATS_RATE_LIMIT_MAX` per minute per client (default 20, one count for `/stats` and the export together), 503 once today's stats reads are spent. No `HEAD`
 - `GET /api/analytics/stats/export?from=…&to=…&groupBy=…&metrics=…&limit=…&format=csv` — requires a session; the same query, cache, read share and limits as `/stats`, as a CSV file (`text/csv`, UTF-8 BOM so Excel reads it, CRLF, `attachment; filename="stats_<from>_<to>.csv"`). Columns: the group keys, then the metrics, in request order; no rows → the header row only. Text cells that a spreadsheet would run as a formula (`= + - @`, tab, CR) start with `'`; control characters become `U+FFFD`. `X-Row-Limit-Reached: true` when the file has `limit` rows (there may be more). Errors stay JSON. No `HEAD`
 
 ### Saved views (stats slice templates)
+
 Each signed-in user keeps named slices of the stats grid (spec 32). A view is `{ id, name, groupBy, metrics, createdAt, updatedAt }`; `groupBy` is 1–3 of `day, event, adapter`, `metrics` is 0–3 of `count, wins, cpmAvg`, no repeats, order kept. All four routes require a session.
+
 - `GET /api/analytics/saved-views` — `{ items }`, oldest first (ties by id)
 - `POST /api/analytics/saved-views` — body `{ name, groupBy, metrics }` → `201`
 - `PUT /api/analytics/saved-views/:id` — the same body, a full replace → `200`
@@ -280,11 +287,11 @@ It is live in production on Render since 16.12.2026: traces, metrics and logs go
 dashboard for them (see [Dashboard](#dashboard)). The Grafana stack is private, so there is no
 public link.
 
-| Signal | What | Where in production |
-|---|---|---|
-| Traces | One span per HTTP request, named `METHOD /route`, with its Prisma queries, Redis commands (`get` / `set`, command name only; `server.address` is the Upstash host), outgoing calls (Tinybird, feeds) and static file opens (`fs open`, no path) as children | Grafana Cloud Tempo |
-| Logs | Pino lines with `trace_id` / `span_id` | Grafana Cloud Loki (and Render's log) |
-| Metrics | `http_requests_total`, `http_request_duration_ms` (by method, route pattern, status; in Grafana `http_request_duration_ms_milliseconds_*`), `memory_usage_bytes` | Grafana Cloud (Prometheus) |
+| Signal  | What                                                                                                                                                                                                                                                        | Where in production                   |
+| ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| Traces  | One span per HTTP request, named `METHOD /route`, with its Prisma queries, Redis commands (`get` / `set`, command name only; `server.address` is the Upstash host), outgoing calls (Tinybird, feeds) and static file opens (`fs open`, no path) as children | Grafana Cloud Tempo                   |
+| Logs    | Pino lines with `trace_id` / `span_id`                                                                                                                                                                                                                      | Grafana Cloud Loki (and Render's log) |
+| Metrics | `http_requests_total`, `http_request_duration_ms` (by method, route pattern, status; in Grafana `http_request_duration_ms_milliseconds_*`), `memory_usage_bytes`                                                                                            | Grafana Cloud (Prometheus)            |
 
 **Not exported:** query strings (in spans and in every logged URL), IP addresses and ports,
 headers and cookies, user agents, database queries and their values, error messages that quote
@@ -346,12 +353,11 @@ health filter, the `job` variable and the datasource input.
 
 `package.json` cannot hold comments, so each entry in `overrides` is explained here. Each one lifts a version that a parent package pins below a security fix. Remove an entry once its condition is met, then run `npm install && npm audit`.
 
-| Override | Added | Why | Remove when |
-| --- | --- | --- | --- |
-| `effect` ^3.22.6, `deepmerge-ts` ^8.0.2 | PR #75 | `prisma` 6.19.3 → `@prisma/config` pins `effect` 3.21.0 and `deepmerge-ts` 7.1.5 | `@prisma/config` depends on fixed versions itself (Prisma upgrade) |
-| `css-select` → `css-what` ^8.1.0, `cheerio-select` → `css-what` ^8.1.0 | 2026-12-16 | `cheerio` 1.2.0 pulls `css-what` 6, affected by GHSA-4x64-245j-54h4, GHSA-2xp8-p559-r942, GHSA-9j36-46c5-8qff. 8.x keeps the same API but is ESM only, so CommonJS consumers load it through `require(esm)`: **Node ≥ 22.12** | `cheerio-select` and `css-select` in our tree depend on `css-what` ≥ 8.1.0 |
-| `@tailwindcss/typography` → `postcss-selector-parser` ^6.1.6 | 2026-12-16 | `@tailwindcss/typography` 0.5.20 pins 6.0.10 (GHSA-rj75-hqrm-r3gf); build time only | a `@tailwindcss/typography` release > 0.5.20 depends on `postcss-selector-parser` ≥ 6.1.5 |
-| `gcp-metadata` → `gaxios` ^7.3.1 | 2026-12-16 | `gcp-metadata` 8.1.4 (OTel GCP resource detector) pins `gaxios` 7.1.3, which depends on `rimraf` → `glob` → `minimatch` (affected). The module is imported at startup through `@opentelemetry/auto-instrumentations-node`, but the GCP detector is not in our detector list (`src/telemetry/minimal.ts`), so `gaxios` is never called. `tests/telemetry.test.ts` loads this chain. Adding the GCP detector means re-checking this override | `gcp-metadata` depends on `gaxios` ≥ 7.1.4 (the first release without `rimraf`) |
+| Override                                                               | Added      | Why                                                                                                                                                                                                                           | Remove when                                                                               |
+| ---------------------------------------------------------------------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `effect` ^3.22.6, `deepmerge-ts` ^8.0.2                                | PR #75     | `prisma` 6.19.3 → `@prisma/config` pins `effect` 3.21.0 and `deepmerge-ts` 7.1.5                                                                                                                                              | `@prisma/config` depends on fixed versions itself (Prisma upgrade)                        |
+| `css-select` → `css-what` ^8.1.0, `cheerio-select` → `css-what` ^8.1.0 | 2026-12-16 | `cheerio` 1.2.0 pulls `css-what` 6, affected by GHSA-4x64-245j-54h4, GHSA-2xp8-p559-r942, GHSA-9j36-46c5-8qff. 8.x keeps the same API but is ESM only, so CommonJS consumers load it through `require(esm)`: **Node ≥ 22.12** | `cheerio-select` and `css-select` in our tree depend on `css-what` ≥ 8.1.0                |
+| `@tailwindcss/typography` → `postcss-selector-parser` ^6.1.6           | 2026-12-16 | `@tailwindcss/typography` 0.5.20 pins 6.0.10 (GHSA-rj75-hqrm-r3gf); build time only                                                                                                                                           | a `@tailwindcss/typography` release > 0.5.20 depends on `postcss-selector-parser` ≥ 6.1.5 |
 
 `tests/cheerio-selectors.test.ts` checks every selector shape the feed parser uses (including `MAIN_CONTAINER_SELECTORS`), so a `css-what` change that alters matching fails there.
 
@@ -359,8 +365,8 @@ health filter, the `job` variable and the datasource input.
 
 CI runs `npm run audit:prod` (`scripts/audit-prod.ts`): `npm audit --omit=dev`, where a high or critical advisory fails the build unless `audit-allowlist.json` lists its GHSA id and package with a reason and an `expires` date. `npm audit` alone cannot skip one advisory. The gate also fails when an entry has expired (fix the dependency or renew it with a new reason) and when npm no longer reports an entry (the fix has landed, for example in a Dependabot PR: delete the entry). It fails closed: an npm error, a timeout or a report it cannot read is a failure.
 
-| Allowlisted | Package | Why it is accepted | Expires |
-| --- | --- | --- | --- |
+| Allowlisted                              | Package                                                | Why it is accepted                                                                                                                                                                                                        | Expires    |
+| ---------------------------------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
 | GHSA-42h4-gpjh-8xhf, GHSA-67qx-9g9r-35qr | `domutils` 3.2.2 (through `cheerio` 1.2.0, the latest) | `domutils` 4 breaks `cheerio` 1.2.0, so no override is possible. The article parser does not reach the slow paths: it walks the tree itself and refuses pages over 50 000 elements or 512 levels before any selector runs | 2027-03-31 |
 
 ## Docker
