@@ -38,6 +38,8 @@ export function renderCreateLineItem(opts: {
   frequencyWindowHours: number;
   adLimit: number;
   theme?: FormTheme;
+  /** The response's CSP nonce (`reply.cspNonce`): without it the page's script does not run. */
+  nonce: string;
 }): string {
   const maxBytes = Math.floor(opts.maxImageBytes);
   const values: ReadonlyArray<readonly [string, string]> = [
@@ -47,6 +49,8 @@ export function renderCreateLineItem(opts: {
     ["%%AD_LIMIT%%", String(Math.floor(opts.adLimit))],
     ["%%MAX_IMAGE_BYTES%%", String(maxBytes)],
     ["%%MAX_IMAGE_KB%%", String(Math.floor(maxBytes / BYTES_PER_KB))],
+    // Base64 only (no quotes or "<"), and before the e-mail like every value of the server
+    ["%%NONCE%%", opts.nonce],
     // Last, so no later replacement runs over user text; the template keeps it in an attribute
     ["%%USER_EMAIL%%", escapeHtml(opts.user?.email ?? "")],
   ];

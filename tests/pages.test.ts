@@ -151,7 +151,7 @@ describe("server-rendered line-item form", () => {
     // Escaped in the attribute, and "$&" not expanded by the replacement
     // biome-ignore lint/suspicious/noTemplateCurlyInString: the same literal, escaped
     assert.ok(res.body.includes('data-user-email="a${x}`b$&amp;@x.com"'), "escaped attribute");
-    const script = res.body.slice(res.body.indexOf("<script>"), res.body.lastIndexOf("</script>"));
+    const script = res.body.slice(res.body.indexOf("<script"), res.body.lastIndexOf("</script>"));
     assert.ok(!script.includes("b$&"), "the address is not inside the script");
 
     // Filled last: a token inside the address is not expanded by a later replacement (sign-up
@@ -164,6 +164,7 @@ describe("server-rendered line-item form", () => {
       frequencyWindowHours: 1,
       adLimit: 1,
       theme: "dark",
+      nonce: "bm9uY2U=",
     });
     assert.ok(page.includes(`data-user-email="${tokenEmail}"`), "token kept as text");
   });

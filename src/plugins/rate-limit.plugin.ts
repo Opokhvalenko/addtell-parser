@@ -17,6 +17,15 @@ declare module "fastify" {
      */
     readonly clientIp: string;
   }
+  interface FastifyInstance {
+    /**
+     * Counts a request that matched no route, that a route answered with `callNotFound()` (a
+     * missing static file), or that the session check refused, against one per-client bucket,
+     * and throws 429 once it is full. A request is counted once however many hooks call it.
+     * Apart from `callNotFound()`, a request with a valid session is never counted.
+     */
+    anonymousLimit: LimitHook;
+  }
 }
 
 const TOO_MANY_REQUESTS = 429;
@@ -50,15 +59,72 @@ export type LimitHook = (req: FastifyRequest, reply: FastifyReply) => Promise<vo
 
 /**
  * Turns a `createRateLimit` check into a hook. The 429 goes through the error handler (JSON
- * `{ error, statusCode }`) and, unlike a route's `config.rateLimit`, sends no `x-ratelimit-*`.
+ * `{ error, statusCode }`, like a route's `config.rateLimit`). `showLimit` adds the
+ * `x-ratelimit-*` headers to every counted response; without it only the 429 says anything.
  */
-export function limitOrThrow(app: FastifyInstance, check: LimitCheck, message: string): LimitHook {
+export function limitOrThrow(
+  app: FastifyInstance,
+  check: LimitCheck,
+  message: string,
+  { showLimit = false }: { showLimit?: boolean } = {},
+): LimitHook {
   return async (req, reply) => {
     const result = await check(req);
-    if (result.isAllowed || !result.isExceeded) return;
+    if (result.isAllowed) return;
+    if (showLimit) {
+      reply.header("x-ratelimit-limit", result.max);
+      reply.header("x-ratelimit-remaining", result.remaining);
+      reply.header("x-ratelimit-reset", result.ttlInSeconds);
+    }
+    if (!result.isExceeded) return;
     reply.header("retry-after", result.ttlInSeconds);
     throw app.httpErrors.tooManyRequests(message);
   };
+}
+
+const ANON_WINDOW = "1 minute";
+
+/**
+ * One bucket per client for requests that match no route or that the session check refuses.
+ * Both are cheap to make and were not limited at all: an unknown path has no route limit, and
+ * the session check answers 401 before the route limit runs. Created once, so the 404 handler
+ * and the session check share it. An expired access token is refused too: a client behind an
+ * address that filled the bucket gets 429 instead of the 401 that starts its refresh (accepted:
+ * 60 refused requests a minute from one address is not a browser).
+ */
+function anonymousLimit(app: FastifyInstance): LimitHook {
+  const check = app.createRateLimit({
+    max: app.config.ANON_RATE_LIMIT_MAX,
+    timeWindow: ANON_WINDOW,
+    keyGenerator: (req) => `anon:${clientKey(req)}`,
+  });
+  const limit = limitOrThrow(app, check, "Too many requests, try again later", {
+    showLimit: true,
+  });
+  // An unknown path reaches both the 404 onRequest check and the 404 handler's own
+  const counted = new WeakSet<FastifyRequest>();
+  return async (req, reply) => {
+    if (counted.has(req)) return;
+    counted.add(req);
+    await limit(req, reply);
+  };
+}
+
+const AUTH_GLOBAL_WINDOW = "1 minute";
+
+/**
+ * Logins and sign-ups of all clients together. Each one hashes a password (64 MiB, a thread of
+ * the pool), and the per-client limits add up over many addresses. Checked after them, so one
+ * client cannot fill it alone. Call once and use the hook on every route it covers: each call
+ * has its own count.
+ */
+export function authGlobalLimit(app: FastifyInstance): LimitHook {
+  const check = app.createRateLimit({
+    max: app.config.AUTH_GLOBAL_RATE_LIMIT_MAX,
+    timeWindow: AUTH_GLOBAL_WINDOW,
+    keyGenerator: () => "auth-global",
+  });
+  return limitOrThrow(app, check, "Too many sign-in attempts on the server, try again shortly");
 }
 
 const DEFAULT_LOGIN_PER_EMAIL_MAX = 10;
@@ -189,4 +255,5 @@ export default fp(async (app) => {
   };
 
   await app.register(rateLimit, options);
+  app.decorate("anonymousLimit", anonymousLimit(app));
 });

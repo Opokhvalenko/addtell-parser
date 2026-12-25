@@ -1,9 +1,11 @@
-import type { FastifyPluginAsync } from "fastify";
+import type { FastifyPluginAsync, FastifyReply } from "fastify";
 import {
+  authGlobalLimit,
   authRateLimit,
   loginPerEmailLimit,
   registerPerIpLimit,
 } from "../../plugins/rate-limit.plugin.js";
+import { createSemaphore, SemaphoreFullError } from "../../utils/semaphore.js";
 import { restoreDemoAdsForSignIn } from "../adserver/demo-ads.js";
 import { restoreDemoSavedViewsForSignIn } from "../saved-views/demo.js";
 import {
@@ -33,6 +35,9 @@ import {
   startSession,
 } from "./session.js";
 
+/** A hash takes a fraction of a second: a queue that was full is free again by then. */
+const HASH_BUSY_RETRY_SECONDS = 1;
+
 const routes: FastifyPluginAsync = async (app) => {
   await warmUpLoginTiming();
   const authLimit = authRateLimit(app);
@@ -41,6 +46,18 @@ const routes: FastifyPluginAsync = async (app) => {
     normalizeEmail((req.body as LoginBody).email),
   );
   const registerLimit = registerPerIpLimit(app);
+  // One bucket for both routes; after the per-client checks, so one client cannot fill it
+  const globalLimit = authGlobalLimit(app);
+  // Each hash takes 64 MiB and a thread of the pool: a few at once, a short queue, then 503
+  const hashing = createSemaphore({
+    concurrency: app.config.HASH_CONCURRENCY,
+    maxQueue: app.config.HASH_QUEUE_MAX,
+  });
+  // The client gets only the status text (the error handler hides 5xx messages); this one is logged
+  const busy = (reply: FastifyReply) => {
+    reply.header("retry-after", HASH_BUSY_RETRY_SECONDS);
+    return app.httpErrors.serviceUnavailable("Too many sign-ins at once, try again shortly");
+  };
 
   const readRefreshCookie = (raw: string | undefined): string | undefined => {
     if (!raw) return undefined;
@@ -52,16 +69,17 @@ const routes: FastifyPluginAsync = async (app) => {
     "/register",
     {
       config: { public: true, rateLimit: authLimit },
-      preHandler: registerLimit,
+      preHandler: [registerLimit, globalLimit],
       schema: { body: RegisterBodySchema, response: { 201: SessionUserSchema } },
     },
     async (req, reply) => {
       try {
-        const user = await registerUser(app, req.body.email, req.body.password);
+        const user = await registerUser(app, hashing, req.body.email, req.body.password);
         await startSession(app, reply, user);
         return reply.code(201).send(user);
       } catch (error) {
         if (error instanceof EmailTakenError) return reply.conflict(error.message);
+        if (error instanceof SemaphoreFullError) throw busy(reply);
         throw error;
       }
     },
@@ -71,16 +89,17 @@ const routes: FastifyPluginAsync = async (app) => {
     "/login",
     {
       config: { public: true, rateLimit: authLimit },
-      preHandler: perEmailLimit,
+      preHandler: [perEmailLimit, globalLimit],
       schema: { body: LoginBodySchema, response: { 200: SessionUserSchema } },
     },
     async (req, reply) => {
       try {
-        const user = await loginUser(app, req.body.email, req.body.password);
+        const user = await loginUser(app, hashing, req.body.email, req.body.password);
         await startSession(app, reply, user);
         return user;
       } catch (error) {
         if (error instanceof InvalidCredentialsError) return reply.unauthorized();
+        if (error instanceof SemaphoreFullError) throw busy(reply);
         throw error;
       }
     },

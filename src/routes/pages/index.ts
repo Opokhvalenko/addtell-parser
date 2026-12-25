@@ -35,6 +35,7 @@ const pagesRoutes: FastifyPluginAsync = async (app) => {
       // Every form submit creates a creative too, so the lower cap is the one users hit
       adLimit: Math.min(app.config.MAX_LINE_ITEMS_PER_USER, app.config.MAX_CREATIVES_PER_USER),
       theme: formThemeFrom(query?.theme),
+      nonce: reply.cspNonce,
     });
     reply.header("cache-control", "no-store").type("text/html").send(html);
   };

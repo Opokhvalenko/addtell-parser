@@ -1,7 +1,8 @@
 import type { Prisma } from "@prisma/client";
-import { hash, verify } from "argon2";
+import { argon2id, hash, verify } from "argon2";
 import type { FastifyInstance } from "fastify";
 import { reservedEmails } from "../../config/accounts.js";
+import type { Semaphore } from "../../utils/semaphore.js";
 import type { SessionUser } from "./session.js";
 
 export class EmailTakenError extends Error {
@@ -24,8 +25,22 @@ export function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
 }
 
+const KIB_PER_MIB = 1024;
+/**
+ * The cost every stored hash was made with (the library's defaults, written out so an upgrade
+ * cannot change it): argon2id, 64 MiB, 3 passes, 4 lanes. A lower cost would need a rehash on
+ * login; the memory is bounded instead by how many hashes run at once (`HASH_CONCURRENCY`).
+ */
+export const HASH_OPTIONS = {
+  type: argon2id,
+  memoryCost: 64 * KIB_PER_MIB,
+  timeCost: 3,
+  parallelism: 4,
+} as const;
+
+/** Not limited: scripts and tests call it. Routes go through `registerUser` / `loginUser`. */
 export async function hashPassword(password: string): Promise<string> {
-  return await hash(password);
+  return await hash(password, HASH_OPTIONS);
 }
 
 export async function verifyPassword(password: string, passwordHash: string): Promise<boolean> {
@@ -39,7 +54,14 @@ export async function verifyPassword(password: string, passwordHash: string): Pr
 /** Hash checked when the email is unknown, so login takes the same time for both cases. */
 let dummyPasswordHash: Promise<string> | undefined;
 function getDummyPasswordHash(): Promise<string> {
-  dummyPasswordHash ??= hashPassword("timing-equalizer-password");
+  if (!dummyPasswordHash) {
+    const pending = hashPassword("timing-equalizer-password");
+    dummyPasswordHash = pending;
+    // A failed hash is not kept: the next login tries again instead of failing for good
+    pending.catch(() => {
+      if (dummyPasswordHash === pending) dummyPasswordHash = undefined;
+    });
+  }
   return dummyPasswordHash;
 }
 
@@ -58,8 +80,13 @@ async function findUserByEmail(app: FastifyInstance, email: string) {
   return app.prisma.user.findUnique({ where: { email: normalizeEmail(email) } });
 }
 
+/**
+ * `hashing` bounds the hashes running at once; when its queue is full it rejects with
+ * `SemaphoreFullError` (the route answers 503), never with an invalid-credentials error.
+ */
 export async function registerUser(
   app: FastifyInstance,
+  hashing: Semaphore,
   email: string,
   password: string,
 ): Promise<SessionUser> {
@@ -69,7 +96,10 @@ export async function registerUser(
 
   try {
     const user = await app.prisma.user.create({
-      data: { email: normalizeEmail(email), passwordHash: await hashPassword(password) },
+      data: {
+        email: normalizeEmail(email),
+        passwordHash: await hashing.run(() => hashPassword(password)),
+      },
       select: { id: true, email: true },
     });
     return user;
@@ -79,16 +109,18 @@ export async function registerUser(
   }
 }
 
+/** `hashing`: as for `registerUser`. */
 export async function loginUser(
   app: FastifyInstance,
+  hashing: Semaphore,
   email: string,
   password: string,
 ): Promise<SessionUser> {
   const user = await findUserByEmail(app, email);
-  const isValid = await verifyPassword(
-    password,
-    user?.passwordHash ?? (await getDummyPasswordHash()),
-  );
+  // Outside the semaphore: it is made once, and a place held while waiting for it could block
+  const passwordHash = user?.passwordHash ?? (await getDummyPasswordHash());
+  // Outside `verifyPassword`'s catch: a full queue must not read as a wrong password
+  const isValid = await hashing.run(() => verifyPassword(password, passwordHash));
   if (!user || !isValid) throw new InvalidCredentialsError();
   return { id: user.id, email: user.email };
 }

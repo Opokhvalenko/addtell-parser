@@ -5,6 +5,7 @@ import type { PrismaClient } from "@prisma/client";
 import type { FastifyInstance, FastifyReply, FastifyRequest, LogLevel } from "fastify";
 import fp from "fastify-plugin";
 import { deployedVersion } from "../config/version.js";
+import { createLoadCache } from "../modules/analytics/load-cache.js";
 
 /* helpers */
 function hasClickHouse(
@@ -114,9 +115,20 @@ export default fp(
       };
     }
 
+    // The route is public and unlimited (the platform must never get a 429): one result serves
+    // every check for HEALTH_CACHE_MS, so a flood pings the database at most once in that time.
+    // A "down" result is a value too, kept as long, so an outage is not retried per request
+    const results = createLoadCache<Awaited<ReturnType<typeof probe>>>({
+      ttlMs: app.config.HEALTH_CACHE_MS,
+      failureTtlMs: app.config.HEALTH_CACHE_MS,
+      maxKeys: 1,
+    });
+
     const handler = async (req: FastifyRequest, reply: FastifyReply) => {
       // The DB ping every few seconds is not a trace worth keeping (the http span is ignored too)
-      const res = await context.with(suppressTracing(context.active()), probe);
+      const res = await results.get("health", () =>
+        context.with(suppressTracing(context.active()), probe),
+      );
       const failures = Object.entries(res.checks).filter(([, check]) => !check.ok);
       if (failures.length > 0) req.log.warn({ failures }, "health check failed");
       // Public endpoint: report only up/down, error texts (hosts, drivers) go to the logs

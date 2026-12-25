@@ -41,6 +41,9 @@ export const EnvSchema = {
     PRINT_ROUTES: { type: "string" },
     // How long `/health` waits for each dependency before reporting it down
     HEALTH_TIMEOUT_MS: { type: "integer", minimum: 1, maximum: 30000, default: 1500 },
+    // How long one health result is reused: a flood of checks pings the database at most this
+    // often. 0 = only checks running at the same moment share one ping
+    HEALTH_CACHE_MS: { type: "integer", minimum: 0, maximum: 60000, default: 2000 },
     // Set by Render to the deployed commit; `/health` shows its short form as `version`
     RENDER_GIT_COMMIT: { type: "string", pattern: "^([0-9a-f]{7,40})?$" },
 
@@ -133,6 +136,14 @@ export const EnvSchema = {
     RATE_LIMIT_WINDOW: { type: "string" },
     AUTH_RATE_LIMIT_MAX: { type: "integer", minimum: 1 },
     AUTH_EMAIL_RATE_LIMIT_MAX: { type: "integer", minimum: 1 },
+    // Logins and sign-ups per minute from all clients together: each one hashes a password
+    AUTH_GLOBAL_RATE_LIMIT_MAX: { type: "integer", minimum: 1, default: 60 },
+    // Requests per client per minute that find nothing (no route, a missing static file) or
+    // that the session check refuses
+    ANON_RATE_LIMIT_MAX: { type: "integer", minimum: 1, default: 60 },
+    // Password hashes (64 MiB each) running at once, and how many may wait; past that 503
+    HASH_CONCURRENCY: { type: "integer", minimum: 1, maximum: 4, default: 2 },
+    HASH_QUEUE_MAX: { type: "integer", minimum: 0, maximum: 1000, default: 20 },
     // Private proxy hops in front of the app (Render: 1). See `trustInternalProxies` in app.ts
     TRUST_PROXY_HOPS: { type: "integer", minimum: 0, default: 1 },
     // Proof that a request came through the site's Vercel project (`openssl rand -hex 32`, the
