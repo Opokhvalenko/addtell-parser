@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import type { FastifyInstance } from "fastify";
+import { parseArticleByUrl } from "../src/modules/feed/articleService.js";
 import {
   findServedItem,
   findServedItemByUrl,
@@ -14,8 +15,22 @@ const LOOPBACK = "127.0.0.1";
 const FEED_URL = "https://feeds.example.test/rss";
 const REMOVED_FEED_URL = "https://removed.example.test/rss";
 const UNKNOWN_ID = "0123456789abcdef01234567";
+// Every optional field of the parsed article is present, so the whole-article checks cover them all
 const ARTICLE_HTML =
-  "<html><head><title>Story title</title></head><body><article><p>Story body text.</p></article></body></html>";
+  '<html><head><title>Story title</title><link rel="canonical" href="https://news.example.test/story">' +
+  '<meta name="description" content="Story summary"><meta name="author" content="Story author"></head>' +
+  '<body><article><time datetime="2026-12-01T10:00:00Z">1 Dec</time><p>Story body text.</p></article></body></html>';
+const ARTICLE_FIELDS = [
+  "author",
+  "canonicalUrl",
+  "content",
+  "description",
+  "html",
+  "publishedAt",
+  "siteName",
+  "title",
+  "url",
+];
 
 /** A local "news site" that counts requests and records their paths. */
 type Site = {
@@ -77,6 +92,12 @@ function appWith(env: Record<string, string> = {}): Promise<FastifyInstance> {
 /** Lets the article fetch reach the local site; `strict` puts the production policy back. */
 function allowLocal(app: FastifyInstance) {
   app.articleFetchOptions.isAllowedAddress = (address) => address === LOOPBACK;
+}
+/** The documented 200 has no schema: the reply must be the parsed article, every field kept. */
+async function assertWholeArticle(app: FastifyInstance, body: unknown, link: string) {
+  const parsed = await parseArticleByUrl(app, link, app.articleFetchOptions);
+  assert.deepEqual(Object.keys(parsed).sort(), ARTICLE_FIELDS, "the fixture fills every field");
+  assert.deepEqual(body, JSON.parse(JSON.stringify(parsed)), "the whole parsed article");
 }
 function strict(app: FastifyInstance) {
   delete app.articleFetchOptions.isAllowedAddress;
@@ -143,6 +164,7 @@ describe("GET /api/article/:id", () => {
     assert.equal(res.statusCode, 200);
     assert.equal(res.json().title, "Story title");
     assert.deepEqual(site.paths, ["/story"]);
+    await assertWholeArticle(app, res.json(), `${site.origin}/story`);
   });
 
   test("an unknown id → 404, and nothing is fetched", async () => {
@@ -341,6 +363,32 @@ describe("article route limits", () => {
   });
 });
 
+test("old route: over the server-wide cap of fetches at once → 503", async () => {
+  const app = await appWith({ ARTICLE_MAX_IN_FLIGHT: "1" });
+  const site = await startSite();
+  try {
+    allowLocal(app);
+    const cookie = await signIn(app, "article-busy@example.com");
+    await seedItem(app, `${site.origin}/story`);
+    const url = `/api/article?url=${encodeURIComponent(`${site.origin}/story`)}`;
+    site.hold();
+    // Caught so a failed assertion below never leaves it unhandled
+    const first = app.inject({ method: "GET", url, headers: { cookie } }).catch((e: unknown) => e);
+    await waitForRequests(site, 1);
+    const second = await app.inject({ method: "GET", url, headers: { cookie } });
+    assert.equal(second.statusCode, 503);
+    assert.deepEqual(Object.keys(second.json()).sort(), ["error", "statusCode"]);
+    site.release();
+    const firstRes = await first;
+    assert.ok(!(firstRes instanceof Error), String(firstRes));
+    assert.equal((firstRes as { statusCode: number }).statusCode, 200);
+  } finally {
+    site.release();
+    await site.close();
+    await closeTestApp(app);
+  }
+});
+
 test("a failed fetch frees its slot (cap of 1: 400, 502, then 200)", async () => {
   const app = await appWith({ ARTICLE_MAX_IN_FLIGHT: "1" });
   const site = await startSite();
@@ -404,6 +452,13 @@ describe("GET /api/article?url= (signed in, kept until the site moves to ids)", 
   const read = (url: string, headers: Record<string, string> = { cookie }) =>
     app.inject({ method: "GET", url: `/api/article?url=${encodeURIComponent(url)}`, headers });
 
+  test("a served link → 200 with the whole parsed article", async () => {
+    await seedItem(app, `${site.origin}/story`);
+    const res = await read(`${site.origin}/story`);
+    assert.equal(res.statusCode, 200, res.body);
+    await assertWholeArticle(app, res.json(), `${site.origin}/story`);
+  });
+
   test("a guest → 401", async () => {
     await seedItem(app, `${site.origin}/story`);
     assert.equal((await read(`${site.origin}/story`, {})).statusCode, 401);
@@ -452,6 +507,14 @@ describe("GET /api/article?url= (signed in, kept until the site moves to ids)", 
     const res = await read("http://example.com:99999/");
     assert.equal(res.statusCode, 404);
     assert.equal(site.paths.length, 0);
+  });
+
+  test("the site failing → 502 without its error text", async () => {
+    // `.invalid` never resolves (RFC 2606)
+    await seedItem(app, "https://no-such-site.invalid/story");
+    const res = await read("https://no-such-site.invalid/story");
+    assert.equal(res.statusCode, 502);
+    assert.deepEqual(res.json(), { error: "Bad Gateway", statusCode: 502 });
   });
 
   test("a URL the schema refuses → 400; the lookup also returns null for it", async () => {

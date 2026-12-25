@@ -84,12 +84,20 @@ test("Health Endpoints - a failed database ping is 503 down, without the error t
     for (const [name, ping] of failures) {
       const restore = stubQuery(app.prisma, "$runCommandRaw", ping);
       try {
-        const res = await app.inject({ method: "GET", url: "/health" });
-        assert.strictEqual(res.statusCode, 503, name);
-        const body = JSON.parse(res.payload);
-        assert.strictEqual(body.status, "down", name);
-        assert.deepStrictEqual(body.checks, { db: { ok: false } }, name);
-        assert.doesNotMatch(res.payload, /mongo-internal|ECONNREFUSED/, name);
+        // Both URLs: the 503 is documented on each, and its body is the report, not an error
+        for (const url of ["/health", "/api/health"]) {
+          const res = await app.inject({ method: "GET", url });
+          assert.strictEqual(res.statusCode, 503, `${name} ${url}`);
+          const body = JSON.parse(res.payload);
+          assert.strictEqual(body.status, "down", `${name} ${url}`);
+          assert.deepStrictEqual(body.checks, { db: { ok: false } }, `${name} ${url}`);
+          assert.deepStrictEqual(
+            Object.keys(body).sort(),
+            ["checks", "status", "timestamp", "version"],
+            `${name} ${url}`,
+          );
+          assert.doesNotMatch(res.payload, /mongo-internal|ECONNREFUSED/, `${name} ${url}`);
+        }
       } finally {
         restore();
       }

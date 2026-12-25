@@ -27,7 +27,8 @@ export function normalizeGeo(list: readonly string[] | string | undefined): stri
   let raw: readonly string[] = [];
   if (typeof list === "string") raw = list.split(",");
   else if (list) raw = list;
-  return raw.map((code) => code.trim().toUpperCase()).filter(Boolean);
+  // ASCII only: "ß".toUpperCase() is "SS", which would pass as a two-letter code
+  return raw.map((code) => code.trim().replace(/[a-z]/g, (c) => c.toUpperCase())).filter(Boolean);
 }
 
 export function validateCpm(min?: number, max?: number): void {
@@ -39,7 +40,6 @@ export function validateCpm(min?: number, max?: number): void {
 /** The free-text fields of a line item that end up in the database. */
 type LineItemText = {
   name: string;
-  geo?: readonly string[] | undefined;
   html?: string | undefined;
 };
 
@@ -49,7 +49,6 @@ type LineItemText = {
  */
 export function validateText(input: LineItemText): void {
   if (hasLoneSurrogate(input.name)) throw badRequest(invalidTextMessage("name"));
-  if (input.geo?.some(hasLoneSurrogate)) throw badRequest(invalidTextMessage("geo"));
   if (input.html !== undefined && hasLoneSurrogate(input.html)) {
     throw badRequest(invalidTextMessage("html"));
   }

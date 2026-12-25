@@ -5,6 +5,8 @@ import { OwnLineItemPreview } from "./creative-preview.js";
 
 /** "300x250": each side 1-99999 px; an upper case X is accepted and lowered later. */
 export const SIZE_PATTERN = "^[1-9][0-9]{0,4}[xX][1-9][0-9]{0,4}$";
+/** A country: exactly two letters (ISO 3166 alpha-2 shape); lower case is upper-cased later. */
+export const GEO_CODE_PATTERN = "^[A-Za-z]{2}$";
 const MAX_SIZES = 10;
 const MAX_GEO = 20;
 const MAX_NAME_LENGTH = 200;
@@ -25,7 +27,7 @@ export function lineItemBodySchema(maxCpm: number) {
         maxItems: MAX_SIZES,
       }),
       adType: Type.Union([Type.Literal("banner"), Type.Literal("video"), Type.Literal("native")]),
-      geo: Type.Array(Type.String({ minLength: 2, maxLength: 8 }), {
+      geo: Type.Array(Type.String({ pattern: GEO_CODE_PATTERN }), {
         default: [],
         maxItems: MAX_GEO,
       }),
@@ -52,6 +54,24 @@ export const LineItemPatchBody = Type.Object(
   { additionalProperties: false },
 );
 export type LineItemPatchBody = Static<typeof LineItemPatchBody>;
+
+/** The winning bid for a slot; the route always sends every field. */
+export const BidResponse = Type.Object(
+  {
+    lineItemId: Type.String(),
+    cpm: Type.Number(),
+    w: Type.Integer(),
+    h: Type.Integer(),
+    adm: Type.String({ description: "The ad markup; empty for an image-only creative" }),
+    adomain: Type.Array(Type.String()),
+    ttl: Type.Integer(),
+    cur: Type.String(),
+  },
+  { description: "The winning line item" },
+);
+
+/** The id of a created line item. */
+export const CreatedLineItem = Type.Object({ id: Type.String() }, { description: "Created" });
 
 /** A line item as its owner sees it. */
 export const OwnLineItem = Type.Object({

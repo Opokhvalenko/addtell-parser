@@ -5,6 +5,7 @@ import {
   loginPerEmailLimit,
   registerPerIpLimit,
 } from "../../plugins/rate-limit.plugin.js";
+import { described, errorResponses } from "../../utils/api-docs.js";
 import { createSemaphore, SemaphoreFullError } from "../../utils/semaphore.js";
 import { restoreDemoAdsForSignIn } from "../adserver/demo-ads.js";
 import { restoreDemoSavedViewsForSignIn } from "../saved-views/demo.js";
@@ -37,6 +38,7 @@ import {
 
 /** A hash takes a fraction of a second: a queue that was full is free again by then. */
 const HASH_BUSY_RETRY_SECONDS = 1;
+const TAGS = ["auth"];
 
 const routes: FastifyPluginAsync = async (app) => {
   await warmUpLoginTiming();
@@ -70,7 +72,12 @@ const routes: FastifyPluginAsync = async (app) => {
     {
       config: { public: true, rateLimit: authLimit },
       preHandler: [registerLimit, globalLimit],
-      schema: { body: RegisterBodySchema, response: { 201: SessionUserSchema } },
+      schema: {
+        tags: TAGS,
+        summary: "Create an account and start a session (sets the session cookies)",
+        body: RegisterBodySchema,
+        response: { 201: SessionUserSchema, ...errorResponses(400, 409, 429, 503) },
+      },
     },
     async (req, reply) => {
       try {
@@ -90,7 +97,12 @@ const routes: FastifyPluginAsync = async (app) => {
     {
       config: { public: true, rateLimit: authLimit },
       preHandler: [perEmailLimit, globalLimit],
-      schema: { body: LoginBodySchema, response: { 200: SessionUserSchema } },
+      schema: {
+        tags: TAGS,
+        summary: "Sign in with email and password (sets the session cookies)",
+        body: LoginBodySchema,
+        response: { 200: SessionUserSchema, ...errorResponses(400, 401, 429, 503) },
+      },
     },
     async (req, reply) => {
       try {
@@ -111,7 +123,12 @@ const routes: FastifyPluginAsync = async (app) => {
     "/demo",
     {
       config: { public: true, rateLimit: authLimit },
-      schema: { body: DemoBodySchema, response: { 200: SessionUserSchema } },
+      schema: {
+        tags: TAGS,
+        summary: "Sign in to the demo account, no password (sets the session cookies)",
+        body: DemoBodySchema,
+        response: { 200: SessionUserSchema, ...errorResponses(400, 404, 429) },
+      },
     },
     async (req, reply) => {
       const demo = await findDemoUser(app);
@@ -131,7 +148,11 @@ const routes: FastifyPluginAsync = async (app) => {
     "/refresh",
     {
       config: { public: true, rateLimit: authLimit },
-      schema: { response: { 200: SessionUserSchema } },
+      schema: {
+        tags: TAGS,
+        summary: "Renew the session from the refresh cookie",
+        response: { 200: SessionUserSchema, ...errorResponses(401, 429) },
+      },
     },
     async (req, reply) => {
       const refreshToken = readRefreshCookie(req.cookies?.[REFRESH_COOKIE]);
@@ -146,17 +167,35 @@ const routes: FastifyPluginAsync = async (app) => {
 
   app.get(
     "/me",
-    { preHandler: app.authenticate, schema: { response: { 200: SessionUserSchema } } },
+    {
+      preHandler: app.authenticate,
+      schema: {
+        tags: TAGS,
+        summary: "The signed-in user",
+        response: { 200: SessionUserSchema, ...errorResponses(401, 429) },
+      },
+    },
     async (req) => {
       const { id, email } = req.user as SessionUser;
       return { id, email };
     },
   );
 
-  app.post("/logout", { config: { public: true } }, async (req, reply) => {
-    await endSession(app, reply, readRefreshCookie(req.cookies?.[REFRESH_COOKIE]));
-    return { ok: true };
-  });
+  app.post(
+    "/logout",
+    {
+      config: { public: true },
+      schema: {
+        tags: TAGS,
+        summary: "End the session and clear the session cookies",
+        response: { 200: described("`{ ok: true }`"), ...errorResponses(429) },
+      },
+    },
+    async (req, reply) => {
+      await endSession(app, reply, readRefreshCookie(req.cookies?.[REFRESH_COOKIE]));
+      return { ok: true };
+    },
+  );
 };
 
 export default routes;

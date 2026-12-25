@@ -92,7 +92,7 @@ describe("own ad server: GET /api/bid", () => {
     assert.equal((await bid("size=300x250&type=banner&geo=UA")).statusCode, 200);
   });
 
-  test("ad type: the requested type is served; a missing or unknown type means banner", async () => {
+  test("ad type: the requested type is served, in any case; a missing type means banner", async () => {
     const bannerId = await createdId({ name: "Banner" });
     // The video item bids higher, so a wrong fallback to "any type" would serve it, not the banner
     const videoId = await createdId({ name: "Video", adType: "video", maxCpm: 5 });
@@ -104,8 +104,48 @@ describe("own ad server: GET /api/bid", () => {
     };
     assert.equal(await servedId("size=300x250&type=video"), videoId);
     assert.equal(await servedId("size=300x250&type=VIDEO"), videoId);
-    assert.equal(await servedId("size=300x250&type=unknown"), bannerId);
     assert.equal(await servedId("size=300x250"), bannerId);
+  });
+
+  test("create: a country that is not two letters is a 400 and nothing is stored", async () => {
+    for (const geo of ["USA", "U1", " us "]) {
+      const res = await createLineItem({ geo: [geo] });
+      assert.equal(res.statusCode, 400, geo);
+    }
+    assert.equal(await app.prisma.lineItem.count(), 0);
+  });
+
+  test("ad type: an unknown or empty type is a 400, not a banner", async () => {
+    await createLineItem({});
+    for (const type of ["unknown", "xyz", ""]) {
+      const res = await bid(`size=300x250&type=${type}`);
+      assert.equal(res.statusCode, 400, `type=${type}`);
+      assert.deepEqual(Object.keys(res.json()).sort(), ["error", "statusCode"], `type=${type}`);
+    }
+  });
+
+  test("geo: a code that is not two letters is a 400; lower case still matches", async () => {
+    await createLineItem({ geo: ["US"] });
+    for (const geo of ["USA", "U1", "U", "1"]) {
+      assert.equal((await bid(`size=300x250&type=banner&geo=${geo}`)).statusCode, 400, geo);
+    }
+    assert.equal((await bid("size=300x250&type=banner&geo=us")).statusCode, 200);
+  });
+
+  test("a 200 sends every bid field (the response schema drops none)", async () => {
+    await createLineItem({});
+    const res = await bid();
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(Object.keys(res.json()).sort(), [
+      "adm",
+      "adomain",
+      "cpm",
+      "cur",
+      "h",
+      "lineItemId",
+      "ttl",
+      "w",
+    ]);
   });
 
   test("size: an upper-case X matches the stored lower-case size", async () => {

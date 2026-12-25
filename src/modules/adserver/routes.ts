@@ -1,5 +1,6 @@
 import type { Multipart, MultipartFile } from "@fastify/multipart";
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
+import { errorResponses, noContent } from "../../utils/api-docs.js";
 import { countCollection } from "../../utils/mongo-count.js";
 import { IMPRESSION_COLLECTION } from "../../utils/mongo-ttl.js";
 import { createThrottledCountLog } from "../../utils/throttled-log.js";
@@ -7,6 +8,9 @@ import { type BudgetSkipReason, createWriteBudget } from "../../utils/write-budg
 import { isCapped } from "./pipeline/frequencyCap.js";
 import { impressionRepo } from "./repo/impressionRepo.js";
 import {
+  BidResponse,
+  CreatedLineItem,
+  GEO_CODE_PATTERN,
   type LineItemBody,
   LineItemParams,
   LineItemPatchBody,
@@ -20,15 +24,22 @@ import { createLineItem } from "./service/create.js";
 import { deleteOwnLineItem, listOwnLineItems, setLineItemActive } from "./service/manage.js";
 import { pickLineItem } from "./service/pick.js";
 import type { BidQuery, SizeKey } from "./types.js";
-import { assertMatches, formNumber, normalizeGeo, parseSizesList } from "./utils/validate.js";
+import {
+  assertMatches,
+  badRequest,
+  formNumber,
+  normalizeGeo,
+  parseSizesList,
+} from "./utils/validate.js";
 
 const BidQuerySchema = {
   type: "object",
   required: ["size"],
   properties: {
     size: { type: "string", pattern: SIZE_PATTERN },
-    geo: { type: "string", minLength: 2, maxLength: 8 },
-    type: { type: "string" },
+    geo: { type: "string", pattern: GEO_CODE_PATTERN },
+    // Checked by parseAdType: Ajv has no case-insensitive enum
+    type: { type: "string", description: "banner, video or native, any case; banner if missing" },
     floorCpm: { type: "number", minimum: 0 },
   },
   additionalProperties: false,
@@ -38,6 +49,7 @@ type ReqWithUid = FastifyRequest & { uid?: string };
 const ANONYMOUS_UID = "anon";
 const CREATE_WINDOW = "1 minute";
 const NOT_FOUND = "Line item not found";
+const TAGS = ["adserver"];
 
 const AD_TYPES = ["banner", "video", "native"] as const;
 type AdType = (typeof AD_TYPES)[number];
@@ -46,10 +58,12 @@ function isAdType(x: string): x is AdType {
   return (AD_TYPES as readonly string[]).includes(x);
 }
 
-function parseAdType(value: unknown): AdType {
-  const normalized = String(value ?? "").toLowerCase();
+/** A missing type means banner; any other value must name a type, in any case. */
+function parseAdType(value: string | undefined): AdType {
+  if (value === undefined) return "banner";
+  const normalized = value.toLowerCase();
   if (isAdType(normalized)) return normalized;
-  return "banner";
+  throw badRequest(`type must be one of: ${AD_TYPES.join(", ")}`);
 }
 
 /** The form's text fields as a line item body; the schema then checks it like a JSON body. */
@@ -125,13 +139,24 @@ const routes: FastifyPluginAsync = async (app) => {
       // A HEAD route would run the handler (and store an impression) under its own rate-limit
       // counter: one IP would get twice the writes the impression budget is sized for
       exposeHeadRoute: false,
-      schema: { querystring: BidQuerySchema },
+      schema: {
+        tags: TAGS,
+        summary: "The best line item for an ad slot (publisher pages)",
+        querystring: BidQuerySchema,
+        response: {
+          200: BidResponse,
+          204: noContent("No line item for this slot"),
+          ...errorResponses(400, 429),
+        },
+      },
       // Called anonymously by publisher pages
       config: { public: true, rateLimit: { max: 120 } },
     },
     async (req, reply) => {
       // The schema requires `size`; the rest is optional
       const query = req.query as Partial<BidQuery> & Pick<BidQuery, "size">;
+      // Before any lookup or write: an unknown type is the caller's mistake
+      const type = parseAdType(query.type);
       // Only the server-signed cookie: an id from the query would let a client spend
       // (or reset) someone else's frequency cap
       const uid = (req as ReqWithUid).uid ?? ANONYMOUS_UID;
@@ -142,7 +167,7 @@ const routes: FastifyPluginAsync = async (app) => {
       const lineItem = await pickLineItem(app, {
         size: query.size.toLowerCase() as SizeKey,
         geo: getGeo(query.geo),
-        type: parseAdType(query.type),
+        type,
         uid,
         floorCpm: getFloor(query.floorCpm),
         viewerId,
@@ -167,13 +192,27 @@ const routes: FastifyPluginAsync = async (app) => {
 
   app.get(
     "/adserver/line-items",
-    { schema: { response: { 200: OwnLineItemList } } },
+    {
+      schema: {
+        tags: TAGS,
+        summary: "The signed-in user's line items",
+        response: { 200: OwnLineItemList, ...errorResponses(401, 429) },
+      },
+    },
     async (req) => ({ items: await listOwnLineItems(app, ownerOf(req)) }),
   );
 
   app.patch<{ Params: LineItemParams; Body: LineItemPatchBody }>(
     "/adserver/line-items/:id",
-    { schema: { params: LineItemParams, body: LineItemPatchBody, response: { 200: OwnLineItem } } },
+    {
+      schema: {
+        tags: TAGS,
+        summary: "Pause or resume an own line item",
+        params: LineItemParams,
+        body: LineItemPatchBody,
+        response: { 200: OwnLineItem, ...errorResponses(400, 401, 404, 429) },
+      },
+    },
     async (req) => {
       const item = await setLineItemActive(app, ownerOf(req), req.params.id, req.body.active);
       // Same answer for "does not exist" and "belongs to someone else"
@@ -184,7 +223,14 @@ const routes: FastifyPluginAsync = async (app) => {
 
   app.delete<{ Params: LineItemParams }>(
     "/adserver/line-items/:id",
-    { schema: { params: LineItemParams } },
+    {
+      schema: {
+        tags: TAGS,
+        summary: "Delete an own line item",
+        params: LineItemParams,
+        response: { 204: noContent("Deleted"), ...errorResponses(400, 401, 404, 429) },
+      },
+    },
     async (req, reply) => {
       if (!(await deleteOwnLineItem(app, ownerOf(req), req.params.id))) {
         throw app.httpErrors.notFound(NOT_FOUND);
@@ -195,7 +241,15 @@ const routes: FastifyPluginAsync = async (app) => {
 
   app.post<{ Body: LineItemBody }>(
     "/adserver/line-items",
-    { schema: { body: lineItemBody }, config: { rateLimit: createLimit } },
+    {
+      schema: {
+        tags: TAGS,
+        summary: "Create a line item with an HTML creative or an existing creativeId",
+        body: lineItemBody,
+        response: { 201: CreatedLineItem, ...errorResponses(400, 401, 404, 409, 429) },
+      },
+      config: { rateLimit: createLimit },
+    },
     async (req, reply) => {
       const { id } = await createLineItem(app, ownerOf(req), req.body);
       return reply.code(201).send({ id });
@@ -203,30 +257,42 @@ const routes: FastifyPluginAsync = async (app) => {
   );
 
   // Form submit from the "Create ad" page (multipart: optional image file)
-  app.post("/ads/lineitems", { config: { rateLimit: createLimit } }, async (req, reply) => {
-    if (!req.isMultipart()) throw app.httpErrors.badRequest("multipart/form-data required");
+  app.post(
+    "/ads/lineitems",
+    {
+      schema: {
+        tags: TAGS,
+        summary: "Create a line item from the «Create ad» form (multipart, optional image)",
+        response: { 201: CreatedLineItem, ...errorResponses(400, 401, 404, 409, 413, 429) },
+      },
+      config: { rateLimit: createLimit },
+    },
+    async (req, reply) => {
+      if (!req.isMultipart()) throw app.httpErrors.badRequest("multipart/form-data required");
 
-    const fields: Record<string, string | undefined> = {};
-    let image: Buffer | null = null;
-    const isFile = (part: Multipart | MultipartFile): part is MultipartFile => part.type === "file";
-    for await (const part of req.parts() as AsyncIterableIterator<Multipart | MultipartFile>) {
-      if (isFile(part)) {
-        // The client's file name and MIME type are ignored: the bytes decide the type
-        image = await part.toBuffer();
-      } else {
-        fields[part.fieldname] = String(part.value ?? "");
+      const fields: Record<string, string | undefined> = {};
+      let image: Buffer | null = null;
+      const isFile = (part: Multipart | MultipartFile): part is MultipartFile =>
+        part.type === "file";
+      for await (const part of req.parts() as AsyncIterableIterator<Multipart | MultipartFile>) {
+        if (isFile(part)) {
+          // The client's file name and MIME type are ignored: the bytes decide the type
+          image = await part.toBuffer();
+        } else {
+          fields[part.fieldname] = String(part.value ?? "");
+        }
       }
-    }
 
-    // Same rules as the JSON route: no unknown ad type turned into a banner, same bounds
-    const body = formToBody(fields);
-    assertMatches(lineItemBody, body);
-    const { id } = await createLineItem(app, ownerOf(req), {
-      ...body,
-      image: nonEmpty(image),
-    });
-    return reply.code(201).send({ id });
-  });
+      // Same rules as the JSON route: no unknown ad type turned into a banner, same bounds
+      const body = formToBody(fields);
+      assertMatches(lineItemBody, body);
+      const { id } = await createLineItem(app, ownerOf(req), {
+        ...body,
+        image: nonEmpty(image),
+      });
+      return reply.code(201).send({ id });
+    },
+  );
 };
 
 /** An empty file part (a file input left blank) counts as no image. */

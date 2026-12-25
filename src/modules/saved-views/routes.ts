@@ -1,4 +1,5 @@
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
+import { errorResponses, noContent } from "../../utils/api-docs.js";
 import { SavedView, SavedViewBody, SavedViewList, SavedViewParams } from "./schemas.js";
 import { createSavedView, deleteSavedView, listSavedViews, updateSavedView } from "./service.js";
 
@@ -21,7 +22,7 @@ const routes: FastifyPluginAsync = async (app) => {
       schema: {
         tags: TAGS,
         summary: "The signed-in user's saved stats views, oldest first",
-        response: { 200: SavedViewList },
+        response: { 200: SavedViewList, ...errorResponses(401, 429) },
       },
     },
     async (req) => ({ items: await listSavedViews(app, userOf(req)) }),
@@ -34,7 +35,7 @@ const routes: FastifyPluginAsync = async (app) => {
         tags: TAGS,
         summary: "Save a stats view (name unique per user, case ignored)",
         body: SavedViewBody,
-        response: { [CREATED]: SavedView },
+        response: { [CREATED]: SavedView, ...errorResponses(400, 401, 409, 429) },
       },
       config: { rateLimit: writeLimit },
     },
@@ -52,7 +53,7 @@ const routes: FastifyPluginAsync = async (app) => {
         summary: "Replace a saved stats view",
         params: SavedViewParams,
         body: SavedViewBody,
-        response: { 200: SavedView },
+        response: { 200: SavedView, ...errorResponses(400, 401, 404, 409, 429) },
       },
       config: { rateLimit: writeLimit },
     },
@@ -66,7 +67,12 @@ const routes: FastifyPluginAsync = async (app) => {
   app.delete<{ Params: SavedViewParams }>(
     "/saved-views/:id",
     {
-      schema: { tags: TAGS, summary: "Delete a saved stats view", params: SavedViewParams },
+      schema: {
+        tags: TAGS,
+        summary: "Delete a saved stats view",
+        params: SavedViewParams,
+        response: { [NO_CONTENT]: noContent("Deleted"), ...errorResponses(400, 401, 404, 429) },
+      },
       config: { rateLimit: writeLimit },
     },
     async (req, reply) => {

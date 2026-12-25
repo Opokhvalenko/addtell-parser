@@ -71,11 +71,6 @@ export default fp(
         imgSrc: "'self' data: blob: https:",
         frameSrc: "'self'",
       });
-    // Swagger UI's page is the library's own, with inline scripts and no nonce
-    const docsCsp = htmlCsp(frameAncestors, {
-      scriptSrc: "'self' 'unsafe-inline'",
-      imgSrc: "'self' data: https:",
-    });
 
     const nonces = new WeakMap<FastifyReply, string>();
     app.decorateReply("cspNonce", {
@@ -96,13 +91,8 @@ export default fp(
       const isHtml = String(reply.getHeader("content-type") ?? "").startsWith("text/html");
 
       const isImage = request.routeOptions?.url === IMAGE_ROUTE;
-      const csp = isImage
-        ? IMAGE_CSP
-        : isDocs
-          ? docsCsp
-          : isHtml
-            ? pageCsp(nonces.get(reply))
-            : API_CSP;
+      // /docs gets Swagger UI's own policy from swagger.plugin.ts (`staticCSP`), set after this
+      const csp = isImage ? IMAGE_CSP : isHtml ? pageCsp(nonces.get(reply)) : API_CSP;
       reply.header("Content-Security-Policy", csp);
 
       if (csp === API_CSP || frameAncestors === "'none'") {
