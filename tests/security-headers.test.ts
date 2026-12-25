@@ -93,11 +93,15 @@ describe("security headers", () => {
     assert.notEqual(nonces[0], nonces[1], "a new nonce per request");
   });
 
-  test("API docs run without eval", async () => {
+  test("API docs: Swagger UI's own policy, inline styles only, no inline or eval scripts", async () => {
     const res = await app.inject({ method: "GET", url: "/docs/" });
     assert.equal(res.statusCode, 200);
-    const csp = directives(res.headers["content-security-policy"]);
-    assert.doesNotMatch(csp.get("script-src") ?? "", /'unsafe-eval'/);
+    const header = res.headers["content-security-policy"];
+    assert.equal(typeof header, "string", "exactly one CSP header");
+    const csp = directives(header);
+    assert.equal(csp.get("style-src"), "'self' https: 'unsafe-inline'");
+    assert.equal(csp.get("script-src"), "'self'");
+    assert.equal(csp.get("script-src-attr"), "'none'");
     assert.equal(csp.get("frame-ancestors"), "'self'");
   });
 

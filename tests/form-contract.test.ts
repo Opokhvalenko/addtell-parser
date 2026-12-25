@@ -5,7 +5,11 @@ import { runInNewContext } from "node:vm";
 import { Value } from "@sinclair/typebox/value";
 import type { FastifyInstance } from "fastify";
 import { formToBody } from "../src/modules/adserver/routes.js";
-import { lineItemBodySchema, SIZE_PATTERN } from "../src/modules/adserver/schemas.js";
+import {
+  GEO_CODE_PATTERN,
+  lineItemBodySchema,
+  SIZE_PATTERN,
+} from "../src/modules/adserver/schemas.js";
 import { MAX_SIZES_FIELD_LENGTH, validateCpm } from "../src/modules/adserver/utils/validate.js";
 import { multipart, PNG_1X1 } from "./multipart.js";
 import { closeTestApp, createTestApp } from "./setup.js";
@@ -40,19 +44,13 @@ function scriptBlock<T>(blocks: string[], names: string[], sandbox: object = {})
 
 type Rules = {
   RULES: Record<
-    | "nameMax"
-    | "sizesMax"
-    | "sizesFieldMax"
-    | "geoMax"
-    | "geoCodeMin"
-    | "geoCodeMax"
-    | "frequencyMax"
-    | "htmlMax",
+    "nameMax" | "sizesMax" | "sizesFieldMax" | "geoMax" | "frequencyMax" | "htmlMax",
     number
   >;
   SIZE_RE: RegExp;
+  GEO_RE: RegExp;
 };
-const { RULES, SIZE_RE } = scriptBlock<Rules>(["rules"], ["RULES", "SIZE_RE"]);
+const { RULES, SIZE_RE, GEO_RE } = scriptBlock<Rules>(["rules"], ["RULES", "SIZE_RE", "GEO_RE"]);
 const { SERVER_FIELDS, FIELD_ORDER } = scriptBlock<{
   SERVER_FIELDS: Array<[RegExp, string]>;
   FIELD_ORDER: string[];
@@ -98,8 +96,6 @@ describe("the form's limits are the server's", () => {
     assert.equal(RULES.sizesMax, props.sizes.maxItems);
     assert.equal(RULES.sizesFieldMax, MAX_SIZES_FIELD_LENGTH);
     assert.equal(RULES.geoMax, props.geo.maxItems);
-    assert.equal(RULES.geoCodeMin, props.geo.items.minLength);
-    assert.equal(RULES.geoCodeMax, props.geo.items.maxLength);
     assert.equal(RULES.frequencyMax, props.frequencyPerDay.maximum);
     assert.equal(RULES.htmlMax, props.html.maxLength);
   });
@@ -152,6 +148,14 @@ describe("the form's limits are the server's", () => {
     const samples = ["300x250", "1x1", "99999x99999", "300X250", "0x0", "300x0", "100000x1"];
     for (const size of [...samples, "01x5", "300 x 250", "x250", "300x", "3e2x250", "-1x5"]) {
       assert.equal(SIZE_RE.test(size), server.test(size), size);
+    }
+  });
+
+  test("a country code passes in the browser exactly when it passes on the server", () => {
+    assert.equal(props.geo.items.pattern, GEO_CODE_PATTERN);
+    const server = new RegExp(GEO_CODE_PATTERN);
+    for (const code of ["US", "ua", "Pl", "USA", "U", "U1", "11", "", "U S", "ÜA"]) {
+      assert.equal(GEO_RE.test(code), server.test(code), code);
     }
   });
 });
@@ -254,8 +258,11 @@ describe("what the form lets through, the server accepts", () => {
       "",
       "us, ua",
       "U",
+      "USA",
+      "U1",
+      "ua",
       "USAAAAAA",
-      "USAAAAAAA",
+      "ß",
       Array(20).fill("US").join(","),
       Array(21).fill("US").join(","),
     ];
@@ -263,6 +270,8 @@ describe("what the form lets through, the server accepts", () => {
       const sent = V.normaliseGeo(typed);
       assert.equal(V.geoListOk(sent), serverAccepts({ geo: sent }), typed);
     }
+    // Upper case for ASCII only: "ß".toUpperCase() is "SS", a valid-looking code
+    assert.equal(V.normaliseGeo("ß, ua"), "ß,UA");
   });
 });
 
@@ -312,6 +321,9 @@ describe("the form's map of server errors", () => {
     ["Max CPM over the ceiling", { maxCpm: "OVER" }, PNG_1X1, "maxCpm"],
     ["Max CPM below Min CPM", { minCpm: "5", maxCpm: "2" }, PNG_1X1, "maxCpm"],
     ["a one-letter country", { geo: "U" }, PNG_1X1, "geo"],
+    ["a three-letter country", { geo: "USA" }, PNG_1X1, "geo"],
+    ["a country with a digit", { geo: "U1" }, PNG_1X1, "geo"],
+    ["a letter that upper-cases to two", { geo: "ß" }, PNG_1X1, "geo"],
     ["21 countries", { geo: Array(21).fill("US").join(",") }, PNG_1X1, "geo"],
     ["fractional frequency cap", { frequencyPerDay: "1.5" }, PNG_1X1, "frequencyPerDay"],
     ["unknown ad type", { adType: "popup" }, PNG_1X1, "adType"],
@@ -350,6 +362,15 @@ describe("the form's map of server errors", () => {
       .join("\r\n");
     const res = await create({ html });
     assert.equal(res.statusCode, 201, res.body);
+  });
+
+  test("countries typed in lower case with spaces are stored as upper-case codes", async () => {
+    const res = await create({ geo: " ua, pl " }, PNG_1X1);
+    assert.equal(res.statusCode, 201, res.body);
+    const item = await app.prisma.lineItem.findUnique({
+      where: { id: res.json<{ id: string }>().id },
+    });
+    assert.deepEqual(item?.geo, ["UA", "PL"]);
   });
 
   test("a 400 that is not about a field goes above the button", async () => {

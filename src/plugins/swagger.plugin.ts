@@ -41,6 +41,23 @@ export function mergeVary(existing: unknown): string {
 
 const SERVER_DESCRIPTION = "Server";
 
+/**
+ * Swagger UI's own CSP (`staticCSP`) with inline styles allowed: the UI sets `style` attributes
+ * from its script, which the strict policy blocks. Scripts stay without 'unsafe-inline'.
+ */
+export function allowInlineStyle(csp: string): string {
+  return csp
+    .split(";")
+    .map((directive) => {
+      const trimmed = directive.trim();
+      if (!trimmed.startsWith("style-src ") || trimmed.includes("'unsafe-inline'"))
+        return directive;
+      return ` ${trimmed} 'unsafe-inline'`;
+    })
+    .join(";")
+    .trim();
+}
+
 function withServers(s: Readonly<Record<string, unknown>>, url: string): Record<string, unknown> {
   return { ...s, servers: [{ url, description: SERVER_DESCRIPTION }] };
 }
@@ -95,6 +112,14 @@ export default fp(
           description: "AdTell - AdServer Platform API Documentation",
         },
         servers: [{ url: baseUrl, description: SERVER_DESCRIPTION }],
+        // Every operation has one of these (a test checks it), so the UI has no «default» group
+        tags: [
+          { name: "auth", description: "Accounts and sessions (cookies)" },
+          { name: "adserver", description: "Bids, line items, ad images and the «Create ad» form" },
+          { name: "analytics", description: "Events, stats, CSV export and saved views" },
+          { name: "feed", description: "News feed and articles" },
+          { name: "health", description: "Liveness checks" },
+        ],
         components: {
           securitySchemes: {
             cookieAuth: {
@@ -122,6 +147,10 @@ export default fp(
         routePrefix: "/docs",
         uiConfig: { docExpansion: "list", deepLinking: true },
         transformSpecificationClone: true,
+        // In every environment, so local runs and tests see the policy production sends. It
+        // replaces the security-headers CSP for /docs (its onSend hook runs later)
+        staticCSP: true,
+        transformStaticCSP: allowInlineStyle,
         transformSpecification: (spec, req, reply) => {
           // Also in production, where the URL no longer depends on the request: one code path
           reply.header("vary", mergeVary(reply.getHeader("vary")));
@@ -135,8 +164,6 @@ export default fp(
           return withServers(spec as Readonly<Record<string, unknown>>, url);
         },
       };
-
-      if (isProd) uiOpts.staticCSP = true;
 
       app.register(swaggerUi, uiOpts);
     });

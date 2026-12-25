@@ -6,6 +6,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest, LogLevel } from "fa
 import fp from "fastify-plugin";
 import { deployedVersion } from "../config/version.js";
 import { createLoadCache } from "../modules/analytics/load-cache.js";
+import { described } from "../utils/api-docs.js";
 
 /* helpers */
 function hasClickHouse(
@@ -139,8 +140,21 @@ export default fp(
     };
 
     const options = healthRouteOptions(app.log.level);
-    app.get("/health", options, handler);
-    app.get("/api/health", options, handler);
+    // Description only: the 503 body is the same report, not the error shape
+    const report = (summary: string) => ({
+      ...options,
+      schema: {
+        tags: ["health"],
+        summary,
+        response: {
+          200: described("ok or degraded: { status, checks, version, timestamp }"),
+          503: described("down: the same report"),
+        },
+      },
+    });
+    app.get("/health", report("Liveness and dependency checks"), handler);
+    // Probed by the hosting platform and the site's checks
+    app.get("/api/health", report("The same checks under /api (the platform's probe)"), handler);
   },
   { name: "health" },
 );

@@ -4,6 +4,7 @@ import {
   renderCreateLineItem,
 } from "../../modules/adserver/ssr/pages/create-lineitem.js";
 import "@fastify/jwt";
+import { errorResponses, noContent } from "../../utils/api-docs.js";
 
 type JwtUser = { id: string; email: string };
 
@@ -40,7 +41,25 @@ const pagesRoutes: FastifyPluginAsync = async (app) => {
     reply.header("cache-control", "no-store").type("text/html").send(html);
   };
 
-  app.get("/create-lineitem", { config: { public: true } }, renderCreate);
+  app.get(
+    "/create-lineitem",
+    {
+      config: { public: true },
+      schema: {
+        tags: ["adserver"],
+        summary: "The «Create ad» form page (HTML)",
+        response: {
+          200: {
+            description: "The form page",
+            content: { "text/html": { schema: { type: "string" } } },
+          },
+          302: noContent("Not signed in: redirect to the site's login page"),
+          ...errorResponses(429),
+        },
+      },
+    },
+    renderCreate,
+  );
 };
 
 export default pagesRoutes;

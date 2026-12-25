@@ -275,12 +275,11 @@
         sizesMax: 10,
         sizesFieldMax: 200,
         geoMax: 20,
-        geoCodeMin: 2,
-        geoCodeMax: 8,
         frequencyMax: 1000,
         htmlMax: 20000,
       };
       const SIZE_RE = /^[1-9]\d{0,4}x[1-9]\d{0,4}$/i;
+      const GEO_RE = /^[A-Za-z]{2}$/;
       /* rules:end */
 
       /* server-errors:start: the field a 400 belongs to, picked by the start of the server's
@@ -367,7 +366,7 @@
       /* validators:start: pure checks of what was typed (no page access); a test runs them next to
          the server's own parsing of the same text */
       const splitList = (raw) => String(raw || '').split(',').map((s) => s.trim()).filter(Boolean);
-      const normaliseGeo = (raw) => splitList(raw).map((s) => s.toUpperCase()).join(',');
+      const normaliseGeo = (raw) => splitList(raw).map((s) => s.replace(/[a-z]/g, (c) => c.toUpperCase())).join(',');
       // The number fields are text inputs: a number input in Chrome drops a typed comma, so "1,5"
       // became 15 with no error. A decimal comma is read as a dot; "1,000" stays as typed and fails
       const normaliseNumber = (raw) => {
@@ -383,7 +382,7 @@
       const geoListOk = (raw) => {
         const list = splitList(raw);
         return list.length <= RULES.geoMax
-          && list.every((c) => c.length >= RULES.geoCodeMin && c.length <= RULES.geoCodeMax);
+          && list.every((c) => GEO_RE.test(c));
       };
       // '' is "not set" (the server's default applies)
       const decimalOk = (v, max) => v === '' || (/^(?:\d+\.?\d*|\.\d+)$/.test(v) && Number(v) <= max);

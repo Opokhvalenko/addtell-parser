@@ -1,5 +1,6 @@
 import type { FastifyPluginAsync } from "fastify";
 import { articleRateLimit } from "../../plugins/rate-limit.plugin.js";
+import { described, errorResponses } from "../../utils/api-docs.js";
 import { UnsafeUrlError, UpstreamError } from "../../utils/safe-fetch.js";
 import { type ParsedArticle, parseArticleByUrl } from "./articleService.js";
 import { findServedItem, findServedItemByUrl, type ServedItem } from "./feedService.js";
@@ -8,6 +9,11 @@ import { allowedFeedUrls } from "./sources.js";
 
 const NOT_SERVED = "Not a feed article";
 const BUSY = "Too many articles are loading, try again shortly";
+const TAGS = ["feed"];
+// The body is sent unchanged: a schema would have to list every optional field
+const ARTICLE = described(
+  "The cleaned article: url, html and content; canonicalUrl, title, siteName, description, author and publishedAt when found",
+);
 
 /**
  * Article pages. The server only fetches links that its own feed sync stored from configured
@@ -42,7 +48,12 @@ const routes: FastifyPluginAsync = async (app) => {
       // Guests read articles too; HEAD would start the same fetch, so it is not exposed
       config: { public: true, rateLimit: articleRateLimit(app) },
       exposeHeadRoute: false,
-      schema: { params: ArticleParamsSchema },
+      schema: {
+        tags: TAGS,
+        summary: "An article of the feed, by its feed item id",
+        params: ArticleParamsSchema,
+        response: { 200: ARTICLE, ...errorResponses(400, 404, 429, 502, 503) },
+      },
     },
     async (req) => {
       const { id } = req.params as ArticleParams;
@@ -57,7 +68,12 @@ const routes: FastifyPluginAsync = async (app) => {
     {
       config: { rateLimit: articleRateLimit(app) },
       exposeHeadRoute: false,
-      schema: { querystring: ArticleQuerySchema },
+      schema: {
+        tags: TAGS,
+        summary: "An article of the feed, by its link (old route, signed-in users only)",
+        querystring: ArticleQuerySchema,
+        response: { 200: ARTICLE, ...errorResponses(400, 401, 404, 429, 502, 503) },
+      },
     },
     async (req) => {
       const { url } = req.query as { url: string };

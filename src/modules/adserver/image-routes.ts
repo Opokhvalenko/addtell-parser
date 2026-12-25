@@ -1,4 +1,5 @@
 import type { FastifyPluginAsync } from "fastify";
+import { errorResponses } from "../../utils/api-docs.js";
 
 /** The key is a UUID v4 made by the server (`randomUUID`). */
 const IMAGE_KEY = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -22,18 +23,9 @@ const imageRoutes: FastifyPluginAsync = async (app) => {
         response: {
           200: {
             description: "The image bytes (PNG, JPEG, GIF or WebP)",
-            type: "string",
-            format: "binary",
+            content: { "image/*": { schema: { type: "string", format: "binary" } } },
           },
-          404: {
-            description: "No image with this key",
-            type: "object",
-            properties: {
-              statusCode: { type: "integer" },
-              error: { type: "string" },
-              message: { type: "string" },
-            },
-          },
+          ...errorResponses(404, 429),
         },
       },
     },

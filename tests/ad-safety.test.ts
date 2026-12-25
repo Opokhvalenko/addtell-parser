@@ -276,6 +276,25 @@ describe("ad safety", () => {
       assert.equal((await create(bob)).statusCode, 201, "the cap is per account");
     });
 
+    test("form: at the cap → 409 with the error body, nothing stored", async () => {
+      for (let i = 0; i < LINE_ITEM_CAP; i++) {
+        const creativeId = (await app.prisma.creative.findFirst({ select: { id: true } }))?.id;
+        await createId(alice, creativeId ? { creativeId, html: undefined } : {});
+      }
+      const items = await app.prisma.lineItem.count();
+      const res = await submitForm(alice, FORM);
+      assert.equal(res.statusCode, 409, res.body);
+      assert.deepEqual(Object.keys(res.json()).sort(), ["error", "statusCode"]);
+      assert.equal(await app.prisma.lineItem.count(), items);
+    });
+
+    test("form: an unknown creativeId → 404, nothing stored", async () => {
+      const { html: _html, ...withoutHtml } = FORM;
+      const res = await submitForm(alice, { ...withoutHtml, creativeId: UNKNOWN_ID });
+      assert.equal(res.statusCode, 404, res.body);
+      assert.equal(await app.prisma.lineItem.count(), 0);
+    });
+
     test(`creative ${CREATIVE_CAP + 1} is refused with 409; reusing an own creative still works`, async () => {
       await createId(alice);
       const reused = await createId(alice);
@@ -373,6 +392,12 @@ describe("ad safety", () => {
       assert.equal(new Set(answers).size, 1, "identical bodies");
       const still = await app.prisma.lineItem.findUnique({ where: { id: bobs } });
       assert.equal(still?.active, true, "Bob's ad is untouched");
+    });
+
+    test("an id longer than 64 characters → 400 on delete, as documented", async () => {
+      const res = await remove(alice, "a".repeat(65));
+      assert.equal(res.statusCode, 400, res.body);
+      assert.deepEqual(Object.keys(res.json()).sort(), ["error", "statusCode"]);
     });
 
     test("deleting removes the ad and its unused creative; deleting again is a 404", async () => {

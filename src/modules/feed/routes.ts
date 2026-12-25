@@ -1,6 +1,7 @@
 import type { FeedItem } from "@prisma/client";
 import type { FastifyPluginAsync } from "fastify";
 
+import { errorResponses } from "../../utils/api-docs.js";
 import { normalizeError } from "../../utils/errors.js";
 import { UpstreamError } from "../../utils/safe-fetch.js";
 import { getOrParseFeed } from "./feedService.js";
@@ -41,7 +42,12 @@ const feedRoutes: FastifyPluginAsync = async (app) => {
     "/feed",
     {
       config: { public: true },
-      schema: { querystring: FeedQuerySchema, response: { 200: FeedResponseSchema } },
+      schema: {
+        tags: ["feed"],
+        summary: "The stored items of a configured news feed (the default one if no url)",
+        querystring: FeedQuerySchema,
+        response: { 200: FeedResponseSchema, ...errorResponses(400, 429, 502) },
+      },
     },
     async (req, _reply) => {
       const requested = req.query.url;

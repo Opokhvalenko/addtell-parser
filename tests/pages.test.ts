@@ -18,6 +18,15 @@ describe("server-rendered line-item form", () => {
     await closeTestApp(app);
   });
 
+  test("a guest is sent to the site's login page, back here after", async () => {
+    const res = await app.inject({ method: "GET", url: "/create-lineitem?theme=dark" });
+    assert.equal(res.statusCode, 302);
+    assert.equal(
+      res.headers.location,
+      `${app.config.APP_ORIGIN || "http://localhost:5173"}/login?next=%2Fcreate-lineitem`,
+    );
+  });
+
   test("loads Tailwind in the document head, not only inside the shadow root", async () => {
     const register = await app.inject({
       method: "POST",
@@ -33,6 +42,8 @@ describe("server-rendered line-item form", () => {
       headers: { cookie: `token=${token}` },
     });
     assert.equal(res.statusCode, 200);
+    // Documented as text/html: the response schema must not turn the page into JSON
+    assert.match(String(res.headers["content-type"]), /^text\/html/);
     // Browsers ignore @property and @font-face inside a shadow root: without the document-level
     // copy the focus rings have no value and the form falls back to the system font
     const headEnd = res.body.indexOf("</head>");

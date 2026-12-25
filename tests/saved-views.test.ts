@@ -485,6 +485,12 @@ describe("saved views", () => {
       assert.equal(bodies.size, 1);
     });
 
+    test("an id longer than 64 characters → 400 on delete, as documented", async () => {
+      const res = await call(app, "DELETE", a, `${BASE}/${"a".repeat(65)}`);
+      assert.equal(res.statusCode, 400, res.body);
+      assert.deepEqual(Object.keys(res.json()).sort(), ["error", "statusCode"]);
+    });
+
     test("delete → 204, again → 404", async () => {
       const view = await create(app, a, slice("Gone"));
       const first = await call(app, "DELETE", a, `${BASE}/${view.id}`);

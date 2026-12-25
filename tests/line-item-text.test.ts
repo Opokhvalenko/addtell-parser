@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import { after, before, beforeEach, describe, test } from "node:test";
 import type { FastifyInstance } from "fastify";
+import { GEO_CODE_PATTERN } from "../src/modules/adserver/schemas.js";
 import { closeTestApp, createTestAppWithEnv, signInAs } from "./setup.js";
 
 const HIGH = "\uD800";
@@ -8,6 +9,7 @@ const LOW = "\uDC00";
 const PAIR = "😀";
 const DEMO = "demo@example.com";
 const LINE_ITEM_CAP = 2;
+const GEO_PATTERN_MESSAGE = `body/geo/0 must match pattern "${GEO_CODE_PATTERN}"`;
 const BOUNDARY = "----adtell-text-boundary";
 
 /** A form part whose text is sent as UTF-16LE: the parser decodes it without replacing lone halves. */
@@ -80,7 +82,8 @@ describe("line item text with a lone surrogate", () => {
   ] as const) {
     refused.push(
       [`name with a ${half} half`, { name: `Sale${char}` }, "name must be valid Unicode text"],
-      [`geo with a ${half} half`, { geo: [`U${char}`] }, "geo must be valid Unicode text"],
+      // Not two letters: the schema's pattern refuses it before the Unicode check
+      [`geo with a ${half} half`, { geo: [`U${char}`] }, GEO_PATTERN_MESSAGE],
       [`html with a ${half} half`, { html: `<b>ok${char}</b>` }, "html must be valid Unicode text"],
     );
   }

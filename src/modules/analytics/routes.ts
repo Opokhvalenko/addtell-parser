@@ -6,6 +6,7 @@ import {
   TINYBIRD_MIN_SUMMARY_CACHE_MS,
 } from "../../config/analytics.js";
 import { type LimitHook, limitOrThrow } from "../../plugins/rate-limit.plugin.js";
+import { described, errorResponses, noContent } from "../../utils/api-docs.js";
 import { analyticsEventTtl, ensureTtlIndex } from "../../utils/mongo-ttl.js";
 import { createRedisCache, createRedisGuard } from "../../utils/redis-cache.js";
 import { createWriteBudget } from "../../utils/write-budget.js";
@@ -63,6 +64,7 @@ import { createWriteHealth } from "./write-health.js";
  * beacon on page hide cannot see a 429, so those events would be lost. 120 = three tabs.
  */
 const RATE_WINDOW = "1 minute";
+const TAGS = ["analytics"];
 const STATS_UNAVAILABLE = "Stats are temporarily unavailable";
 const EVENTS_RATE_LIMIT = { max: 120, timeWindow: RATE_WINDOW };
 /** Per client IP. The cache, not this limit, bounds the database load. */
@@ -254,7 +256,19 @@ export default fp(
     // run the same read, and on Tinybird each read is counted
     app.get<{ Querystring: StatsQueryString }>(
       "/api/analytics/stats",
-      { exposeHeadRoute: false, schema: { querystring: StatsQuerySchema }, ...statsHooks },
+      {
+        exposeHeadRoute: false,
+        schema: {
+          summary: "Site-wide stats grouped and filtered by the query",
+          tags: TAGS,
+          querystring: StatsQuerySchema,
+          response: {
+            200: described("Rows: the group keys, then the metrics (a metric may be null)"),
+            ...errorResponses(400, 401, 429, 503),
+          },
+        },
+        ...statsHooks,
+      },
       async (req) => (await loadStats(req.query, req.log)).rows,
     );
 
@@ -266,13 +280,14 @@ export default fp(
         exposeHeadRoute: false,
         schema: {
           summary: "Stats of a query as a CSV file",
-          tags: ["analytics"],
+          tags: TAGS,
           querystring: StatsExportQuerySchema,
           response: {
             200: {
               description: "CSV with a UTF-8 BOM; header = group keys, then metrics",
               content: { "text/csv": { schema: { type: "string" } } },
             },
+            ...errorResponses(400, 401, 429, 503),
           },
         },
         ...statsHooks,
@@ -332,8 +347,8 @@ export default fp(
         config: { public: true, rateLimit: SUMMARY_RATE_LIMIT },
         schema: {
           summary: `Site-wide audience totals, last ${SUMMARY_WINDOW_DAYS} days`,
-          tags: ["analytics"],
-          response: { 200: SummaryResponseSchema },
+          tags: TAGS,
+          response: { 200: SummaryResponseSchema, ...errorResponses(400, 429, 503) },
         },
       },
       async (req) => {
@@ -358,7 +373,15 @@ export default fp(
       {
         config: { public: true, rateLimit: EVENTS_RATE_LIMIT },
         bodyLimit: EVENTS_BODY_LIMIT_BYTES,
-        schema: { body: EventsBodySchema },
+        schema: {
+          summary: "Record page and ad events (publisher pages)",
+          tags: TAGS,
+          body: EventsBodySchema,
+          response: {
+            204: noContent("Accepted; events over the budget are dropped, not refused"),
+            ...errorResponses(400, 413, 429),
+          },
+        },
       },
       async (req, reply) => {
         const known = req.body.filter((e) => isAnalyticsEvent(e.event));
