@@ -13,6 +13,15 @@ updates:
       # One PR for all other minor and patch bumps; majors come one by one
       minor-and-patch:
         update-types: [minor, patch]
+    # Prisma ORM 7 has no MongoDB support (PR #82 closed). Remove when moving to a Prisma major
+    # with MongoDB generally available (8 has it in Early Access only)
+    ignore:
+      - dependency-name: prisma
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@prisma/client"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@prisma/instrumentation"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: github-actions
     directory: /

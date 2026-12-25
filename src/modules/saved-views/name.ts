@@ -19,8 +19,7 @@ export const NAME_MESSAGES = {
 } as const;
 
 export type NormalizedName =
-  | { ok: true; name: string; nameKey: string }
-  | { ok: false; message: string };
+  { ok: true; name: string; nameKey: string } | { ok: false; message: string };
 
 /** Unique per user: two names that differ only in case or in the kind of space are one name. */
 export function nameKeyOf(name: string): string {

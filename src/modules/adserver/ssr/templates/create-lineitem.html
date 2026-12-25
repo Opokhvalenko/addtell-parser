@@ -12,11 +12,12 @@
     :root { color-scheme: light dark; }
     :root[data-initial-theme="dark"] { color-scheme: dark; }
     :root[data-initial-theme="light"] { color-scheme: light; }
+    /* biome-ignore lint/complexity/noImportantStyles: the form frame stays transparent over the parent page; dropping !important needs a browser check */
     html, body { margin: 0; background: transparent !important; }
   </style>
   <!-- Also at document level: browsers ignore @property and @font-face inside a shadow root;
        without this copy Tailwind's ring/shadow variables have no value and Inter never loads -->
-  <link rel="stylesheet" href="/public/assets/tw-embed.css?v=5" />
+  <link rel="stylesheet" href="/public/assets/tw-embed.css?v=6" />
 </head>
 <body>
   <div id="li-form-root"></div>
@@ -26,7 +27,7 @@
   <template id="icon-check"><svg aria-hidden="true" class="mt-0.5 size-4 shrink-0 text-success" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg></template>
 
   <script nonce="%%NONCE%%">
-    (function () {
+    (() => {
       const host = document.getElementById('li-form-root');
       const shadow = host.attachShadow({ mode: 'open' });
       const embedded = window.top !== window;
@@ -265,7 +266,7 @@
         toParent({ type: 'ready' });
       });
       tw.addEventListener('load', resize);
-      if (document.fonts && document.fonts.ready) {
+      if (document.fonts?.ready) {
         document.fonts.ready.then(resize).catch(() => {});
       }
 
@@ -349,7 +350,7 @@
         else setInvalid(field(name), !!text);
       };
       const setInvalid = (input, on) => {
-        if (!input || !input.setAttribute) return;
+        if (!input?.setAttribute) return;
         if (on) input.setAttribute('aria-invalid', 'true');
         else input.removeAttribute('aria-invalid');
       };
@@ -424,7 +425,7 @@
         };
         const html = htmlTextarea.value.trim();
         if (creativeMode() === 'image') {
-          if (!(fileInput.files && fileInput.files[0])) errors.creative = NO_CREATIVE;
+          if (!fileInput.files?.[0]) errors.creative = NO_CREATIVE;
         } else if (!html) errors.creative = NO_CREATIVE;
         else if (BAD_HTML_RE.test(html)) errors.html = DISALLOWED_HTML;
         else if (html.length > RULES.htmlMax) errors.html = FIELD_TEXT.html;
@@ -432,7 +433,9 @@
       };
       // Shows these messages and clears the others; the first field with one takes the focus
       const showFieldErrors = (errors) => {
-        FIELD_ORDER.forEach((name) => err(name, errors[name] || ''));
+        FIELD_ORDER.forEach((name) => {
+          err(name, errors[name] || '');
+        });
         updateEmpty();
         resize();
         const first = FIELD_ORDER.find((name) => errors[name]);
@@ -467,7 +470,7 @@
 
       const creativeMode = () => form.querySelector('input[name="creativeMode"]:checked')?.value || 'image';
       const updateEmpty = () => {
-        const hasFile = !!(fileInput.files && fileInput.files[0]);
+        const hasFile = !!fileInput.files?.[0];
         const hasHtml = htmlTextarea.value.trim() !== '';
         const shown = creativeMode() === 'image' ? hasFile : hasHtml;
         // A creative error already says what is missing
@@ -517,7 +520,7 @@
 
       // Back to the empty zone: the old preview's blob URL is released
       const resetPreview = () => {
-        if (previewImg.src && previewImg.src.startsWith('blob:')) { try { URL.revokeObjectURL(previewImg.src); } catch {} }
+        if (previewImg.src?.startsWith('blob:')) { try { URL.revokeObjectURL(previewImg.src); } catch {} }
         previewImg.removeAttribute('src');
         imgInfo.textContent = '';
         fill(sizeWarning, '', iconAlert);
@@ -544,7 +547,7 @@
       });
 
       fileInput.addEventListener('change', () => {
-        const f = fileInput.files && fileInput.files[0];
+        const f = fileInput.files?.[0];
         // A new pick starts a new ad: the last "Ad created" message goes with its actions
         showMessage('', '');
         successActions.classList.add('hidden');
@@ -626,7 +629,7 @@
       // Typing fixes a field: its message goes, and comes back only on leaving it or sending
       form.addEventListener('input', (e) => {
         const t = e.target;
-        if (!t || !t.name || t.name === 'creativeMode') return;
+        if (!t?.name || t.name === 'creativeMode') return;
         // A new ad is being typed: the last "Ad created" message goes with its actions
         if (!successActions.classList.contains('hidden')) {
           showMessage('', '');
@@ -647,7 +650,7 @@
       window.addEventListener('pointercancel', () => { pressingSubmit = false; });
       form.addEventListener('focusout', (e) => {
         const t = e.target;
-        if (!t || !t.name) return;
+        if (!t?.name) return;
         if (NUMBER_FIELDS.includes(t.name)) normaliseNumberField(t.name);
         if (t.name === 'geo') t.value = normaliseGeo(t.value);
         if (pressingSubmit || e.relatedTarget === submitBtn) return;

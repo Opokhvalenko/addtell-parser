@@ -5,7 +5,7 @@ services:
     image: clickhouse/clickhouse-server:26.8
     container_name: clickhouse
     restart: unless-stopped
-    ports: ["127.0.0.1:8123:8123","127.0.0.1:9000:9000"]
+    ports: ["127.0.0.1:8123:8123", "127.0.0.1:9000:9000"]
     environment:
       CLICKHOUSE_DB: ${CLICKHOUSE_DB:?set-in-.env}
       CLICKHOUSE_USER: ${CLICKHOUSE_USER:?set-in-.env}
@@ -73,7 +73,7 @@ services:
     depends_on:
       mongo-keyfile:
         condition: service_completed_successfully
-    command: ["mongod","--replSet","rs0","--bind_ip_all","--keyFile","/data/config/keyfile"]
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all", "--keyFile", "/data/config/keyfile"]
     environment:
       MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:-root}
       MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:?set-in-.env}
@@ -81,7 +81,11 @@ services:
     volumes:
       - mongo_data:/data
     healthcheck:
-      test: ["CMD-SHELL", "mongosh --quiet --eval 'db.runCommand({ ping: 1 }).ok' -u $${MONGO_INITDB_ROOT_USERNAME} -p $${MONGO_INITDB_ROOT_PASSWORD} --authenticationDatabase admin | grep 1 || exit 1"]
+      test:
+        [
+          "CMD-SHELL",
+          "mongosh --quiet --eval 'db.runCommand({ ping: 1 }).ok' -u $${MONGO_INITDB_ROOT_USERNAME} -p $${MONGO_INITDB_ROOT_PASSWORD} --authenticationDatabase admin | grep 1 || exit 1",
+        ]
       interval: "5s"
       timeout: "5s"
       retries: 60

@@ -1,11 +1,11 @@
 {
-  "$schema": "https://biomejs.dev/schemas/2.2.5/schema.json",
+  "$schema": "https://biomejs.dev/schemas/2.6.12/schema.json",
   "formatter": { "enabled": true, "indentStyle": "space", "indentWidth": 2, "lineWidth": 100 },
   "linter": {
     "enabled": true,
     "includes": ["src/**", "prisma/**", "tests/**", "scripts/**"],
     "rules": {
-      "recommended": true,
+      "preset": "recommended",
       "style": { "useNodejsImportProtocol": "off", "useImportType": "warn" },
       "suspicious": { "noExplicitAny": "error" },
       "complexity": { "noUselessCatch": "warn" }
