@@ -4,11 +4,14 @@ Backend service for a news platform with programmatic ad serving, real-time anal
 
 ## Demo
 
-[API Docs (Swagger)](https://adtell-api.onrender.com/docs)
+- [Live site](https://adtell-react-app.vercel.app) (the frontend that uses this API): press **Demo** to sign in to a shared demo account, no password; the session lasts 2 hours (see `POST /api/auth/demo` under [Auth](#auth)).
+- [API Docs (Swagger)](https://adtell-api.onrender.com/docs)
+
+The API runs on Render's free plan and sleeps after 15 idle minutes: the first request after that can take about a minute.
 
 ## Tech Stack
 
-**Runtime:** Fastify v5, TypeScript, Node.js 20
+**Runtime:** Fastify v5, TypeScript, Node.js 22 (≥ 22.15)
 **Database:** MongoDB + Prisma ORM; analytics in MongoDB (TTL), ClickHouse (`ANALYTICS_STORE=clickhouse`) or Tinybird (`ANALYTICS_STORE=tinybird`, the live site); optional Upstash Redis (`ioredis`) as the second cache level of the Tinybird reads
 **Auth:** Argon2, JWT, HttpOnly signed cookies
 **Observability:** OpenTelemetry (traces, metrics, logs), Pino
@@ -19,12 +22,21 @@ Backend service for a news platform with programmatic ad serving, real-time anal
 
 - **RSS Feed Aggregation** — cron-based feed sync, article extraction with an allow-list HTML sanitizer (tags, attributes, URL schemes)
 - **Ad Server** — line item management, bid endpoint with filtering pipeline (size, geo, floor CPM, frequency cap)
-- **Header Bidding Support** — bid/win endpoints for Prebid.js integration
+- **Header Bidding Support** — a bid endpoint for Prebid.js integration (no win notification route)
 - **Analytics Pipeline** — validated, rate-limited event ingestion → bounded in-memory batching → MongoDB (8-day TTL, capped row count), ClickHouse or Tinybird → aggregated stats for signed-in users, CSV export and per-user saved views (slice templates)
-- **Auth System** — Argon2 password hashing, JWT in HttpOnly signed cookies, role-based route guards
+- **Auth System** — Argon2 password hashing, JWT in HttpOnly signed cookies, deny-by-default session check (a route is public only when marked so; static files and the API docs excepted)
 - **OpenTelemetry** — traces (HTTP requests with their Prisma queries), request metrics, Pino logs with trace ids; production sends them to Grafana Cloud with personal data stripped (see Observability)
-- **Security** — CSP, HSTS, X-Frame-Options, rate limiting, input validation (Zod)
+- **Security** — CSP, HSTS, X-Frame-Options, rate limiting, input validation (TypeBox schemas, Ajv); see [Security: accepted trade-offs](#security-accepted-trade-offs)
 - **SSR Pages** — server-rendered ad creation form with Tailwind CSS
+
+### Security: accepted trade-offs
+
+- **Access tokens are not revoked.** An access token is a JWT valid 15 minutes; a demo session is an access token only, valid 2 hours. Tokens are not stored: logout revokes the refresh token and clears the cookies, but a copied access token works until it expires. The token carries the user id and email.
+- **Bearer is accepted too.** `Authorization: Bearer` works as well as the session cookie (API clients, Swagger).
+- **Passwords:** 8–128 characters, no strength rules. There is no password change or reset and no email verification: out of scope for this demo.
+- **Per-email login limit:** 10 tries in 15 minutes per email (`AUTH_EMAIL_RATE_LIMIT_MAX`), so anyone can block sign-in for an address for up to 15 minutes. The demo account signs in through `/api/auth/demo` without a password, so this limit does not affect it.
+- **Shared limits:** requests to unknown paths and requests the session check refuses share one limit per client (60 a minute, `ANON_RATE_LIMIT_MAX`). Login and register share one limit across all clients (60 a minute, `AUTH_GLOBAL_RATE_LIMIT_MAX`; demo sign-in is not in it), so a few addresses can hold up password sign-in and registration for everyone for up to a minute. At most 2 password hashes run at once with 20 waiting (`HASH_CONCURRENCY`, `HASH_QUEUE_MAX`); past that the answer is 503 with `Retry-After`.
+- **Cookies:** the visitor cookie `uid` (set only by `/api/bid`, for the frequency cap) is `SameSite=None; Secure` in production, so it is also sent when the bid call is cross-site; the session cookies are `SameSite=Lax`.
 
 ## Architecture
 
@@ -34,8 +46,8 @@ src/
 │   ├── auth/             # Register, login, JWT, password hashing
 │   ├── feed/             # RSS parsing, article extraction, caching
 │   ├── adserver/         # Line items, bid auction, filtering pipeline
-│   │   ├── service/      # create, pick (auction), filters
-│   │   ├── pipeline/     # Filter chain: active, adType, floor, geo, size
+│   │   ├── service/      # create, manage, quota, pick (auction)
+│   │   ├── pipeline/     # Filters (active, adType, floor, geo, size) and frequency cap, called from service/pick.ts
 │   │   ├── repo/         # Data access (line items, impressions)
 │   │   └── ssr/          # Server-rendered pages
 │   └── analytics/        # Event ingestion and stats (MongoDB, ClickHouse or Tinybird; Redis cache)
@@ -51,7 +63,7 @@ src/
 
 ```bash
 git clone https://github.com/Opokhvalenko/addtell-parser.git
-cd addtell-parser/backend
+cd addtell-parser
 npm install
 npm run prisma:generate
 npm run dev:db         # local MongoDB replica set on localhost:27018 (Docker), data kept
@@ -152,7 +164,8 @@ Vercel with the new value; then remove (or empty) `EDGE_PROXY_SECRET_PREVIOUS` o
 ### Auth
 - `POST /api/auth/register` — create user (Argon2 hash)
 - `POST /api/auth/login` — login (JWT in HttpOnly cookie)
-- `POST /api/auth/logout` — clear session
+- `POST /api/auth/refresh` — new access and refresh tokens from the refresh cookie (valid 7 days, stored as a hash, rotated on every use; a reused old token revokes every session of the user); no body; 401 without a valid refresh token
+- `POST /api/auth/logout` — revoke the refresh token and clear the session cookies
 - `POST /api/auth/demo` — session of the `DEMO_ACCOUNT_EMAIL` account (404 when not configured): an access token only, valid 2 hours, no refresh token and nothing stored; after 2 hours the visitor presses the demo button again; each sign-in puts back the demo account's 5 sample ads (one per slot size, one paused) and removes visitor ads older than 2 hours
 - `GET /api/auth/me` — current user (requires auth)
 
@@ -163,6 +176,9 @@ Vercel with the new value; then remove (or empty) `EDGE_PROXY_SECRET_PREVIOUS` o
 
 ### Ad Server
 - `POST /api/adserver/line-items` — create a line item (JSON, requires auth)
+- `GET /api/adserver/line-items` — `{ items }`: the caller's own line items, newest first (ties by id), at most 1000 (requires auth)
+- `PATCH /api/adserver/line-items/:id` — body `{ active }`: pause or resume one of the caller's line items (requires auth)
+- `DELETE /api/adserver/line-items/:id` — delete one of the caller's line items → `204` (requires auth). For both: another user's id, an unknown id and a malformed id all get the same `404`
 - `POST /api/ads/lineitems` — the same from the "Create ad" form (multipart, optional image, requires auth)
   - HTML creatives: at most 20 000 characters, sanitized by DOMPurify to a small allowlist of tags. Before that the markup is parsed as DOMPurify's jsdom parses it (scripts off) and refused with 400 past 2 000 elements or 64 levels of nesting (`MAX_CREATIVE_ELEMENTS`, `MAX_CREATIVE_DEPTH` in `src/modules/adserver/creative.ts`): the HTML spec re-creates open formatting elements in every new paragraph, so 11 KB of markup could otherwise build 157 000 elements, and DOMPurify's cost of unwrapping a disallowed tag grows with the square of its children (2.4 s for 6 600). The check runs before the line item cap, so a refused request never prunes the demo account's ads
 - `GET /api/bid?size=300x250&type=banner` — public: the best line item for a slot (filtering pipeline, frequency cap per visitor). Only a bid of a line item with a frequency cap stores an impression (the cap is all that reads them), within a budget across all visitors: `IMPRESSION_GLOBAL_PER_MINUTE` (600) and `IMPRESSION_MAX_STORED` stored at most (200 000 ≈ 50 MB). Beyond either the ad is still served without one, so the cap is best-effort until there is room again. While the stored count cannot be read nothing is stored, the skips count as `stored_cap` and the error `adserver: could not count stored impressions, none stored` is logged; skips are logged at most once a minute (`adserver: impressions served but not stored`) and counted in `adserver_impressions_skipped_total{reason}` (`rate`, `stored_cap`)
@@ -347,6 +363,10 @@ CI runs `npm run audit:prod` (`scripts/audit-prod.ts`): `npm audit --omit=dev`, 
 
 ## Docker
 
+Set `CLICKHOUSE_URL`, `CLICKHOUSE_DB`, `CLICKHOUSE_USER` and `CLICKHOUSE_PASSWORD` in `.env` first
+(they are commented out in `.env.example`; inside compose the URL host is `clickhouse`): without them
+`docker compose` stops with `set-in-.env`.
+
 ```bash
 docker compose up -d                      # ClickHouse, Tabix and backend
 docker compose --profile local-db up -d   # the same plus MongoDB (replica set)
@@ -382,4 +402,4 @@ next server start. There is no npm script for the raw push.
 
 ## License
 
-MIT
+MIT, see [LICENSE](LICENSE).
