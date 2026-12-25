@@ -54,6 +54,5 @@ declare module "fastify" {
   interface FastifyRequest {
     cookies: Record<string, string | undefined>;
     uid?: string;
-    user?: { id: string; email?: string };
   }
 }

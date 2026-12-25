@@ -1,6 +1,5 @@
 import type { Multipart, MultipartFile } from "@fastify/multipart";
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
-import { escapeHtml } from "../../utils/escape-html.js";
 import { countCollection } from "../../utils/mongo-count.js";
 import { IMPRESSION_COLLECTION } from "../../utils/mongo-ttl.js";
 import { createThrottledCountLog } from "../../utils/throttled-log.js";
@@ -16,11 +15,11 @@ import {
   OwnLineItemList,
   SIZE_PATTERN,
 } from "./schemas.js";
+import { getAdMarkup, getCreativeSize, resolveCpm } from "./service/bid-response.js";
 import { createLineItem } from "./service/create.js";
 import { deleteOwnLineItem, listOwnLineItems, setLineItemActive } from "./service/manage.js";
 import { pickLineItem } from "./service/pick.js";
 import type { BidQuery, SizeKey } from "./types.js";
-import { parseSizeKey } from "./util/size.js";
 import { assertMatches, formNumber, normalizeGeo, parseSizesList } from "./utils/validate.js";
 
 const BidQuerySchema = {
@@ -131,7 +130,8 @@ const routes: FastifyPluginAsync = async (app) => {
       config: { public: true, rateLimit: { max: 120 } },
     },
     async (req, reply) => {
-      const query = req.query as Partial<BidQuery>;
+      // The schema requires `size`; the rest is optional
+      const query = req.query as Partial<BidQuery> & Pick<BidQuery, "size">;
       // Only the server-signed cookie: an id from the query would let a client spend
       // (or reset) someone else's frequency cap
       const uid = (req as ReqWithUid).uid ?? ANONYMOUS_UID;
@@ -140,7 +140,7 @@ const routes: FastifyPluginAsync = async (app) => {
       const viewerId = await viewerIdOf(req);
 
       const lineItem = await pickLineItem(app, {
-        size: getSizeKey(query.size),
+        size: query.size.toLowerCase() as SizeKey,
         geo: getGeo(query.geo),
         type: parseAdType(query.type),
         uid,
@@ -248,74 +248,6 @@ function getFloor(queryFloor: unknown): number | undefined {
     if (!Number.isNaN(n)) return n;
   }
   return undefined;
-}
-
-function getSizeKey(querySize: unknown): SizeKey {
-  if (querySize && typeof querySize === "string") {
-    return querySize.toLowerCase() as SizeKey;
-  }
-  return "300x250";
-}
-
-type SizedLineItem = {
-  sizes?: string[];
-  creative: { width?: number | null; height?: number | null };
-};
-
-/** The size to draw the ad at: the first listed size, else the creative's own, else "0x0". */
-export function slotSizeKey(lineItem: SizedLineItem): string | undefined {
-  if (Array.isArray(lineItem.sizes) && lineItem.sizes.length > 0) return lineItem.sizes[0];
-  const { width, height } = lineItem.creative;
-  if ((width ?? 0) > 0 && (height ?? 0) > 0) return `${width}x${height}`;
-  return "0x0";
-}
-
-function getCreativeSize(lineItem: SizedLineItem) {
-  let w = 0;
-  let h = 0;
-
-  const sizeKey = slotSizeKey(lineItem);
-
-  try {
-    const parsed = parseSizeKey(sizeKey || "300x250");
-    w = parsed.w;
-    h = parsed.h;
-  } catch {
-    if ((lineItem.creative.width ?? 0) > 0 && (lineItem.creative.height ?? 0) > 0) {
-      w = lineItem.creative.width as number;
-      h = lineItem.creative.height as number;
-    } else {
-      w = 300;
-      h = 250;
-    }
-  }
-
-  return { w, h };
-}
-
-/**
- * The `adm` of a bid: an HTML creative as stored (sanitized on save), else an image tag. The
- * image URL is escaped for the attribute: today it is always `/api/creative-images/<uuid>`
- * (`isServableCreative`), so this guards a later source of URLs, not a live one.
- */
-export function getAdMarkup(
-  lineItem: { creative: { html?: string | null; url?: string | null } },
-  w: number,
-  h: number,
-): string {
-  if (lineItem.creative.html && lineItem.creative.html.length > 0) {
-    return lineItem.creative.html;
-  }
-  if (lineItem.creative.url && lineItem.creative.url.length > 0) {
-    return `<img src="${escapeHtml(lineItem.creative.url)}" width="${w}" height="${h}" alt="">`;
-  }
-  return "";
-}
-
-function resolveCpm(lineItem: { minCpm?: number | null; maxCpm?: number | null }): number {
-  if (typeof lineItem.maxCpm === "number") return lineItem.maxCpm;
-  if (typeof lineItem.minCpm === "number") return lineItem.minCpm;
-  return 0;
 }
 
 export default routes;

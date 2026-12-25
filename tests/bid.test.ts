@@ -107,6 +107,11 @@ describe("own ad server: GET /api/bid", () => {
     assert.equal(await servedId("size=300x250&type=unknown"), bannerId);
     assert.equal(await servedId("size=300x250"), bannerId);
   });
+
+  test("size: an upper-case X matches the stored lower-case size", async () => {
+    await createLineItem({});
+    assert.equal((await bid("size=300X250&type=banner")).statusCode, 200);
+  });
 });
 
 /** The ad server's skips of a stored impression, by reason (`rate`, `stored_cap`). */
