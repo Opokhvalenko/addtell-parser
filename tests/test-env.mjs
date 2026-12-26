@@ -27,6 +27,8 @@ const TEST_DEFAULTS = {
   AUTH_GLOBAL_RATE_LIMIT_MAX: "1000",
   // Each check pings the database, so a test sees a change at once; the cache has its own test
   HEALTH_CACHE_MS: "0",
+  // Each article read fetches its page, as the route tests expect; the cache has its own tests
+  ARTICLE_CACHE_MS: "0",
 };
 
 for (const [key, value] of Object.entries(TEST_DEFAULTS)) {

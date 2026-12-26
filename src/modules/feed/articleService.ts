@@ -379,6 +379,7 @@ export async function parseArticleByUrl(
     throw new UpstreamError("Not an HTML page");
   }
 
+  const fetchMs = Date.now() - startedAt;
   const htmlRaw = res.body;
   const $ = loadPage(htmlRaw, app, inputUrl);
 
@@ -451,7 +452,7 @@ export async function parseArticleByUrl(
 
   const ms = Date.now() - startedAt;
   app.log.info(
-    { url: inputUrl, ms, hasTitle: Boolean(title), htmlLen: html.length },
+    { url: inputUrl, ms, fetchMs, hasTitle: Boolean(title), htmlLen: html.length },
     "article: ok",
   );
 
