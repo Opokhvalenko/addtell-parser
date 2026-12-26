@@ -64,9 +64,10 @@ export class HtmlLimitError extends Error {
 export type HtmlLimits = {
   readonly maxElements: number;
   readonly maxDepth: number;
-  /** Attribute characters, names and values; `MAX_HTML_ATTR_CHARS` when not given. The count of
-   * attributes is always capped at `MAX_HTML_ATTRS`. */
+  /** Attribute characters, names and values; `MAX_HTML_ATTR_CHARS` when not given. */
   readonly maxAttrChars?: number;
+  /** Attributes; `MAX_HTML_ATTRS` when not given. */
+  readonly maxAttrs?: number;
   /**
    * Parse as a browser with scripts on (default; cheerio's `load()`), where `<noscript>` holds
    * raw text, or with scripts off, where its content becomes elements. A check in front of
@@ -81,7 +82,7 @@ const DEFAULT_LIMITS: HtmlLimits = { maxElements: MAX_HTML_ELEMENTS, maxDepth: M
 /**
  * Parses a whole document exactly as cheerio's `load()` does (parse5 with cheerio's own tree
  * adapter, scripting on unless `limits.scriptingEnabled` is false), but stops with
- * `HtmlLimitError` once it has created more than `maxElements` elements, `MAX_HTML_ATTRS`
+ * `HtmlLimitError` once it has created more than `maxElements` elements, `maxAttrs`
  * attributes or `maxAttrChars` attribute characters, or when the result nests deeper than
  * `maxDepth`. Hand the result to `load()`.
  */
@@ -89,17 +90,27 @@ export function parseBoundedHtml(html: string, limits: HtmlLimits = DEFAULT_LIMI
   let created = 0;
   let attrCount = 0;
   let attrChars = 0;
+  const maxAttrs = limits.maxAttrs ?? MAX_HTML_ATTRS;
   const maxAttrChars = limits.maxAttrChars ?? MAX_HTML_ATTR_CHARS;
+  const countAttrs = (attrs: Parameters<typeof adapter.adoptAttributes>[1]) => {
+    attrCount += attrs.length;
+    if (attrCount > maxAttrs) throw new HtmlLimitError("attributes", maxAttrs);
+    for (const attr of attrs) attrChars += attr.name.length + attr.value.length;
+    if (attrChars > maxAttrChars) throw new HtmlLimitError("attributes", maxAttrChars);
+  };
   const counting: typeof adapter = {
     ...adapter,
     createElement(tagName, namespaceURI, attrs) {
       created += 1;
       if (created > limits.maxElements) throw new HtmlLimitError("elements", limits.maxElements);
-      attrCount += attrs.length;
-      if (attrCount > MAX_HTML_ATTRS) throw new HtmlLimitError("attributes", MAX_HTML_ATTRS);
-      for (const attr of attrs) attrChars += attr.name.length + attr.value.length;
-      if (attrChars > maxAttrChars) throw new HtmlLimitError("attributes", maxAttrChars);
+      countAttrs(attrs);
       return adapter.createElement(tagName, namespaceURI, attrs);
+    },
+    // A repeated `<html …>` or `<body …>` tag creates no element: the parser moves its
+    // attributes onto the existing one, and jsdom pays for each of them all the same
+    adoptAttributes(recipient, attrs) {
+      countAttrs(attrs);
+      adapter.adoptAttributes(recipient, attrs);
     },
   };
   const scriptingEnabled = limits.scriptingEnabled ?? true;

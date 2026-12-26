@@ -241,3 +241,68 @@ describe("parseBoundedHtml attribute count", () => {
     );
   });
 });
+
+describe("parseBoundedHtml maxAttrs", () => {
+  const element = (count: number) =>
+    `<i ${Array.from({ length: count }, (_, i) => String.fromCharCode(0x4e00 + i)).join(" ")}></i>`;
+  const limits = (maxAttrs: number) => ({
+    maxElements: MAX_HTML_ELEMENTS,
+    maxDepth: MAX_HTML_DEPTH,
+    maxAttrs,
+  });
+
+  test("exactly the given cap parses, one attribute more throws with that cap", () => {
+    assert.doesNotThrow(() => parseBoundedHtml(element(10), limits(10)));
+    assert.throws(
+      () => parseBoundedHtml(element(11), limits(10)),
+      (error: unknown) =>
+        error instanceof HtmlLimitError && error.limit === "attributes" && error.max === 10,
+    );
+  });
+});
+
+describe("parseBoundedHtml adopted attributes", () => {
+  // A repeated <html> or <body> start tag creates no element: its attributes move onto the
+  // existing one, so a count kept only for new elements never sees them
+  const names = (count: number) =>
+    Array.from({ length: count }, (_, i) => String.fromCharCode(0x4e00 + i)).join(" ");
+  const limits = { maxElements: MAX_HTML_ELEMENTS, maxDepth: MAX_HTML_DEPTH, maxAttrs: 10 };
+  const isAttributeError = (error: unknown) =>
+    error instanceof HtmlLimitError && error.limit === "attributes" && error.max === 10;
+
+  for (const tag of ["body", "html"]) {
+    test(`a repeated <${tag}>: at the cap parses, one more throws`, () => {
+      assert.doesNotThrow(() => parseBoundedHtml(`<p></p><${tag} ${names(10)}>`, limits));
+      assert.throws(
+        () => parseBoundedHtml(`<p></p><${tag} ${names(11)}>`, limits),
+        isAttributeError,
+      );
+    });
+  }
+
+  test("adopted and created attributes share one count", () => {
+    assert.throws(() => parseBoundedHtml(`<i a></i><body ${names(10)}>`, limits), isAttributeError);
+  });
+
+  test("adopted characters count too", () => {
+    const html = `<p></p><body title="${"A".repeat(100)}">`;
+    const chars = "title".length + 100;
+    const withChars = (maxAttrChars: number) => ({ ...limits, maxAttrChars });
+    assert.doesNotThrow(() => parseBoundedHtml(html, withChars(chars)));
+    assert.throws(() => parseBoundedHtml(html, withChars(chars - 1)), HtmlLimitError);
+  });
+
+  test("the article default cap applies to adopted attributes", () => {
+    const perTag = 4000;
+    const repeats = MAX_HTML_ATTRS / perTag;
+    // Each repeated <body> brings the same names: the parser keeps only new ones, but all count
+    const html = `<p></p>${`<body ${names(perTag)}>`.repeat(repeats + 1)}`;
+    assert.throws(
+      () => parseBoundedHtml(html),
+      (error: unknown) =>
+        error instanceof HtmlLimitError &&
+        error.limit === "attributes" &&
+        error.max === MAX_HTML_ATTRS,
+    );
+  });
+});
