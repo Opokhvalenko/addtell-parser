@@ -181,8 +181,11 @@ export const EnvSchema = {
     AD_CREATE_RATE_LIMIT_MAX: { type: "integer", minimum: 1, default: 10 },
     // Article pages per client address per minute (public: each one fetches another site)
     ARTICLE_RATE_LIMIT_MAX: { type: "integer", minimum: 1, default: 30 },
-    // Article fetches running at once on this server, whoever asks; over it the route answers 503
+    // Article parses running at once on this server, whoever asks; over it the route answers 503.
+    // Readers of one story at the same time share a parse and count once
     ARTICLE_MAX_IN_FLIGHT: { type: "integer", minimum: 1, default: 8 },
+    // How long a parsed article is reused; 0 = only readers at the same time share a parse
+    ARTICLE_CACHE_MS: { type: "integer", minimum: 0, maximum: 3600000, default: 600000 },
     // Registrations per client address per day (kept in memory: a restart resets the count)
     REGISTER_PER_IP_DAILY_MAX: { type: "integer", minimum: 1, default: 20 },
   },

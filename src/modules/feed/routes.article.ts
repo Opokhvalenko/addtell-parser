@@ -2,6 +2,7 @@ import type { FastifyPluginAsync } from "fastify";
 import { articleRateLimit } from "../../plugins/rate-limit.plugin.js";
 import { described, errorResponses } from "../../utils/api-docs.js";
 import { UnsafeUrlError, UpstreamError } from "../../utils/safe-fetch.js";
+import { createArticleCache } from "./articleCache.js";
 import { type ParsedArticle, parseArticleByUrl } from "./articleService.js";
 import { findServedItem, findServedItemByUrl, type ServedItem } from "./feedService.js";
 import { type ArticleParams, ArticleParamsSchema, ArticleQuerySchema } from "./schemas.js";
@@ -22,16 +23,16 @@ const ARTICLE = described(
 const routes: FastifyPluginAsync = async (app) => {
   app.log.info("Registering article routes");
   const allowedFeeds = allowedFeedUrls(app.config);
-  // Fetches running now on this server: each may take 8 s and 2 MB, and the per-client limit
+  // Parses running now on this server: each may take 8 s and 2 MB, and the per-client limit
   // does not bound the total
   let inFlight = 0;
+  const articles = createArticleCache(app.config.ARTICLE_CACHE_MS);
 
-  async function fetchServed(item: ServedItem | null): Promise<ParsedArticle> {
-    if (!item) throw app.httpErrors.notFound(NOT_SERVED);
+  async function parseCounted(link: string): Promise<ParsedArticle> {
     if (inFlight >= app.config.ARTICLE_MAX_IN_FLIGHT) throw app.httpErrors.serviceUnavailable(BUSY);
     inFlight += 1;
     try {
-      return await parseArticleByUrl(app, item.link, app.articleFetchOptions);
+      return await parseArticleByUrl(app, link, app.articleFetchOptions);
     } catch (error) {
       if (error instanceof UnsafeUrlError) throw app.httpErrors.badRequest(error.message);
       // The site failed, not the caller; its own error (hostnames, statuses) stays in the log
@@ -40,6 +41,12 @@ const routes: FastifyPluginAsync = async (app) => {
     } finally {
       inFlight -= 1;
     }
+  }
+
+  // The served check runs first on every read, so a kept article of an expired item is not served
+  async function fetchServed(item: ServedItem | null): Promise<ParsedArticle> {
+    if (!item) throw app.httpErrors.notFound(NOT_SERVED);
+    return articles.get(item.link, () => parseCounted(item.link));
   }
 
   app.get(

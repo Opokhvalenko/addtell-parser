@@ -1,6 +1,4 @@
 import { strict as assert } from "node:assert";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import type { FastifyInstance } from "fastify";
 import { parseArticleByUrl } from "../src/modules/feed/articleService.js";
@@ -9,17 +7,22 @@ import {
   findServedItemByUrl,
   freshCutoff,
 } from "../src/modules/feed/feedService.js";
-import { closeTestApp, createTestAppWithEnv, DAY_MS } from "./setup.js";
+import {
+  allowLocal,
+  appWith,
+  FEED_URL,
+  LOOPBACK,
+  type Site,
+  seedItem,
+  signIn,
+  startSite,
+  strict,
+  waitForRequests,
+} from "./article-site.js";
+import { closeTestApp, DAY_MS } from "./setup.js";
 
-const LOOPBACK = "127.0.0.1";
-const FEED_URL = "https://feeds.example.test/rss";
 const REMOVED_FEED_URL = "https://removed.example.test/rss";
 const UNKNOWN_ID = "0123456789abcdef01234567";
-// Every optional field of the parsed article is present, so the whole-article checks cover them all
-const ARTICLE_HTML =
-  '<html><head><title>Story title</title><link rel="canonical" href="https://news.example.test/story">' +
-  '<meta name="description" content="Story summary"><meta name="author" content="Story author"></head>' +
-  '<body><article><time datetime="2026-12-01T10:00:00Z">1 Dec</time><p>Story body text.</p></article></body></html>';
 const ARTICLE_FIELDS = [
   "author",
   "canonicalUrl",
@@ -32,107 +35,15 @@ const ARTICLE_FIELDS = [
   "url",
 ];
 
-/** A local "news site" that counts requests and records their paths. */
-type Site = {
-  origin: string;
-  paths: string[];
-  /** Holds every request until `release()` (for the in-flight cap). */
-  hold(): void;
-  release(): void;
-  close(): Promise<void>;
-};
-
-async function startSite(
-  handle: (req: IncomingMessage, res: ServerResponse) => void = (_req, res) => {
-    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-    res.end(ARTICLE_HTML);
-  },
-): Promise<Site> {
-  const paths: string[] = [];
-  let held: (() => void)[] | null = null;
-  const server = createServer((req, res) => {
-    paths.push(req.url ?? "");
-    if (held) held.push(() => handle(req, res));
-    else handle(req, res);
-  });
-  await new Promise<void>((resolve) => server.listen(0, LOOPBACK, resolve));
-  const { port } = server.address() as AddressInfo;
-  return {
-    origin: `http://${LOOPBACK}:${port}`,
-    paths,
-    hold: () => {
-      held = [];
-    },
-    release: () => {
-      const waiting = held ?? [];
-      held = null;
-      for (const run of waiting) run();
-    },
-    close: () =>
-      new Promise<void>((resolve) => {
-        server.closeAllConnections();
-        server.close(() => resolve());
-      }),
-  };
-}
-
-/** Waits until the site has seen `count` requests; fails instead of hanging. */
-async function waitForRequests(site: Site, count: number, deadlineMs = 2000): Promise<void> {
-  const end = Date.now() + deadlineMs;
-  while (site.paths.length < count) {
-    if (Date.now() > end) throw new Error(`the site saw ${site.paths.length} of ${count} requests`);
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-}
-
-function appWith(env: Record<string, string> = {}): Promise<FastifyInstance> {
-  return createTestAppWithEnv({ FEEDS_SOURCES: FEED_URL, ...env });
-}
-
-/** Lets the article fetch reach the local site; `strict` puts the production policy back. */
-function allowLocal(app: FastifyInstance) {
-  app.articleFetchOptions.isAllowedAddress = (address) => address === LOOPBACK;
-}
 /** The documented 200 has no schema: the reply must be the parsed article, every field kept. */
 async function assertWholeArticle(app: FastifyInstance, body: unknown, link: string) {
   const parsed = await parseArticleByUrl(app, link, app.articleFetchOptions);
   assert.deepEqual(Object.keys(parsed).sort(), ARTICLE_FIELDS, "the fixture fills every field");
   assert.deepEqual(body, JSON.parse(JSON.stringify(parsed)), "the whole parsed article");
 }
-function strict(app: FastifyInstance) {
-  delete app.articleFetchOptions.isAllowedAddress;
-}
-
-async function seedItem(
-  app: FastifyInstance,
-  link: string,
-  opts: { feedUrl?: string; pubDate?: Date | null; createdAt?: Date } = {},
-): Promise<string> {
-  const url = opts.feedUrl ?? FEED_URL;
-  const feed = await app.prisma.feed.upsert({ where: { url }, update: {}, create: { url } });
-  const item = await app.prisma.feedItem.create({
-    data: {
-      feedId: feed.id,
-      link,
-      title: "Story",
-      pubDate: opts.pubDate === undefined ? new Date() : opts.pubDate,
-      ...(opts.createdAt ? { createdAt: opts.createdAt } : {}),
-    },
-  });
-  return item.id;
-}
 
 function expiredDate(app: FastifyInstance): Date {
   return new Date(Date.now() - (app.config.FEEDS_MAX_AGE_DAYS + 1) * DAY_MS);
-}
-
-async function signIn(app: FastifyInstance, email: string): Promise<string> {
-  const res = await app.inject({
-    method: "POST",
-    url: "/api/auth/register",
-    payload: { email, password: "password-123" },
-  });
-  return `token=${res.cookies.find((c) => c.name === "token")?.value ?? ""}`;
 }
 
 describe("GET /api/article/:id", () => {
@@ -335,19 +246,21 @@ describe("article route limits", () => {
     }
   });
 
-  test("over the server-wide cap of fetches at once → 503; the slot frees afterwards", async () => {
+  test("over the server-wide cap of parses at once → 503; the slot frees afterwards", async () => {
     const app = await appWith({ ARTICLE_MAX_IN_FLIGHT: "1" });
     const site = await startSite();
     try {
       allowLocal(app);
       const id = await seedItem(app, `${site.origin}/story`);
+      // Another story: readers of the same one share its parse and are not over the cap
+      const other = await seedItem(app, `${site.origin}/story2`);
       site.hold();
       // Caught so a failed assertion below never leaves it unhandled
       const first = app
         .inject({ method: "GET", url: `/api/article/${id}` })
         .catch((e: unknown) => e);
       await waitForRequests(site, 1);
-      const second = await app.inject({ method: "GET", url: `/api/article/${id}` });
+      const second = await app.inject({ method: "GET", url: `/api/article/${other}` });
       assert.equal(second.statusCode, 503);
       site.release();
       const firstRes = await first;
@@ -363,19 +276,21 @@ describe("article route limits", () => {
   });
 });
 
-test("old route: over the server-wide cap of fetches at once → 503", async () => {
+test("old route: over the server-wide cap of parses at once → 503", async () => {
   const app = await appWith({ ARTICLE_MAX_IN_FLIGHT: "1" });
   const site = await startSite();
   try {
     allowLocal(app);
     const cookie = await signIn(app, "article-busy@example.com");
     await seedItem(app, `${site.origin}/story`);
+    await seedItem(app, `${site.origin}/story2`);
     const url = `/api/article?url=${encodeURIComponent(`${site.origin}/story`)}`;
+    const otherUrl = `/api/article?url=${encodeURIComponent(`${site.origin}/story2`)}`;
     site.hold();
     // Caught so a failed assertion below never leaves it unhandled
     const first = app.inject({ method: "GET", url, headers: { cookie } }).catch((e: unknown) => e);
     await waitForRequests(site, 1);
-    const second = await app.inject({ method: "GET", url, headers: { cookie } });
+    const second = await app.inject({ method: "GET", url: otherUrl, headers: { cookie } });
     assert.equal(second.statusCode, 503);
     assert.deepEqual(Object.keys(second.json()).sort(), ["error", "statusCode"]);
     site.release();

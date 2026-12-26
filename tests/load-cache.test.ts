@@ -10,7 +10,7 @@ const TTL_MS = 60_000;
 const FAILURE_TTL_MS = 60_000;
 const MAX_KEYS = 100;
 
-function setup(overrides: Partial<LoadCacheOptions> = {}) {
+function setup(overrides: Partial<LoadCacheOptions<string>> = {}) {
   let now = 1_000_000;
   let loads = 0;
   const cache = createLoadCache<string>({
@@ -134,6 +134,46 @@ describe("createLoadCache", () => {
     await assert.rejects(c.cache.get("a", () => Promise.reject(new RangeError("refused"))));
     assert.equal(c.cache.size(), 0);
     assert.equal(await c.ok("a"), "a#1");
+  });
+
+  test("a value keepValue refuses reaches every caller of its load, then is not kept", async () => {
+    const c = setup({ keepValue: (value) => !value.startsWith("big") });
+    let finish: (value: string) => void = () => {};
+    const load = () =>
+      new Promise<string>((resolve) => {
+        finish = resolve;
+      });
+    const first = c.cache.get("big", load);
+    const second = c.cache.get("big", load);
+    finish("big value");
+    assert.equal(await first, "big value");
+    assert.equal(await second, "big value");
+    assert.equal(c.cache.size(), 0);
+    assert.equal(await c.ok("big"), "big#1", "loaded again on the next call");
+  });
+
+  test("a value keepValue accepts is kept for the cache time", async () => {
+    const c = setup({ keepValue: (value) => !value.startsWith("big") });
+    assert.equal(await c.ok("a"), "a#1");
+    assert.equal(await c.ok("a"), "a#1");
+    assert.equal(c.loads(), 1);
+  });
+
+  test("a refused value settling late does not drop the newer entry", async () => {
+    const c = setup({ keepValue: (value) => value !== "refused" });
+    let finish: (value: string) => void = () => {};
+    const slow = c.cache.get(
+      "a",
+      () =>
+        new Promise<string>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    c.advance(MAX_IN_FLIGHT_MS);
+    assert.equal(await c.ok("a"), "a#1"); // replaces the hung entry
+    finish("refused");
+    assert.equal(await slow, "refused");
+    assert.equal(await c.ok("a"), "a#1", "the newer entry is still kept");
   });
 
   test("a stale load failing late does not drop the newer entry", async () => {
