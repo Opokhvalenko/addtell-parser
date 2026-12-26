@@ -30,7 +30,23 @@ export const MAX_HTML_DEPTH = 512;
  */
 export const MAX_HTML_ELEMENTS = 50_000;
 
-export type HtmlLimit = "elements" | "depth";
+/**
+ * The most attribute characters (names and values) one parse may create. A 2 MB page holds at
+ * most about 2 M; more means the parser is copying an open `<a>`, `<b>`… with all its
+ * attributes into every following paragraph, which the element cap does not see: 104 KB built
+ * 76 MB of article HTML.
+ */
+export const MAX_HTML_ATTR_CHARS = 4_000_000;
+
+/**
+ * The most attributes one parse may create. Each costs memory whatever its length, so the same
+ * copying with thousands of one-letter names passes the character cap: 24 KB ran a 460 MB heap
+ * out of memory. A real 270 KB page measured 26.12 had 5 per element, about 87 000 on the
+ * largest page; 200 000 took about 130 MB.
+ */
+export const MAX_HTML_ATTRS = 200_000;
+
+export type HtmlLimit = "elements" | "depth" | "attributes";
 
 export class HtmlLimitError extends Error {
   readonly limit: HtmlLimit;
@@ -38,7 +54,7 @@ export class HtmlLimitError extends Error {
   readonly max: number;
 
   constructor(limit: HtmlLimit, max: number) {
-    super(limit === "elements" ? "Page is too large" : "Page is nested too deeply");
+    super(limit === "depth" ? "Page is nested too deeply" : "Page is too large");
     this.name = "HtmlLimitError";
     this.limit = limit;
     this.max = max;
@@ -48,6 +64,9 @@ export class HtmlLimitError extends Error {
 export type HtmlLimits = {
   readonly maxElements: number;
   readonly maxDepth: number;
+  /** Attribute characters, names and values; `MAX_HTML_ATTR_CHARS` when not given. The count of
+   * attributes is always capped at `MAX_HTML_ATTRS`. */
+  readonly maxAttrChars?: number;
   /**
    * Parse as a browser with scripts on (default; cheerio's `load()`), where `<noscript>` holds
    * raw text, or with scripts off, where its content becomes elements. A check in front of
@@ -62,16 +81,24 @@ const DEFAULT_LIMITS: HtmlLimits = { maxElements: MAX_HTML_ELEMENTS, maxDepth: M
 /**
  * Parses a whole document exactly as cheerio's `load()` does (parse5 with cheerio's own tree
  * adapter, scripting on unless `limits.scriptingEnabled` is false), but stops with
- * `HtmlLimitError` once it has created more than `maxElements` elements, or when the result
- * nests deeper than `maxDepth`. Hand the result to `load()`.
+ * `HtmlLimitError` once it has created more than `maxElements` elements, `MAX_HTML_ATTRS`
+ * attributes or `maxAttrChars` attribute characters, or when the result nests deeper than
+ * `maxDepth`. Hand the result to `load()`.
  */
 export function parseBoundedHtml(html: string, limits: HtmlLimits = DEFAULT_LIMITS): Document {
   let created = 0;
+  let attrCount = 0;
+  let attrChars = 0;
+  const maxAttrChars = limits.maxAttrChars ?? MAX_HTML_ATTR_CHARS;
   const counting: typeof adapter = {
     ...adapter,
     createElement(tagName, namespaceURI, attrs) {
       created += 1;
       if (created > limits.maxElements) throw new HtmlLimitError("elements", limits.maxElements);
+      attrCount += attrs.length;
+      if (attrCount > MAX_HTML_ATTRS) throw new HtmlLimitError("attributes", MAX_HTML_ATTRS);
+      for (const attr of attrs) attrChars += attr.name.length + attr.value.length;
+      if (attrChars > maxAttrChars) throw new HtmlLimitError("attributes", maxAttrChars);
       return adapter.createElement(tagName, namespaceURI, attrs);
     },
   };

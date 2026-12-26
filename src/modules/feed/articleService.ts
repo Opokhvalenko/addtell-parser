@@ -25,6 +25,7 @@ import {
   UpstreamError,
 } from "../../utils/safe-fetch.js";
 import { findEmptyLinks } from "./emptyLinks.js";
+import { counted, MAX_ARTICLE_URL_CHARS, type UrlBudget, UrlBudgetError } from "./urlBudget.js";
 
 const ARTICLE_ACCEPT = "text/html,application/xhtml+xml";
 // Main-container text shorter than this falls back to the page's paragraphs
@@ -188,9 +189,23 @@ const ALLOWED_ATTR: Record<string, Set<string>> = {
   pre: new Set(["class"]),
 };
 
-/** `<base href>` of the clone, read once; a broken one counts as missing, as the page URL. */
+/**
+ * The longest `<base href>` used. Every relative link gets the base in full, so a 100 KB base
+ * and 400 links made 40 MB of article HTML; real bases are a few hundred characters.
+ */
+export const MAX_BASE_HREF_CHARS = 2048;
+
+/** Where an element's URLs resolve, and the article's URL budget. */
+type Absolutize = UrlBudget & { readonly base: URL; readonly hrefBase: URL };
+
+/**
+ * `<base href>` of the clone, read once. A broken one counts as missing, as the page URL, and so
+ * does one over `MAX_BASE_HREF_CHARS`: with a scheme we refuse, a long base costs CPU on every
+ * link even though no URL is kept.
+ */
 function linkBase($: CheerioAPI, base: URL): URL {
   const baseHref = $.root().find("base").attr("href") || "";
+  if (baseHref.length > MAX_BASE_HREF_CHARS) return base;
   try {
     return new URL(baseHref, base);
   } catch {
@@ -208,7 +223,7 @@ type Fate = "drop" | "unwrap" | "keep";
  * `target` and `rel` after the loop, so a `target` or `rel` of its own listed after `href` no
  * longer removes them (main lost `target="_blank"` on `<a href target>`).
  */
-function fateOf($: CheerioAPI, el: Element, base: URL, hrefBase: URL): Fate {
+function fateOf($: CheerioAPI, el: Element, ctx: Absolutize): Fate {
   const name = el.name.toLowerCase();
   if (isDropped(el)) return "drop";
   if (!ALLOWED_TAGS.has(name)) return "unwrap";
@@ -230,19 +245,19 @@ function fateOf($: CheerioAPI, el: Element, base: URL, hrefBase: URL): Fate {
     }
 
     if (name === "a" && low === "href") {
-      const abs = absolutizeUrl(hrefBase, attrs[attrName], LINK_URL);
+      const abs = absolutizeUrl(ctx.hrefBase, attrs[attrName], LINK_URL);
       if (!abs) {
         $(el).removeAttr(attrName);
       } else {
-        $(el).attr("href", abs);
+        $(el).attr("href", counted(ctx, abs));
         opensOutside = true;
       }
     }
 
     if (name === "img" && low === "src") {
-      const abs = absolutizeUrl(base, attrs[attrName], IMAGE_URL);
+      const abs = absolutizeUrl(ctx.base, attrs[attrName], IMAGE_URL);
       if (!abs) fate = "drop";
-      else $(el).attr("src", abs);
+      else $(el).attr("src", counted(ctx, abs));
     }
   }
   if (opensOutside) $(el).attr({ target: "_blank", rel: "noopener noreferrer nofollow" });
@@ -295,16 +310,32 @@ function unwrapEmptyLinks(container: ParentNode): void {
 function sanitizeAndAbsolutize($: CheerioAPI, $container: Cheerio<AnyNode>, base: URL) {
   const container = $container.get(0);
   if (container === undefined || !hasChildren(container)) return;
-  const hrefBase = linkBase($, base);
+  const ctx: Absolutize = { base, hrefBase: linkBase($, base), urlChars: 0 };
   const fates = new Map<Element, Fate>();
   const parents: ParentNode[] = [container];
   for (const el of descendantElements(container)) {
-    const fate = fateOf($, el, base, hrefBase);
+    const fate = fateOf($, el, ctx);
     fates.set(el, fate);
     if (fate === "keep") parents.push(el);
   }
   for (const parent of parents) setChildren(parent, keptChildren(parent, fates));
   unwrapEmptyLinks(container);
+}
+
+/**
+ * Parses `inner` on its own and sanitizes it. Past the URL budget the article is refused, as a
+ * site failure like a page over the parse limits.
+ */
+function sanitizedClone(inner: string, app: FastifyInstance, url: string, base: URL): CheerioAPI {
+  const clone = loadPage(`<div id="${CLONE_ROOT_ID}">${inner}</div>`, app, url);
+  try {
+    sanitizeAndAbsolutize(clone, clone(CLONE_ROOT), base);
+  } catch (error) {
+    if (!(error instanceof UrlBudgetError)) throw error;
+    app.log.warn({ url, max: MAX_ARTICLE_URL_CHARS }, "article: links over the URL budget");
+    throw new UpstreamError("Article links too long");
+  }
+  return clone;
 }
 
 // Tried in order; the first selector that matches anything wins
@@ -422,8 +453,7 @@ export async function parseArticleByUrl(
 
   if (main && main.length > 0) {
     // A reparse can nest deeper than its source (and `<template>` content is reparsed too)
-    const clone = loadPage(`<div id="${CLONE_ROOT_ID}">${main.html() ?? ""}</div>`, app, inputUrl);
-    sanitizeAndAbsolutize(clone, clone(CLONE_ROOT), baseUrl);
+    const clone = sanitizedClone(main.html() ?? "", app, inputUrl, baseUrl);
     html = clone(CLONE_ROOT).html() ?? "";
     content = textFromSelection(clone(CLONE_ROOT));
   }
@@ -441,8 +471,7 @@ export async function parseArticleByUrl(
     }
     if (tmp) {
       // Only <p> and text: the reparse and the sanitizer find no page markup here
-      const clone = loadPage(`<div id="${CLONE_ROOT_ID}">${tmp}</div>`, app, inputUrl);
-      sanitizeAndAbsolutize(clone, clone(CLONE_ROOT), baseUrl);
+      const clone = sanitizedClone(tmp, app, inputUrl, baseUrl);
       html = clone(CLONE_ROOT).html() ?? html;
       content = content || textFromSelection(clone(CLONE_ROOT));
     }

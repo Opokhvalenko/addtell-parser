@@ -12,7 +12,12 @@ import {
   MAX_CREATIVE_ELEMENTS,
   sanitizeCreativeHtml,
 } from "../src/modules/adserver/creative.js";
-import { HtmlLimitError, parseBoundedHtml } from "../src/utils/html-limits.js";
+import {
+  HtmlLimitError,
+  MAX_HTML_ATTR_CHARS,
+  MAX_HTML_ATTRS,
+  parseBoundedHtml,
+} from "../src/utils/html-limits.js";
 import { multipart, PNG_1X1 } from "./multipart.js";
 import { closeTestApp, createTestAppWithEnv, signInAs } from "./setup.js";
 
@@ -21,6 +26,7 @@ import { closeTestApp, createTestAppWithEnv, signInAs } from "./setup.js";
 
 const ELEMENT_TEXT = `HTML has more than ${MAX_CREATIVE_ELEMENTS} elements`;
 const DEPTH_TEXT = `HTML is nested more than ${MAX_CREATIVE_DEPTH} levels deep`;
+const ATTRIBUTE_TEXT = `HTML has more than ${MAX_HTML_ATTRS} attributes or ${MAX_HTML_ATTR_CHARS} attribute characters once parsed`;
 const DEMO = "demo@example.com";
 const LINE_ITEM_CAP = 2;
 
@@ -74,6 +80,12 @@ function assertRefused(html: string, message: string) {
 describe("assertCreativeHtmlBounds", () => {
   test("the formatting-element bomb is refused by element count", () => {
     assertRefused(BOMB, ELEMENT_TEXT);
+  });
+
+  test("an open <a title> copied into every paragraph is refused by attribute length", () => {
+    // 14 000 characters and about 1 000 elements, under both caps: 500 copies of the title
+    const html = `<p><a title="${"A".repeat(10_000)}">t</p>${"<p>x</p>".repeat(500)}`;
+    assertRefused(html, ATTRIBUTE_TEXT);
   });
 
   test("inside <noscript> too: jsdom parses with scripts off, so its content is elements", () => {
