@@ -2,12 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { imageSize } from "image-size";
 import DOMPurify from "isomorphic-dompurify";
-import {
-  HtmlLimitError,
-  MAX_HTML_ATTR_CHARS,
-  MAX_HTML_ATTRS,
-  parseBoundedHtml,
-} from "../../utils/html-limits.js";
+import { HtmlLimitError, parseBoundedHtml } from "../../utils/html-limits.js";
 import { OBJECT_ID } from "../../utils/object-id.js";
 import { CREATIVE_IMAGE_PATH, HTML_MIME } from "./creative-preview.js";
 import { makeRoomForCreative } from "./service/quota.js";
@@ -67,6 +62,22 @@ export const MAX_CREATIVE_ELEMENTS = 2_000;
 export const MAX_CREATIVE_DEPTH = 64;
 
 /**
+ * The most attributes the user's markup may parse into. The article cap (200 000) fits a 2 MB
+ * page, but the parser copies an open `<a>` with all its attributes into every following
+ * paragraph, and jsdom (DOMPurify) spent 4.7–5.1 s and 390 MB on 195 000 of them built from
+ * 10 KB of ad. Real ads have a few (the demo and house ads at most 4). On one fifth of a CPU, as
+ * on the host, 500 took at most about 0.1 s and 2 000 took 0.3–0.8 s.
+ */
+export const MAX_CREATIVE_ATTRS = 500;
+
+/**
+ * The most attribute characters (names and values) the user's markup may parse into: twice what
+ * 20 000 characters of markup hold without copies. The same copying turned 13 KB of ad into
+ * 3.8 MB of stored HTML.
+ */
+export const MAX_CREATIVE_ATTR_CHARS = 40_000;
+
+/**
  * What the parser adds around the user's markup: `<html>`, `<head>` and `<body>`. (Markup that
  * starts with `<frameset>` gets no `<body>`, so it may have one element and one level more;
  * DOMPurify drops a frameset anyway.)
@@ -78,6 +89,8 @@ const DOCUMENT_DEPTH = 2;
 const CREATIVE_LIMITS = {
   maxElements: MAX_CREATIVE_ELEMENTS + DOCUMENT_ELEMENTS,
   maxDepth: MAX_CREATIVE_DEPTH + DOCUMENT_DEPTH,
+  maxAttrs: MAX_CREATIVE_ATTRS,
+  maxAttrChars: MAX_CREATIVE_ATTR_CHARS,
   // DOMPurify parses with jsdom's `DOMParser`, which runs with scripts off: `<noscript>`
   // content becomes elements there, so it must count here too
   scriptingEnabled: false,
@@ -86,8 +99,7 @@ const CREATIVE_LIMITS = {
 const CREATIVE_LIMIT_MESSAGES: Record<HtmlLimitError["limit"], string> = {
   elements: `HTML has more than ${MAX_CREATIVE_ELEMENTS} elements`,
   depth: `HTML is nested more than ${MAX_CREATIVE_DEPTH} levels deep`,
-  // 20 KB of markup reaches either cap: an open `<a title>` of 10 KB copied into 500 paragraphs
-  attributes: `HTML has more than ${MAX_HTML_ATTRS} attributes or ${MAX_HTML_ATTR_CHARS} attribute characters once parsed`,
+  attributes: `HTML has more than ${MAX_CREATIVE_ATTRS} attributes or ${MAX_CREATIVE_ATTR_CHARS} attribute characters once parsed`,
 };
 
 const IMAGE_TYPES: Record<string, { mime: string }> = {
@@ -114,8 +126,9 @@ export function isServableCreative(creative: {
 }
 
 /**
- * 400 when the markup would build more elements, or nest deeper, than an ad may have. Parses
- * the markup as DOMPurify (jsdom) will, but stops early, so a hostile string never reaches it.
+ * 400 when the markup would build more elements, attributes or attribute characters, or nest
+ * deeper, than an ad may have. Parses the markup as DOMPurify (jsdom) will, but stops early,
+ * so a hostile string never reaches it.
  */
 export function assertCreativeHtmlBounds(html: string): void {
   try {
