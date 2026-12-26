@@ -6,6 +6,8 @@ import {
   descendantElements,
   exceedsHtmlDepth,
   HtmlLimitError,
+  MAX_HTML_ATTR_CHARS,
+  MAX_HTML_ATTRS,
   MAX_HTML_DEPTH,
   MAX_HTML_ELEMENTS,
   parseBoundedHtml,
@@ -175,5 +177,67 @@ describe("parseBoundedHtml scripting", () => {
   test("with scripts off (as jsdom's DOMParser) its content counts", () => {
     assert.doesNotThrow(() => parseBoundedHtml(html, limits(OUTER + 5, false)));
     assert.throws(() => parseBoundedHtml(html, limits(OUTER + 4, false)), HtmlLimitError);
+  });
+});
+
+describe("parseBoundedHtml attribute characters", () => {
+  // A long name and a one-character value: a cap that counts only values would let both pass
+  const NAME = `data-${"n".repeat(1000)}`;
+  const html = `<i ${NAME}="v">x</i>`;
+  const ATTR_CHARS = NAME.length + 1;
+  const limits = (maxAttrChars: number) => ({
+    maxElements: MAX_HTML_ELEMENTS,
+    maxDepth: MAX_HTML_DEPTH,
+    maxAttrChars,
+  });
+
+  test("names and values count: exactly at the cap parses, one character over throws", () => {
+    assert.doesNotThrow(() => parseBoundedHtml(html, limits(ATTR_CHARS)));
+    assert.throws(
+      () => parseBoundedHtml(html, limits(ATTR_CHARS - 1)),
+      (error: unknown) =>
+        error instanceof HtmlLimitError &&
+        error.limit === "attributes" &&
+        error.max === ATTR_CHARS - 1 &&
+        error.message === "Page is too large",
+    );
+  });
+
+  // One million characters once is fine; the parser re-creating the open <a> in each following
+  // paragraph makes five copies of it
+  const VALUE = "A".repeat(1_000_000);
+  const COPIES = 4;
+
+  test("one long attribute passes the default cap", () => {
+    assert.doesNotThrow(() => parseBoundedHtml(`<p><a title="${VALUE}">t</a></p>`));
+  });
+
+  test("the same attribute copied into following paragraphs is over the default cap", () => {
+    const html = `<p><a title="${VALUE}">t</p>${"<p>x</p>".repeat(COPIES)}`;
+    assert.ok((COPIES + 1) * VALUE.length > MAX_HTML_ATTR_CHARS);
+    assert.throws(
+      () => parseBoundedHtml(html),
+      (error: unknown) => error instanceof HtmlLimitError && error.limit === "attributes",
+    );
+  });
+});
+
+describe("parseBoundedHtml attribute count", () => {
+  // One-letter names: thousands of attributes in a few KB, far under the character cap
+  const PER_ELEMENT = 4000;
+  const names = Array.from({ length: PER_ELEMENT }, (_, i) => String.fromCharCode(0x4e00 + i));
+  const element = `<i ${names.join(" ")}></i>`;
+  const atCap = element.repeat(MAX_HTML_ATTRS / PER_ELEMENT);
+
+  test("exactly the cap parses, one attribute more throws", () => {
+    assert.doesNotThrow(() => parseBoundedHtml(atCap));
+    assert.throws(
+      () => parseBoundedHtml(`${atCap}<i a></i>`),
+      (error: unknown) =>
+        error instanceof HtmlLimitError &&
+        error.limit === "attributes" &&
+        error.max === MAX_HTML_ATTRS &&
+        error.message === "Page is too large",
+    );
   });
 });

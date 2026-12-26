@@ -2,7 +2,12 @@ import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { imageSize } from "image-size";
 import DOMPurify from "isomorphic-dompurify";
-import { HtmlLimitError, parseBoundedHtml } from "../../utils/html-limits.js";
+import {
+  HtmlLimitError,
+  MAX_HTML_ATTR_CHARS,
+  MAX_HTML_ATTRS,
+  parseBoundedHtml,
+} from "../../utils/html-limits.js";
 import { OBJECT_ID } from "../../utils/object-id.js";
 import { CREATIVE_IMAGE_PATH, HTML_MIME } from "./creative-preview.js";
 import { makeRoomForCreative } from "./service/quota.js";
@@ -81,6 +86,8 @@ const CREATIVE_LIMITS = {
 const CREATIVE_LIMIT_MESSAGES: Record<HtmlLimitError["limit"], string> = {
   elements: `HTML has more than ${MAX_CREATIVE_ELEMENTS} elements`,
   depth: `HTML is nested more than ${MAX_CREATIVE_DEPTH} levels deep`,
+  // 20 KB of markup reaches either cap: an open `<a title>` of 10 KB copied into 500 paragraphs
+  attributes: `HTML has more than ${MAX_HTML_ATTRS} attributes or ${MAX_HTML_ATTR_CHARS} attribute characters once parsed`,
 };
 
 const IMAGE_TYPES: Record<string, { mime: string }> = {
