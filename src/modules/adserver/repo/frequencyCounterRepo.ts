@@ -22,7 +22,15 @@ function readUpdate(res: unknown): RaiseOutcome {
   if (prop(res, "writeConcernError") !== undefined) {
     throw new Error("frequency counter update not acknowledged");
   }
-  return parseCountResult(res) === 1 ? "counted" : "full";
+  if (parseCountResult(res) === 1) return "counted";
+  return "full";
+}
+
+/** Adds one; a counter created by this update also gets its expiry. */
+function raiseUpdate(expiresAt?: Date) {
+  const $inc = { n: 1 };
+  if (expiresAt === undefined) return { $inc };
+  return { $inc, $setOnInsert: { expiresAt: { $date: expiresAt.toISOString() } } };
 }
 
 /** Frequency counter documents: `{ _id, n, expiresAt }`, one per visitor, line item and window. */
@@ -33,13 +41,15 @@ export function frequencyCounterRepo(app: FastifyInstance) {
      * create the counter (`n` = 1). "full" means not raised: at the cap, or no counter to raise.
      */
     raise: async (id: string, cap: number, expiresAt?: Date): Promise<RaiseOutcome> => {
-      const u =
-        expiresAt === undefined
-          ? { $inc: { n: 1 } }
-          : { $inc: { n: 1 }, $setOnInsert: { expiresAt: { $date: expiresAt.toISOString() } } };
       const res = await app.prisma.$runCommandRaw({
         update: FREQUENCY_COUNTER_COLLECTION,
-        updates: [{ q: { _id: id, n: { $lt: cap } }, u, upsert: expiresAt !== undefined }],
+        updates: [
+          {
+            q: { _id: id, n: { $lt: cap } },
+            u: raiseUpdate(expiresAt),
+            upsert: expiresAt !== undefined,
+          },
+        ],
       });
       return readUpdate(res);
     },
