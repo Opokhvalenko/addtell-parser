@@ -40,8 +40,13 @@ const uidCookie = (res: Awaited<ReturnType<typeof bid>>) => {
 
 describe("own ad server: GET /api/bid", () => {
   before(async () => {
-    // The owner is the operator here: these tests are about serving, not about who may see an ad
-    app = await createTestAppWithEnv({ PUBLIC_AD_OWNER_EMAILS: "owner@example.com" });
+    // The owner is the operator here: these tests are about serving, not about who may see an ad.
+    // Each test signs the owner in: more logins than the per-email limit allows (that limit is
+    // tested in auth-session.test.ts)
+    app = await createTestAppWithEnv({
+      PUBLIC_AD_OWNER_EMAILS: "owner@example.com",
+      AUTH_EMAIL_RATE_LIMIT_MAX: "1000",
+    });
   });
   after(async () => {
     await closeTestApp(app);
@@ -90,6 +95,44 @@ describe("own ad server: GET /api/bid", () => {
     await createLineItem({ geo: ["UA"] });
     assert.equal((await bid("size=300x250&type=banner&geo=US")).statusCode, 204);
     assert.equal((await bid("size=300x250&type=banner&geo=UA")).statusCode, 200);
+  });
+
+  test("floor: compared with the bid price (maxCpm, else minCpm, else 0)", async () => {
+    /** Status and served cpm of a bid for this slot size with this floor ("" = no floor). */
+    const withFloor = async (size: string, floor: string) => {
+      const floorParam = floor === "" ? "" : `&floorCpm=${floor}`;
+      const res = await bid(`size=${size}&type=banner${floorParam}`);
+      if (res.statusCode !== 200) return { status: res.statusCode, cpm: undefined };
+      const served: { cpm: number } = res.json();
+      return { status: res.statusCode, cpm: served.cpm };
+    };
+    // Bid prices 2.4 and 0.6 in one slot; each other case has a slot of its own
+    await createdId({ name: "Range", minCpm: 1.2, maxCpm: 2.4 });
+    await createdId({ name: "Cheap", maxCpm: 0.6 });
+    await createdId({ name: "Min only", sizes: ["728x90"], minCpm: 0.8 });
+    await createdId({ name: "No price", sizes: ["320x50"] });
+
+    assert.deepEqual(await withFloor("300x250", ""), { status: 200, cpm: 2.4 }, "no floor");
+    assert.deepEqual(await withFloor("300x250", "0.5"), { status: 200, cpm: 2.4 }, "floor 0.5");
+    assert.deepEqual(await withFloor("300x250", "1"), { status: 200, cpm: 2.4 }, "floor 1");
+    assert.deepEqual(await withFloor("300x250", "2.4"), { status: 200, cpm: 2.4 }, "floor 2.4");
+    assert.deepEqual(
+      await withFloor("300x250", "2.41"),
+      { status: 204, cpm: undefined },
+      "floor 2.41",
+    );
+    assert.deepEqual(await withFloor("728x90", "0.8"), { status: 200, cpm: 0.8 }, "floor 0.8");
+    assert.deepEqual(
+      await withFloor("728x90", "0.81"),
+      { status: 204, cpm: undefined },
+      "floor 0.81",
+    );
+    assert.deepEqual(await withFloor("320x50", "0"), { status: 200, cpm: 0 }, "floor 0");
+    assert.deepEqual(
+      await withFloor("320x50", "0.01"),
+      { status: 204, cpm: undefined },
+      "floor 0.01",
+    );
   });
 
   test("ad type: the requested type is served, in any case; a missing type means banner", async () => {
