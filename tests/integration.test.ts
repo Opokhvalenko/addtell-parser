@@ -1,6 +1,6 @@
 import assert from "node:assert";
 import { test } from "node:test";
-import { closeTestApp, createTestApp } from "./setup.js";
+import { clearFrequencyCounters, closeTestApp, createTestApp } from "./setup.js";
 
 test("Integration - Complete user flow", async () => {
   const app = await createTestApp();
@@ -104,7 +104,7 @@ test("Integration - Complete user flow", async () => {
 
     // Cleanup
     await app.prisma.analyticsEvent.deleteMany();
-    await app.prisma.impression.deleteMany();
+    await clearFrequencyCounters(app);
     await app.prisma.lineItem.deleteMany();
     await app.prisma.creative.deleteMany();
     await app.prisma.refreshToken.deleteMany();

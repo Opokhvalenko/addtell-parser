@@ -9,7 +9,6 @@ import { closeTestApp, createTestApp, createTestAppWithEnv, stubQuery } from "./
 
 /** The default retention: 8 days (a 7-day summary window + 1 day for the TTL monitor). */
 const RETENTION_SECONDS = 8 * 86_400;
-const FREQUENCY_WINDOW_SECONDS = 24 * 3600;
 const EVENTS_PER_MINUTE = 120;
 /** The frontend's batch size (`BATCH_MAX` in adtell-react-app `modules/analytics.module.js`). */
 const FE_BATCH_MAX = 50;
@@ -148,8 +147,8 @@ describe("analytics", () => {
 
     for (const [collection, field, seconds] of [
       ["AnalyticsEvent", "ts", RETENTION_SECONDS],
-      // Only a bid of a capped line item stores an impression; only the frequency window is read
-      ["Impression", "at", FREQUENCY_WINDOW_SECONDS],
+      // A frequency cap counter goes once its window has ended (`expiresAt` is the window end)
+      ["FrequencyCounter", "expiresAt", 1],
     ] as const) {
       test(`${collection} documents expire: a TTL index on ${field}`, async () => {
         // Indexes outlive test runs: drop it, then let a fresh app create it again at startup

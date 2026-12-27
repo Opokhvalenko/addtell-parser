@@ -1,7 +1,16 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, before, beforeEach, describe, mock, test } from "node:test";
+import type { Prisma } from "@prisma/client";
 import type { FastifyInstance } from "fastify";
-import { closeTestApp, createTestAppWithEnv, signInAs } from "./setup.js";
+import { FREQUENCY_COUNTER_COLLECTION } from "../src/utils/mongo-ttl.js";
+import {
+  clearFrequencyCounters,
+  closeTestApp,
+  countedBids,
+  createTestAppWithEnv,
+  frequencyCounters,
+  signInAs,
+} from "./setup.js";
 
 let app: FastifyInstance;
 let owner = "";
@@ -52,7 +61,7 @@ describe("own ad server: GET /api/bid", () => {
     await closeTestApp(app);
   });
   beforeEach(async () => {
-    await app.prisma.impression.deleteMany();
+    await clearFrequencyCounters(app);
     await app.prisma.lineItem.deleteMany();
     await app.prisma.creative.deleteMany();
     await app.prisma.refreshToken.deleteMany();
@@ -75,20 +84,22 @@ describe("own ad server: GET /api/bid", () => {
     assert.ok(visitor, "a signed uid cookie identifies the visitor");
 
     assert.equal((await bid(undefined, visitor)).statusCode, 204, "same visitor, over the cap");
-    assert.equal(await app.prisma.impression.count(), 1, "the capped bid stored one impression");
+    assert.equal(await countedBids(app), 1, "the capped bid was counted once");
     assert.equal((await bid()).statusCode, 200, "a new visitor still gets the ad");
   });
 
   test("a uid in the query cannot spend another visitor's cap", async () => {
-    // A cap of 2 leaves room: honouring the query uid would put a 2nd impression on the victim
+    // A cap of 2 leaves room: honouring the query uid would count a 2nd bid on the victim
     await createLineItem({ frequencyPerDay: 2 });
     const visitor = uidCookie(await bid());
-    // The cookie is signed; the impression stores the bare id
+    // The cookie is signed; the counter id starts with the bare id
     const victimUid = String(app.unsignCookie(visitor.slice("uid=".length)).value);
     // Someone else names the visitor's uid in the query: it is not a known parameter
     await bid(`size=300x250&type=banner&uid=${encodeURIComponent(victimUid)}`);
-    const victimImpressions = await app.prisma.impression.count({ where: { uid: victimUid } });
-    assert.equal(victimImpressions, 1, "only the visitor's own impression is on the visitor's uid");
+    const victimCounted = (await frequencyCounters(app))
+      .filter((c) => c._id.startsWith(`${victimUid}:`))
+      .reduce((sum, c) => sum + c.n, 0);
+    assert.equal(victimCounted, 1, "only the visitor's own bid is counted on the visitor's uid");
   });
 
   test("geo targeting: only the listed countries get the line item", async () => {
@@ -197,7 +208,7 @@ describe("own ad server: GET /api/bid", () => {
   });
 });
 
-/** The ad server's skips of a stored impression, by reason (`rate`, `stored_cap`). */
+/** Served bids of capped line items not counted, by reason (`rate`, `stored_cap`, `error`). */
 const skipped = async (reason: string) => {
   const metric = app.metrics?.register.getSingleMetric("adserver_impressions_skipped_total");
   const values = (await metric?.get())?.values ?? [];
@@ -211,13 +222,16 @@ const UNCAPPED_BIDS = 3;
 const TEST_PER_MINUTE = 2;
 const TEST_MAX_STORED = 2;
 const LEADERBOARD = "size=728x90&type=banner";
-const SKIP_LOG_LINE = "adserver: impressions served but not stored";
-const COUNT_ERROR_LINE = "adserver: could not count stored impressions, none stored";
+const SKIP_LOG_LINE = "adserver: impressions served but not counted";
+const COUNT_ERROR_LINE = "adserver: could not count frequency counters, none created";
 
-/** A fresh app (so a fresh impression budget) per test, with the given impression limits. */
+/** Counter documents stored: one per visitor, capped line item and window. */
+const storedCounters = async () => (await frequencyCounters(app)).length;
+
+/** A fresh app (so a fresh counter budget) per test, with the given budget limits. */
 const startWith = async (env: Record<string, string> = {}) => {
   app = await createTestAppWithEnv({ PUBLIC_AD_OWNER_EMAILS: OWNER_EMAIL, ...env });
-  await app.prisma.impression.deleteMany();
+  await clearFrequencyCounters(app);
   owner = await signIn(OWNER_EMAIL);
 };
 
@@ -228,7 +242,7 @@ const bidAsNewVisitors = async (n: number, query?: string) => {
   }
 };
 
-describe("own ad server: only a capped bid stores an impression (ABE-R37)", () => {
+describe("own ad server: only a capped bid writes a counter (ABE-R37)", () => {
   afterEach(async () => {
     await closeTestApp(app);
     mock.restoreAll();
@@ -242,7 +256,7 @@ describe("own ad server: only a capped bid stores an impression (ABE-R37)", () =
       await startWith();
       await createdId(body);
       await bidAsNewVisitors(NEW_VISITORS);
-      assert.equal(await app.prisma.impression.count(), 0, "an unread impression is not stored");
+      assert.equal(await storedCounters(), 0, "an uncapped bid writes no counter");
       assert.equal(await skipped("rate"), 0, "no skip counted for an uncapped bid");
       assert.equal(await skipped("stored_cap"), 0, "no skip counted for an uncapped bid");
     });
@@ -252,7 +266,7 @@ describe("own ad server: only a capped bid stores an impression (ABE-R37)", () =
     await startWith();
     await createdId(CAPPED);
     assert.equal((await bid("size=huge&type=banner")).statusCode, 400);
-    assert.equal(await app.prisma.impression.count(), 0, "a refused bid stores nothing");
+    assert.equal(await storedCounters(), 0, "a refused bid writes nothing");
   });
 
   test("uncapped bids do not spend the budget of capped ones", async () => {
@@ -261,7 +275,7 @@ describe("own ad server: only a capped bid stores an impression (ABE-R37)", () =
     await createdId(CAPPED);
     await bidAsNewVisitors(UNCAPPED_BIDS, LEADERBOARD);
     await bidAsNewVisitors(1);
-    assert.equal(await app.prisma.impression.count(), 1, "the capped bid still has budget");
+    assert.equal(await storedCounters(), 1, "the capped bid still has budget");
     assert.equal(await skipped("rate"), 0, "nothing was skipped");
     assert.equal(await skipped("stored_cap"), 0, "nothing was skipped");
   });
@@ -271,7 +285,7 @@ describe("own ad server: only a capped bid stores an impression (ABE-R37)", () =
     await createdId(CAPPED);
     const warn = mock.method(app.log, "warn");
     await bidAsNewVisitors(TEST_PER_MINUTE + 1);
-    assert.equal(await app.prisma.impression.count(), TEST_PER_MINUTE, "rows up to the budget");
+    assert.equal(await storedCounters(), TEST_PER_MINUTE, "counters up to the budget");
     assert.equal(await skipped("rate"), 1, "one bid over the budget is counted");
     const lines = warn.mock.calls.filter((c) => c.arguments[1] === SKIP_LOG_LINE);
     assert.equal(lines.length, 1, "the skip is logged once");
@@ -282,22 +296,32 @@ describe("own ad server: only a capped bid stores an impression (ABE-R37)", () =
     await startWith({ IMPRESSION_MAX_STORED: String(TEST_MAX_STORED) });
     const lineItemId = await createdId(CAPPED);
     // Before the first bid: the budget counts the collection once and then keeps the count
-    await app.prisma.impression.createMany({
-      data: Array.from({ length: TEST_MAX_STORED }, (_, i) => ({ uid: `seeded-${i}`, lineItemId })),
+    await app.prisma.$runCommandRaw({
+      insert: FREQUENCY_COUNTER_COLLECTION,
+      documents: Array.from({ length: TEST_MAX_STORED }, (_, i) => ({
+        _id: `seeded-${i}:${lineItemId}:0`,
+        n: 1,
+        expiresAt: { $date: "2100-01-01T00:00:00Z" },
+      })),
     });
     await bidAsNewVisitors(1);
-    assert.equal(await app.prisma.impression.count(), TEST_MAX_STORED, "the cap holds");
+    assert.equal(await storedCounters(), TEST_MAX_STORED, "the cap holds");
     assert.equal(await skipped("stored_cap"), 1, "the skip is counted as stored_cap");
   });
 
   test("when the count fails the ad is served, nothing stored, the error logged", async () => {
     await startWith();
     await createdId(CAPPED);
-    // Prisma's client is a proxy that `mock.method` cannot see into: replace the method itself
-    Object.assign(app.prisma, { $runCommandRaw: () => Promise.reject(new Error("count failed")) });
+    // Prisma's client is a proxy that `mock.method` cannot see into: replace the method itself.
+    // Only the budget's count fails; the counter's own update and find still reach the database
+    const run = app.prisma.$runCommandRaw.bind(app.prisma);
+    Object.assign(app.prisma, {
+      $runCommandRaw: (command: Prisma.InputJsonObject) =>
+        "count" in command ? Promise.reject(new Error("count failed")) : run(command),
+    });
     const error = mock.method(app.log, "error");
     await bidAsNewVisitors(1);
-    assert.equal(await app.prisma.impression.count(), 0, "an unknown count stores nothing");
+    assert.equal(await storedCounters(), 0, "an unknown count creates no counter");
     const countErrors = error.mock.calls.filter((c) => c.arguments[1] === COUNT_ERROR_LINE);
     assert.equal(countErrors.length, 1, "the failed count is logged once");
     // While the count is unknown the budget has no room: reported as the stored cap
@@ -309,7 +333,7 @@ describe("own ad server: only a capped bid stores an impression (ABE-R37)", () =
     await createdId(CAPPED);
     const res = await app.inject({ method: "HEAD", url: "/api/bid?size=300x250&type=banner" });
     assert.equal(res.statusCode, 404, "no HEAD route next to GET /api/bid");
-    assert.equal(await app.prisma.impression.count(), 0, "a HEAD request stores nothing");
+    assert.equal(await storedCounters(), 0, "a HEAD request writes nothing");
   });
 
   test("over the budget the frequency cap is best-effort: a capped visitor is served again", async () => {

@@ -1,13 +1,7 @@
 import type { Multipart, MultipartFile } from "@fastify/multipart";
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
 import { errorResponses, noContent } from "../../utils/api-docs.js";
-import { countCollection } from "../../utils/mongo-count.js";
-import { IMPRESSION_COLLECTION } from "../../utils/mongo-ttl.js";
-import { createThrottledCountLog } from "../../utils/throttled-log.js";
-import { type BudgetSkipReason, createWriteBudget } from "../../utils/write-budget.js";
-import { isCapped } from "./pipeline/frequencyCap.js";
 import { bidPipeline } from "./pipeline/index.js";
-import { impressionRepo } from "./repo/impressionRepo.js";
 import {
   BidResponse,
   CreatedLineItem,
@@ -101,45 +95,11 @@ const routes: FastifyPluginAsync = async (app) => {
     if (!(await app.verifyAccess(req))) return undefined;
     return ownerOf(req);
   };
-  // One budget for every visitor: an anonymous bid must not grow the collection without a bound
-  const impressionBudget = createWriteBudget({
-    perMinute: app.config.IMPRESSION_GLOBAL_PER_MINUTE,
-    maxStored: app.config.IMPRESSION_MAX_STORED,
-    countStored: () => countCollection(app.prisma, IMPRESSION_COLLECTION),
-    onCountError: (err) =>
-      app.log.error({ err }, "adserver: could not count stored impressions, none stored"),
-  });
-  const logSkipped = createThrottledCountLog<BudgetSkipReason>({
-    log: app.log,
-    message: "adserver: impressions served but not stored",
-    field: "skipped",
-  });
-  /**
-   * Stores the impression of a capped line item while the budget allows. Beyond it the ad is
-   * still served: its frequency cap is best-effort until the budget has room again.
-   */
-  const recordImpression = async (
-    uid: string,
-    lineItem: { id: string; frequencyPerDay: number | null },
-  ) => {
-    // An uncapped line item never reads its impressions: nothing to store, no budget spent
-    if (!isCapped(lineItem)) return;
-    const { accepted, reason } = await impressionBudget.take(1);
-    if (accepted === 1) {
-      await impressionRepo(app).add(uid, lineItem.id);
-      return;
-    }
-    if (!reason) return;
-    // Read at request time: the metrics plugin registers after this one
-    app.metrics?.impressionSkipCounter.inc({ reason });
-    logSkipped(reason, 1);
-  };
-
   app.get(
     "/bid",
     {
-      // A HEAD route would run the handler (and store an impression) under its own rate-limit
-      // counter: one IP would get twice the writes the impression budget is sized for
+      // A HEAD route would run the handler (and count a frequency cap) under its own rate-limit
+      // counter: one IP would get twice the writes the counter budget is sized for
       exposeHeadRoute: false,
       schema: {
         tags: TAGS,
@@ -175,8 +135,6 @@ const routes: FastifyPluginAsync = async (app) => {
         viewerId,
       });
       if (!lineItem) return reply.code(204).send();
-
-      await recordImpression(uid, lineItem);
 
       const { w, h } = getCreativeSize(lineItem);
       return {

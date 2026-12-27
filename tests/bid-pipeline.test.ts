@@ -160,16 +160,19 @@ describe("bidPipeline", () => {
     assert.doesNotMatch(source, /pipeline\/(filters\/|frequencyCap)/, "no filter import");
   });
 
-  /** An app whose impression count says how often the cap was read. */
+  /** An app whose counter updates say for which line items the cap was read (each one counts). */
   function fakeApp(counts: string[]): FastifyInstance {
     return {
-      config: { FREQUENCY_WINDOW_HOURS: 24 },
+      config: {
+        FREQUENCY_WINDOW_HOURS: 24,
+        IMPRESSION_GLOBAL_PER_MINUTE: 600,
+        IMPRESSION_MAX_STORED: 200_000,
+      },
       prisma: {
-        impression: {
-          count: async (args: { where: { lineItemId: string } }) => {
-            counts.push(args.where.lineItemId);
-            return 0;
-          },
+        // The counter id is `<uid>:<lineItemId>:<window>`
+        $runCommandRaw: async (command: { updates: Array<{ q: { _id: string } }> }) => {
+          counts.push(command.updates[0]?.q._id.split(":")[1] ?? "");
+          return { n: 1, nModified: 1, ok: 1 };
         },
       },
     } as unknown as FastifyInstance;

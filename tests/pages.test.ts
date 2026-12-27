@@ -130,7 +130,7 @@ describe("server-rendered line-item form", () => {
     ]) {
       assert.match(res.body, new RegExp(`name="${field}"`), `the form sends ${field}`);
     }
-    assert.match(res.body, new RegExp(`in ${app.config.FREQUENCY_WINDOW_HOURS} h\\.`));
+    assert.match(res.body, new RegExp(`in each ${app.config.FREQUENCY_WINDOW_HOURS} h window`));
     assert.match(res.body, /<html lang="en"/);
     for (const dead of ["csrfToken", "startDate", "endDate", 'name="active"']) {
       assert.ok(!res.body.includes(dead), `${dead} is not in the form`);

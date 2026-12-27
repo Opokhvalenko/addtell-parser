@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../src/app.js";
 import { hashPassword } from "../src/modules/auth/service.js";
+import { FREQUENCY_COUNTER_COLLECTION } from "../src/utils/mongo-ttl.js";
 import { assertLocalTestDatabase } from "./db-guard.js";
 
 export async function createTestApp(): Promise<FastifyInstance> {
@@ -116,4 +117,28 @@ export async function closeTestApp(app: FastifyInstance): Promise<void> {
   if (app) {
     await app.close();
   }
+}
+
+/** A frequency cap counter as stored: `_id` is `<uid>:<lineItemId>:<window>`. */
+export type FrequencyCounter = { _id: string; n: number; expiresAt: unknown };
+
+/** Every frequency cap counter (the collection has no Prisma model). */
+export async function frequencyCounters(app: FastifyInstance): Promise<FrequencyCounter[]> {
+  const res = (await app.prisma.$runCommandRaw({
+    find: FREQUENCY_COUNTER_COLLECTION,
+    filter: {},
+  })) as { cursor: { firstBatch: FrequencyCounter[] } };
+  return res.cursor.firstBatch;
+}
+
+/** Bids counted against frequency caps: the sum of every counter. */
+export async function countedBids(app: FastifyInstance): Promise<number> {
+  return (await frequencyCounters(app)).reduce((sum, c) => sum + c.n, 0);
+}
+
+export async function clearFrequencyCounters(app: FastifyInstance): Promise<void> {
+  await app.prisma.$runCommandRaw({
+    delete: FREQUENCY_COUNTER_COLLECTION,
+    deletes: [{ q: {}, limit: 0 }],
+  });
 }

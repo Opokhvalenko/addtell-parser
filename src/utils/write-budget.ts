@@ -15,7 +15,7 @@ export type WriteBudget = {
 };
 
 /**
- * A write budget across all clients (analytics events, ad impressions). Two bounds, either one
+ * A write budget across all clients (analytics events, frequency counters). Two bounds, either one
  * is enough to stop a flood:
  * - `perMinute` rows in a fixed one-minute window (in memory: bounds bursts);
  * - `maxStored` rows in the store, read from the store itself, so it also holds after a restart.

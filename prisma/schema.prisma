@@ -124,15 +124,6 @@ model LineItem {
   @@index([creativeId])
 }
 
-model Impression {
-  id         String   @id @default(auto()) @map("_id") @db.ObjectId
-  uid        String
-  lineItemId String   @db.ObjectId
-  at         DateTime @default(now())
-
-  @@index([uid, lineItemId, at])
-}
-
 /// Ad analytics events (Prebid auctions, own ad server). A TTL index on `ts` is created at
 /// startup (Prisma cannot declare TTL indexes), so the collection never outgrows the database.
 model AnalyticsEvent {

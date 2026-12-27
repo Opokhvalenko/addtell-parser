@@ -1,7 +1,7 @@
 import fp from "fastify-plugin";
 import imageRoutes from "../modules/adserver/image-routes.js";
 import adserverRoutes from "../modules/adserver/routes.js";
-import { ensureTtlIndex, impressionTtl } from "../utils/mongo-ttl.js";
+import { ensureTtlIndex, FREQUENCY_COUNTER_TTL } from "../utils/mongo-ttl.js";
 
 export default fp(
   async (app) => {
@@ -10,9 +10,9 @@ export default fp(
 
     app.addHook("onReady", async () => {
       try {
-        await ensureTtlIndex(app.prisma, impressionTtl(app.config));
+        await ensureTtlIndex(app.prisma, FREQUENCY_COUNTER_TTL);
       } catch (err) {
-        app.log.error({ err }, "adserver: could not ensure the impression TTL index");
+        app.log.error({ err }, "adserver: could not ensure the frequency counter TTL index");
       }
     });
     app.log.info("AdServer plugin registered");

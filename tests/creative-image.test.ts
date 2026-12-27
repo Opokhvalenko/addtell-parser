@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { after, before, beforeEach, describe, test } from "node:test";
 import type { FastifyInstance } from "fastify";
 import { multipart, PNG_1X1, pngOfSize } from "./multipart.js";
-import { closeTestApp, createTestApp, signInAs } from "./setup.js";
+import { clearFrequencyCounters, closeTestApp, createTestApp, signInAs } from "./setup.js";
 
 /**
  * Uploaded images live in the database, not on the free host's disk (wiped on every deploy),
@@ -56,7 +56,7 @@ describe("creative images", () => {
     await closeTestApp(app);
   });
   beforeEach(async () => {
-    await app.prisma.impression.deleteMany();
+    await clearFrequencyCounters(app);
     await app.prisma.lineItem.deleteMany();
     await app.prisma.creativeImage.deleteMany();
     await app.prisma.creative.deleteMany();

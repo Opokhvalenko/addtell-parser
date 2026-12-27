@@ -14,7 +14,8 @@ export function parseCountResult(res: unknown): number {
 
 const DIGITS = /^\d+$/;
 
-function prop(value: unknown, key: string): unknown {
+/** `value[key]` when `value` is an object (a raw command answer is untyped JSON). */
+export function prop(value: unknown, key: string): unknown {
   return value !== null && typeof value === "object"
     ? (value as Record<string, unknown>)[key]
     : undefined;
