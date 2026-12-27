@@ -265,6 +265,15 @@ describe("/stats on MongoDB: slices, filters, pages", () => {
       ["an adapter over 64 characters", `adapter=${"a".repeat(65)}`],
       ["a creativeId over 128 characters", `creativeId=${"c".repeat(129)}`],
       ["a non-numeric cpmMin", "cpmMin=abc"],
+      // Ajv turns these into an infinite number and skips minimum / maximum for it
+      ["an infinite cpmMin", "cpmMin=Infinity"],
+      ["an infinite cpmMin above a minus infinite cpmMax", "cpmMin=Infinity&cpmMax=-Infinity"],
+      ["a cpmMax past the float range (1e400)", "cpmMax=1e400"],
+      ["an infinite limit", "limit=Infinity"],
+      ["an infinite page", "page=Infinity"],
+      ["a minus infinite page", "page=-Infinity"],
+      ["an infinite pageSize", "pageSize=Infinity"],
+      ["a minus infinite pageSize", "pageSize=-Infinity"],
     ];
     for (const [name, query] of refused) {
       test(name, async () => {
@@ -274,14 +283,23 @@ describe("/stats on MongoDB: slices, filters, pages", () => {
       });
     }
 
-    test("the export refuses an empty filter too, and keeps refusing paging keys", async () => {
-      for (const query of ["cpmMin=", "pageSize=5"]) {
+    test("the export refuses an empty filter, an infinite number and paging keys, with no read", async () => {
+      for (const query of [
+        "cpmMin=",
+        "pageSize=5",
+        "cpmMin=Infinity",
+        "cpmMax=1e400",
+        "limit=Infinity",
+        "limit=-Infinity",
+      ]) {
+        const before = reads;
         const res = await app.inject({
           method: "GET",
           url: `/api/analytics/stats/export?${RANGE}&${query}`,
           headers: { cookie },
         });
         assert.equal(res.statusCode, 400, query);
+        assert.equal(reads - before, 0, query);
       }
     });
 

@@ -13,6 +13,12 @@ const MAX_PAGED_ROWS = 100_000;
 const FIRST_STATS_DAY = "1970-01-01";
 const LAST_STATS_DAY = "2106-02-06";
 
+/**
+ * Number keys of both stats routes. Ajv turns `Infinity`, `-Infinity` and `1e400` into an
+ * infinite number and skips `minimum` / `maximum` for it, so the parser refuses them.
+ */
+const NUMBER_KEYS = ["cpmMin", "cpmMax", "limit", "page", "pageSize"] as const;
+
 export class InvalidStatsQueryError extends Error {}
 
 /**
@@ -39,8 +45,11 @@ function keysOf<K extends string>(
   return keys;
 }
 
-/** Validates real calendar dates, `from <= to`, the maximum range and the key lists. */
+/** Validates finite numbers, real calendar dates, `from <= to`, the maximum range and the key lists. */
 export function parseStatsQuery(q: StatsQueryString): StatsRequest {
+  if (NUMBER_KEYS.some((key) => q[key] !== undefined && !Number.isFinite(q[key]))) {
+    throw new InvalidStatsQueryError("Numbers must be finite");
+  }
   const from = new Date(`${q.from}T00:00:00Z`);
   const to = new Date(`${q.to}T00:00:00Z`);
   // V8 rolls impossible days over (`2026-04-31` becomes 1 May): compare back to the input

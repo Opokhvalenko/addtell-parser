@@ -85,6 +85,19 @@ describe("parseStatsQuery: keys and filters", () => {
     assert.deepEqual([q.cpmMin, q.cpmMax], [0.13, 0.13]);
   });
 
+  test("a number that is not finite is refused, for every number key", () => {
+    for (const value of [Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      for (const key of ["cpmMin", "cpmMax", "limit", "page", "pageSize"] as const) {
+        assert.throws(
+          () => parseStatsQuery({ ...BASE, [key]: value }),
+          (error: unknown) =>
+            error instanceof InvalidStatsQueryError && !/Infinity/.test(error.message),
+          `${key}=${value}`,
+        );
+      }
+    }
+  });
+
   test("a refusal names the rule, never the value sent", () => {
     assert.throws(
       () => parseStatsQuery({ ...BASE, cpmMin: 7.77, cpmMax: 1.11 }),
