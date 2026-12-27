@@ -114,6 +114,16 @@ describe("audience summary route", () => {
     assert.deepEqual({ bids: body.bids, wins: body.wins }, { bids: 5, wins: 2 });
   });
 
+  test("pages with only own ads (two each, no Prebid) never show more wins than bids", async () => {
+    // FE: two own-server ads on each form and account page (sign-in, forms, Stats, My ads,
+    // Privacy, 404); only the home page runs a Prebid auction
+    await seedFrom("adtell", "bidWon", 6 * 2);
+    await seedFrom("prebid", "bidResponse", 3);
+    await seedFrom("prebid", "bidWon", 1);
+    const body = (await summary()).json<AudienceSummary>();
+    assert.deepEqual({ bids: body.bids, wins: body.wins }, { bids: 15, wins: 13 });
+  });
+
   test("an empty site is all zeros", async () => {
     const body = (await summary()).json<AudienceSummary>();
     assert.deepEqual([body.pageViews, body.auctions, body.bids, body.wins], [0, 0, 0, 0]);
@@ -169,7 +179,7 @@ describe("audience summary route with no good summary yet today", () => {
 
   test("a malformed count from the store is a 503, not zero", async () => {
     const restore = stubQuery(app.prisma.analyticsEvent, "aggregateRaw", () =>
-      Promise.resolve([{ event: "pageLoad", count: { $numberLong: "5" }, wins: 0 }]),
+      Promise.resolve([{ event: "pageLoad", count: { $numberLong: "5" }, wins: 0, bids: 0 }]),
     );
     try {
       assert.equal((await summary()).statusCode, 503);

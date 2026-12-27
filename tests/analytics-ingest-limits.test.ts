@@ -158,7 +158,7 @@ describe("toRow: stored byte budgets", () => {
 });
 
 describe("isAnalyticsEvent", () => {
-  test("accepts exactly the 14 names the frontend sends", () => {
+  test("accepts exactly the 14 stored names", () => {
     assert.equal(ANALYTICS_EVENTS.length, 14);
     for (const name of ANALYTICS_EVENTS) assert.ok(isAnalyticsEvent(name), name);
   });

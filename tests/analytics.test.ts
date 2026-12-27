@@ -328,6 +328,24 @@ describe("analytics", () => {
       ]);
     });
 
+    test("bids per day stay at or above wins when most wins are own ads without a bidResponse", async () => {
+      const cookie = await signIn("stats-own-ads@example.com");
+      const ownWin = { event: "bidWon", adapter: "adtell", cpm: 1 };
+      await events([
+        ...Array.from({ length: 12 }, () => ownWin),
+        { event: "bidResponse", adapter: "prebid" },
+        { event: "bidWon", adapter: "prebid", cpm: 2 },
+      ]);
+      await app.analyticsReporter.flush();
+
+      const res = await stats(
+        `from=${today()}&to=${today()}&groupBy=day&metrics=bids,wins`,
+        cookie,
+      );
+      assert.equal(res.statusCode, 200, res.body);
+      assert.deepEqual(res.json(), [{ day: today(), bids: 13, wins: 13 }]);
+    });
+
     const invalid: Array<[string, string]> = [
       [
         "a day that does not exist (V8 would roll it over to 1 May)",

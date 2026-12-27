@@ -16,10 +16,10 @@ export const MAX_STATS_RANGE_DAYS = 90;
 export const SUMMARY_WINDOW_DAYS = 7;
 
 /**
- * The only event names that are stored: `pageLoad` and the Prebid events the frontend relays
- * (`PREBID_EVENTS` in adtell-react-app `modules/analytics.module.js`). Other names that match the
- * wire pattern are dropped, not rejected: the frontend counts a 400 as sent and would lose the
- * whole batch with it.
+ * The only event names that are stored: `pageLoad`, `adModuleLoad` (the ad module finished
+ * loading) and the Prebid events the frontend relays (`PREBID_EVENTS` in adtell-react-app
+ * `modules/analytics.module.js`). Other names that match the wire pattern are dropped, not
+ * rejected: the frontend counts a 400 as sent and would lose the whole batch with it.
  */
 export const ANALYTICS_EVENTS = [
   "pageLoad",
