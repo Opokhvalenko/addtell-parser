@@ -1,7 +1,10 @@
-export const filterFloor = <T extends { minCpm: number | null; maxCpm: number | null }>(
-  items: T[],
-  floor?: number,
-) => {
-  if (floor == null) return items;
-  return items.filter((i) => (i.minCpm ?? 0) <= floor && (i.maxCpm ?? Infinity) >= floor);
+import type { BidFilter } from "../pipeline.js";
+
+export const floorFilter: BidFilter<{ minCpm: number | null; maxCpm: number | null }> = {
+  name: "floor",
+  accepts: (item, ctx) => {
+    const floor = ctx.floorCpm;
+    if (floor == null) return true;
+    return (item.minCpm ?? 0) <= floor && (item.maxCpm ?? Infinity) >= floor;
+  },
 };

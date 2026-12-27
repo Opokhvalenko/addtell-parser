@@ -48,7 +48,7 @@ src/
 │   ├── feed/             # RSS parsing, article extraction, caching
 │   ├── adserver/         # Line items, bid auction, filtering pipeline
 │   │   ├── service/      # create, manage, quota, pick (auction), bid-response
-│   │   ├── pipeline/     # Filters (active, adType, floor, geo, size) and frequency cap, called from service/pick.ts
+│   │   ├── pipeline/     # pipeline.ts runs the registered filters per line item (first accepted wins); index.ts registers active, adType, size, geo, floor, frequency cap (last)
 │   │   ├── repo/         # Data access (line items, impressions)
 │   │   └── ssr/          # Server-rendered pages
 │   ├── analytics/        # Event ingestion and stats (MongoDB, ClickHouse or Tinybird; Redis cache)

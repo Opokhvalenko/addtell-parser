@@ -1,5 +1,7 @@
+import type { BidFilter } from "../pipeline.js";
+
 /** Items targeted at this geo plus the untargeted ones; no geo (or an empty one) keeps all. */
-export function filterGeo<T extends { geo?: string[] | null }>(items: T[], geo?: string): T[] {
-  if (!geo) return items;
-  return items.filter((item) => !item.geo?.length || item.geo.includes(geo));
-}
+export const geoFilter: BidFilter<{ geo?: string[] | null }> = {
+  name: "geo",
+  accepts: (item, ctx) => !ctx.geo || !item.geo?.length || item.geo.includes(ctx.geo),
+};

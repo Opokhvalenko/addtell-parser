@@ -6,6 +6,7 @@ import { IMPRESSION_COLLECTION } from "../../utils/mongo-ttl.js";
 import { createThrottledCountLog } from "../../utils/throttled-log.js";
 import { type BudgetSkipReason, createWriteBudget } from "../../utils/write-budget.js";
 import { isCapped } from "./pipeline/frequencyCap.js";
+import { bidPipeline } from "./pipeline/index.js";
 import { impressionRepo } from "./repo/impressionRepo.js";
 import {
   BidResponse,
@@ -91,6 +92,7 @@ export function formToBody(fields: Record<string, string | undefined>): Record<s
 
 const routes: FastifyPluginAsync = async (app) => {
   const lineItemBody = lineItemBodySchema(app.config.MAX_LINE_ITEM_CPM);
+  const pipeline = bidPipeline(app);
   // Creations write to the database (images included): a lower limit than reads
   const createLimit = { max: app.config.AD_CREATE_RATE_LIMIT_MAX, timeWindow: CREATE_WINDOW };
   const ownerOf = (req: FastifyRequest) => (req.user as { id: string }).id;
@@ -164,7 +166,7 @@ const routes: FastifyPluginAsync = async (app) => {
       // An expired or missing session is simply a guest
       const viewerId = await viewerIdOf(req);
 
-      const lineItem = await pickLineItem(app, {
+      const lineItem = await pickLineItem(app, pipeline, {
         size: query.size.toLowerCase() as SizeKey,
         geo: getGeo(query.geo),
         type,
