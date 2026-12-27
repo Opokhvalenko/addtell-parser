@@ -1,2 +1,6 @@
-export const filterSize = <T extends { sizes: string[] }>(items: T[], size: string) =>
-  items.filter((i) => Array.isArray(i.sizes) && i.sizes.includes(size));
+import type { BidFilter } from "../pipeline.js";
+
+export const sizeFilter: BidFilter<{ sizes: string[] }> = {
+  name: "size",
+  accepts: (item, ctx) => Array.isArray(item.sizes) && item.sizes.includes(ctx.size),
+};

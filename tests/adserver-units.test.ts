@@ -2,7 +2,6 @@ import { strict as assert } from "node:assert";
 import { describe, test } from "node:test";
 import { Type } from "@sinclair/typebox";
 import { DEMO_ADS, type DemoAd, demoAdBody, demoAdHtml } from "../src/modules/adserver/demo-ads.js";
-import { filterGeo } from "../src/modules/adserver/pipeline/filters/geo.js";
 import { slotSizeKey } from "../src/modules/adserver/service/bid-response.js";
 import { assertMatches, formNumber, normalizeGeo } from "../src/modules/adserver/utils/validate.js";
 import { DEMO_AD_HTML } from "./fixtures/demo-ads-html.js";
@@ -116,30 +115,6 @@ describe("demoAdBody", () => {
       html: demoAdHtml(ad),
     });
     assert.notEqual(body.geo, ad.geo);
-  });
-});
-
-describe("filterGeo", () => {
-  const items = [
-    { id: "ua", geo: ["UA"] },
-    { id: "any", geo: [] },
-    { id: "unset" },
-    { id: "null", geo: null },
-  ];
-  const ids = (list: Array<{ id: string }>) => list.map((item) => item.id);
-
-  test("no geo or an empty geo keeps every item", () => {
-    assert.deepEqual(ids(filterGeo(items)), ["ua", "any", "unset", "null"]);
-    assert.deepEqual(ids(filterGeo(items, "")), ["ua", "any", "unset", "null"]);
-  });
-
-  test("a geo keeps the items for it and the untargeted ones", () => {
-    assert.deepEqual(ids(filterGeo(items, "UA")), ["ua", "any", "unset", "null"]);
-    assert.deepEqual(ids(filterGeo(items, "US")), ["any", "unset", "null"]);
-  });
-
-  test("the match is case-sensitive: callers pass an upper-case code", () => {
-    assert.deepEqual(ids(filterGeo(items, "ua")), ["any", "unset", "null"]);
   });
 });
 

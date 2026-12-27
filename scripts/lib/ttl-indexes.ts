@@ -8,9 +8,7 @@ import { ensureTtlIndex, type TtlIndexSpec, ttlIndexSpecs } from "../../src/util
  * a bad value then stops the run before `prisma db push` drops the indexes.
  */
 export function ttlSpecsFromEnv(): TtlIndexSpec[] {
-  return ttlIndexSpecs(
-    loadConfigKeys(["FREQUENCY_WINDOW_HOURS", "ANALYTICS_RETENTION_DAYS", "ANALYTICS_STORE"]),
-  );
+  return ttlIndexSpecs(loadConfigKeys(["ANALYTICS_RETENTION_DAYS", "ANALYTICS_STORE"]));
 }
 
 /** Creates or updates every index in `specs`, printing one line per index. */

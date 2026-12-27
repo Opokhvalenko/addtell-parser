@@ -48,8 +48,8 @@ src/
 │   ├── feed/             # RSS parsing, article extraction, caching
 │   ├── adserver/         # Line items, bid auction, filtering pipeline
 │   │   ├── service/      # create, manage, quota, pick (auction), bid-response
-│   │   ├── pipeline/     # Filters (active, adType, floor, geo, size) and frequency cap, called from service/pick.ts
-│   │   ├── repo/         # Data access (line items, impressions)
+│   │   ├── pipeline/     # pipeline.ts runs the registered filters per line item (first accepted wins); index.ts registers active, adType, size, geo, floor, frequency cap (last)
+│   │   ├── repo/         # Data access (line items, frequency counters)
 │   │   └── ssr/          # Server-rendered pages
 │   ├── analytics/        # Event ingestion and stats (MongoDB, ClickHouse or Tinybird; Redis cache)
 │   └── saved-views/      # Saved analytics views per user (slice templates)
@@ -154,7 +154,17 @@ The secret is set in two dashboards and must be equal: Render (`EDGE_PROXY_SECRE
 value to `EDGE_PROXY_SECRET_PREVIOUS` and put the new one into `EDGE_PROXY_SECRET`; redeploy
 Vercel with the new value; then remove (or empty) `EDGE_PROXY_SECRET_PREVIOUS` on Render.
 
+The visitor's country for ad targeting comes the same way: the middleware adds
+`x-adtell-visitor-country` (the edge's geolocation, ISO alpha-2). It counts only next to a matching
+secret and only as two letters A–Z (lower case is upper-cased); anything else, a direct request
+included, is `unknown`. The secret proves the request came through the site, not who wrote the
+header: the middleware must delete a client-sent `x-adtell-visitor-country` before adding its own (`src/utils/visitor-country.ts`). A line item targeted at countries is
+served only to a visitor from one of them, so with `unknown` only untargeted line items are served.
+Cloudflare's `cf-ipcountry` is not used: through the site it names Vercel's region.
+
 ## API Endpoints
+
+JSON request bodies: a text that becomes an infinite number in a number field (`"Infinity"`, `"-Infinity"`, `"1e400"`: Ajv converts it and then skips `minimum` / `maximum`) is a 400 `Numbers must be finite` before the handler runs, so nothing of that request is stored (the value is never repeated). The exception is the literal `1e400` in a number field: the schema refuses it first, with its own 400 text. On a route without a body schema the literal, and a body nested deeper than 32 levels, get the `Numbers must be finite` 400 (`src/plugins/finite-numbers.plugin.ts`). A string field turns the literal `1e400` into the text `"Infinity"`; unknown keys are dropped by the schema. The multipart line item form reads its numbers itself and refuses an infinite one with its own 400.
 
 ### API docs
 
@@ -187,7 +197,7 @@ Vercel with the new value; then remove (or empty) `EDGE_PROXY_SECRET_PREVIOUS` o
 - `DELETE /api/adserver/line-items/:id` — delete one of the caller's line items → `204` (requires auth). For both: another user's id, an unknown id and a malformed id all get the same `404`
 - `POST /api/ads/lineitems` — the same from the "Create ad" form (multipart, optional image, requires auth)
   - HTML creatives: at most 20 000 characters, sanitized by DOMPurify to a small allowlist of tags. Before that the markup is parsed as DOMPurify's jsdom parses it (scripts off) and refused with 400 past 500 nodes (elements, text and comments), 64 levels of nesting, 500 attributes or 40 000 attribute characters (`MAX_CREATIVE_NODES`, `MAX_CREATIVE_DEPTH`, `MAX_CREATIVE_ATTRS`, `MAX_CREATIVE_ATTR_CHARS` in `src/modules/adserver/creative.ts`): the HTML spec re-creates open formatting elements in every new paragraph, so 11 KB of markup could otherwise build 157 000 elements, and DOMPurify's cost of unwrapping a disallowed tag grows with the square of its children, text and comments included (20 000 characters of `<x>` and `a<!>` took 7 s or more). The check runs before the line item cap, so a refused request never prunes the demo account's ads
-- `GET /api/bid?size=300x250&type=banner` — public: the best line item for a slot (filtering pipeline, frequency cap per visitor). Only a bid of a line item with a frequency cap stores an impression (the cap is all that reads them), within a budget across all visitors: `IMPRESSION_GLOBAL_PER_MINUTE` (600) and `IMPRESSION_MAX_STORED` stored at most (200 000 ≈ 50 MB). Beyond either the ad is still served without one, so the cap is best-effort until there is room again. While the stored count cannot be read nothing is stored, the skips count as `stored_cap` and the error `adserver: could not count stored impressions, none stored` is logged; skips are logged at most once a minute (`adserver: impressions served but not stored`) and counted in `adserver_impressions_skipped_total{reason}` (`rate`, `stored_cap`)
+- `GET /api/bid?size=300x250&type=banner` — public: the best line item for a slot (filtering pipeline, country from the site's edge header, frequency cap per visitor). A `geo` in the query is a 400 `geo is set by the server`. With `floorCpm` (≥ 0) only line items whose bid price reaches the floor take part; the bid price is the `cpm` of the answer: `maxCpm`, else `minCpm`, else 0 (so `floorCpm=0.5` serves a 1.2–2.4 item at 2.4, `floorCpm=2.41` does not). Frequency cap: a line item with `frequencyPerDay` N is served to one visitor (the signed `uid` cookie) at most N times per window of `FREQUENCY_WINDOW_HOURS` counted from the Unix epoch (24 h, the default, is a UTC day: a cap-1 ad seen at 23:59 UTC can be seen again at 00:01). Each served bid raises one counter document `FrequencyCounter` `{ _id: "<uid>:<lineItemId>:<window>", n, expiresAt }` in one conditional update (`n < N`), so parallel bids of one visitor never pass the cap; the counter expires at its window end (TTL index on `expiresAt`). Uncapped line items read and write nothing. A budget across all visitors bounds only new counters: `IMPRESSION_GLOBAL_PER_MINUTE` (600) a minute and `IMPRESSION_MAX_STORED` stored (200 000 ≈ 43 MB). A visitor already at the cap stays capped whatever the budget; parallel first bids of one visitor each take a unit of the budget, though one creates the counter, and those the budget refuses are served uncounted; beyond the budget a new visitor is served uncounted, so the cap is best-effort until there is room again. While the stored count cannot be read no counter is created, the skips count as `stored_cap` and `adserver: could not count frequency counters, none created` is logged. A failed counter update or read serves the ad uncounted (skip `error`, `adserver: frequency counter failed, ad served uncounted` logged at most once a minute). Budget skips are logged at most once a minute (`adserver: impressions served but not counted`); all skips are counted in `adserver_impressions_skipped_total{reason}` (`rate`, `stored_cap`, `error`)
 - `GET /create-lineitem` — the server-rendered "Create ad" form (requires auth)
 
 ### Analytics
@@ -413,7 +423,7 @@ npm run tb:deploy      # Deploy them to the Tinybird workspace
 ```
 
 Use `db:push`, not a raw `npx prisma db push`: `prisma db push` drops the TTL indexes Prisma
-cannot declare, and old impressions, analytics events and refresh tokens are then kept until the
+cannot declare, and old frequency counters, analytics events and refresh tokens are then kept until the
 next server start. There is no npm script for the raw push.
 
 ## License

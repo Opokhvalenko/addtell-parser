@@ -3,8 +3,8 @@ import { isServableCreative } from "../creative.js";
 
 /**
  * Line items one bid may choose from: no more than this, highest price first. Geo, floor and
- * frequency cap are applied after this cut (in pick.ts), so with many eligible items a cheaper
- * matching one can be missed; with 20 items per account and a few operators it never binds.
+ * frequency cap are applied after this cut (by the bid pipeline), so with many eligible items a
+ * cheaper matching one can be missed; with 20 items per account and a few operators it never binds.
  */
 const CANDIDATE_LIMIT = 50;
 

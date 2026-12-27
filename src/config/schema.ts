@@ -123,14 +123,14 @@ export const EnvSchema = {
     FEED_RESPONSE_LIMIT: { type: "integer", minimum: 1, maximum: 200, default: 50 },
     // Story pages read per feed per refresh to find a picture (og:image); 0 turns the step off
     FEED_IMAGE_LOOKUPS: { type: "integer", minimum: 0, maximum: 100, default: 20 },
-    // Impressions older than this are deleted (TTL index); 0 would delete them after 1 s and turn
-    // the frequency cap off
+    // The frequency cap window: fixed windows of this many hours from the Unix epoch (24 = a UTC day);
+    // a counter document expires when its window ends
     FREQUENCY_WINDOW_HOURS: { type: "integer", minimum: 1, maximum: 8760, default: 24 },
-    // Only a bid of a line item with a frequency cap stores an impression. Across all visitors:
-    // stored per minute, beyond it the ad is served without one
+    // Only a bid of a line item with a frequency cap writes a counter document (one per visitor,
+    // line item and window). New ones across all visitors per minute; beyond it served uncounted
     IMPRESSION_GLOBAL_PER_MINUTE: { type: "integer", minimum: 1, maximum: 100000, default: 600 },
-    // No new impression while the collection holds this many. ≈ 248 B a row with its indexes:
-    // 200 000 ≈ 50 MB, the maximum ≈ 74 MB, next to the analytics cap within the 512 MB quota
+    // No new counter document while the collection holds this many. ≈ 216 B a document with its
+    // indexes: 200 000 ≈ 43 MB, the maximum ≈ 65 MB, next to the analytics cap in the 512 MB quota
     IMPRESSION_MAX_STORED: { type: "integer", minimum: 1, maximum: 300000, default: 200000 },
     RATE_LIMIT_MAX: { type: "integer", minimum: 1 },
     RATE_LIMIT_WINDOW: { type: "string" },

@@ -4,7 +4,7 @@ import { after, before, beforeEach, describe, test } from "node:test";
 import type { FastifyInstance } from "fastify";
 import { previewOf } from "../src/modules/adserver/creative-preview.js";
 import { multipart, PNG_1X1 } from "./multipart.js";
-import { closeTestApp, createTestApp, signInAs } from "./setup.js";
+import { clearFrequencyCounters, closeTestApp, createTestApp, signInAs } from "./setup.js";
 
 /**
  * The owner's ad list shows a small preview of each creative: the public URL of a stored
@@ -170,7 +170,7 @@ describe("line item preview", () => {
     await closeTestApp(app);
   });
   beforeEach(async () => {
-    await app.prisma.impression.deleteMany();
+    await clearFrequencyCounters(app);
     await app.prisma.lineItem.deleteMany();
     await app.prisma.creativeImage.deleteMany();
     await app.prisma.creative.deleteMany();

@@ -10,7 +10,7 @@ import type { FastifyInstance } from "fastify";
 import { serverOptions } from "../src/app.js";
 import { loadConfig } from "../src/config/index.js";
 import { EnvSchema } from "../src/config/schema.js";
-import { analyticsEventTtl, impressionTtl, ttlIndexSpecs } from "../src/utils/mongo-ttl.js";
+import { analyticsEventTtl, ttlIndexSpecs } from "../src/utils/mongo-ttl.js";
 import { stopAfterStart } from "./fixtures/server-process.js";
 import { closeTestApp, createTestApp, createTestAppWithEnv } from "./setup.js";
 
@@ -241,7 +241,6 @@ describe("signal handlers", () => {
 
 describe("TTL indexes", () => {
   const config = {
-    FREQUENCY_WINDOW_HOURS: 2,
     ANALYTICS_RETENTION_DAYS: 3,
     ANALYTICS_STORE: "mongo",
   } as const;
@@ -250,12 +249,11 @@ describe("TTL indexes", () => {
     assert.deepEqual(
       ttlIndexSpecs(config).map((s) => [s.collection, s.field, s.seconds]),
       [
-        ["Impression", "at", 7200],
+        ["FrequencyCounter", "expiresAt", 1],
         ["AnalyticsEvent", "ts", 259200],
         ["RefreshToken", "expiresAt", 1],
       ],
     );
-    assert.deepEqual(impressionTtl(config).seconds, 7200);
     assert.deepEqual(analyticsEventTtl(config).seconds, 259200);
   });
 
@@ -263,7 +261,7 @@ describe("TTL indexes", () => {
     const names = ttlIndexSpecs({ ...config, ANALYTICS_STORE: "clickhouse" }).map(
       (s) => s.collection,
     );
-    assert.deepEqual(names, ["Impression", "RefreshToken"]);
+    assert.deepEqual(names, ["FrequencyCounter", "RefreshToken"]);
   });
 
   describe("npm run db:push restores them", () => {
@@ -274,7 +272,6 @@ describe("TTL indexes", () => {
     const scriptEnv = () => ({
       DATABASE_URL: process.env.DATABASE_URL ?? "",
       ANALYTICS_STORE: "mongo",
-      FREQUENCY_WINDOW_HOURS: "24",
       ANALYTICS_RETENTION_DAYS: "30",
     });
     const ttlOf = async (collection: string, name: string) => {
@@ -304,18 +301,16 @@ describe("TTL indexes", () => {
       });
     }
 
-    for (const name of ["ANALYTICS_RETENTION_DAYS", "FREQUENCY_WINDOW_HOURS"]) {
-      test(`db:push stops on ${name}=0 before prisma db push drops the indexes`, async () => {
-        const res = await node([DB_PUSH], { ...scriptEnv(), [name]: "0" });
-        assert.notEqual(res.code, 0);
-        assert.match(res.stderr, new RegExp(name));
-        assert.equal(res.stdout, "");
-      });
-    }
+    test("db:push stops on ANALYTICS_RETENTION_DAYS=0 before prisma db push drops the indexes", async () => {
+      const res = await node([DB_PUSH], { ...scriptEnv(), ANALYTICS_RETENTION_DAYS: "0" });
+      assert.notEqual(res.code, 0);
+      assert.match(res.stderr, /ANALYTICS_RETENTION_DAYS/);
+      assert.equal(res.stdout, "");
+    });
 
     test("after the indexes are dropped (as prisma db push does)", async () => {
       const expected = [
-        ["Impression", "at_ttl", 24 * 3600],
+        ["FrequencyCounter", "expiresAt_ttl", 1],
         ["AnalyticsEvent", "ts_ttl", 30 * 86400],
         ["RefreshToken", "expiresAt_ttl", 1],
       ] as const;

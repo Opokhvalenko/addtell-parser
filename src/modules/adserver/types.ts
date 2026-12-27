@@ -1,7 +1,8 @@
 export type SizeKey = `${number}x${number}`;
 export type BidQuery = {
   size: SizeKey;
-  geo?: string | undefined;
+  /** The visitor's upper-case country code, or `unknown`. */
+  country: string;
   type?: string | undefined;
   uid?: string | undefined;
   floorCpm?: number | undefined;

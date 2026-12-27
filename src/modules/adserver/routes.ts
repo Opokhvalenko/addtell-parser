@@ -1,16 +1,12 @@
 import type { Multipart, MultipartFile } from "@fastify/multipart";
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
 import { errorResponses, noContent } from "../../utils/api-docs.js";
-import { countCollection } from "../../utils/mongo-count.js";
-import { IMPRESSION_COLLECTION } from "../../utils/mongo-ttl.js";
-import { createThrottledCountLog } from "../../utils/throttled-log.js";
-import { type BudgetSkipReason, createWriteBudget } from "../../utils/write-budget.js";
-import { isCapped } from "./pipeline/frequencyCap.js";
-import { impressionRepo } from "./repo/impressionRepo.js";
+import { edgeSecretDigests } from "../../utils/client-ip.js";
+import { visitorCountry } from "../../utils/visitor-country.js";
+import { bidPipeline } from "./pipeline/index.js";
 import {
   BidResponse,
   CreatedLineItem,
-  GEO_CODE_PATTERN,
   type LineItemBody,
   LineItemParams,
   LineItemPatchBody,
@@ -23,7 +19,7 @@ import { getAdMarkup, getCreativeSize, resolveCpm } from "./service/bid-response
 import { createLineItem } from "./service/create.js";
 import { deleteOwnLineItem, listOwnLineItems, setLineItemActive } from "./service/manage.js";
 import { pickLineItem } from "./service/pick.js";
-import type { BidQuery, SizeKey } from "./types.js";
+import type { SizeKey } from "./types.js";
 import {
   assertMatches,
   badRequest,
@@ -37,7 +33,6 @@ const BidQuerySchema = {
   required: ["size"],
   properties: {
     size: { type: "string", pattern: SIZE_PATTERN },
-    geo: { type: "string", pattern: GEO_CODE_PATTERN },
     // Checked by parseAdType: Ajv has no case-insensitive enum
     type: { type: "string", description: "banner, video or native, any case; banner if missing" },
     floorCpm: { type: "number", minimum: 0 },
@@ -49,10 +44,23 @@ type ReqWithUid = FastifyRequest & { uid?: string };
 const ANONYMOUS_UID = "anon";
 const CREATE_WINDOW = "1 minute";
 const NOT_FOUND = "Line item not found";
+const GEO_SET_BY_SERVER = "geo is set by the server";
 const TAGS = ["adserver"];
 
 const AD_TYPES = ["banner", "video", "native"] as const;
 type AdType = (typeof AD_TYPES)[number];
+
+/**
+ * The country is the server's (the site's edge header), never the caller's. Checked before
+ * validation: Ajv's `removeAdditional` would drop the key, and a `geo` that does nothing would look
+ * applied.
+ */
+async function refuseQueryGeo(req: FastifyRequest): Promise<void> {
+  const query = req.query;
+  if (typeof query === "object" && query !== null && Object.hasOwn(query, "geo")) {
+    throw badRequest(GEO_SET_BY_SERVER);
+  }
+}
 
 function isAdType(x: string): x is AdType {
   return (AD_TYPES as readonly string[]).includes(x);
@@ -91,6 +99,11 @@ export function formToBody(fields: Record<string, string | undefined>): Record<s
 
 const routes: FastifyPluginAsync = async (app) => {
   const lineItemBody = lineItemBodySchema(app.config.MAX_LINE_ITEM_CPM);
+  const pipeline = bidPipeline(app);
+  const edgeDigests = edgeSecretDigests([
+    app.config.EDGE_PROXY_SECRET,
+    app.config.EDGE_PROXY_SECRET_PREVIOUS,
+  ]);
   // Creations write to the database (images included): a lower limit than reads
   const createLimit = { max: app.config.AD_CREATE_RATE_LIMIT_MAX, timeWindow: CREATE_WINDOW };
   const ownerOf = (req: FastifyRequest) => (req.user as { id: string }).id;
@@ -99,46 +112,13 @@ const routes: FastifyPluginAsync = async (app) => {
     if (!(await app.verifyAccess(req))) return undefined;
     return ownerOf(req);
   };
-  // One budget for every visitor: an anonymous bid must not grow the collection without a bound
-  const impressionBudget = createWriteBudget({
-    perMinute: app.config.IMPRESSION_GLOBAL_PER_MINUTE,
-    maxStored: app.config.IMPRESSION_MAX_STORED,
-    countStored: () => countCollection(app.prisma, IMPRESSION_COLLECTION),
-    onCountError: (err) =>
-      app.log.error({ err }, "adserver: could not count stored impressions, none stored"),
-  });
-  const logSkipped = createThrottledCountLog<BudgetSkipReason>({
-    log: app.log,
-    message: "adserver: impressions served but not stored",
-    field: "skipped",
-  });
-  /**
-   * Stores the impression of a capped line item while the budget allows. Beyond it the ad is
-   * still served: its frequency cap is best-effort until the budget has room again.
-   */
-  const recordImpression = async (
-    uid: string,
-    lineItem: { id: string; frequencyPerDay: number | null },
-  ) => {
-    // An uncapped line item never reads its impressions: nothing to store, no budget spent
-    if (!isCapped(lineItem)) return;
-    const { accepted, reason } = await impressionBudget.take(1);
-    if (accepted === 1) {
-      await impressionRepo(app).add(uid, lineItem.id);
-      return;
-    }
-    if (!reason) return;
-    // Read at request time: the metrics plugin registers after this one
-    app.metrics?.impressionSkipCounter.inc({ reason });
-    logSkipped(reason, 1);
-  };
-
   app.get(
     "/bid",
     {
-      // A HEAD route would run the handler (and store an impression) under its own rate-limit
-      // counter: one IP would get twice the writes the impression budget is sized for
+      // A HEAD route would run the handler (and count a frequency cap) under its own rate-limit
+      // counter: one IP would get twice the writes the counter budget is sized for
       exposeHeadRoute: false,
+      preValidation: refuseQueryGeo,
       schema: {
         tags: TAGS,
         summary: "The best line item for an ad slot (publisher pages)",
@@ -154,7 +134,7 @@ const routes: FastifyPluginAsync = async (app) => {
     },
     async (req, reply) => {
       // The schema requires `size`; the rest is optional
-      const query = req.query as Partial<BidQuery> & Pick<BidQuery, "size">;
+      const query = req.query as { size: string; type?: string; floorCpm?: number };
       // Before any lookup or write: an unknown type is the caller's mistake
       const type = parseAdType(query.type);
       // Only the server-signed cookie: an id from the query would let a client spend
@@ -164,17 +144,15 @@ const routes: FastifyPluginAsync = async (app) => {
       // An expired or missing session is simply a guest
       const viewerId = await viewerIdOf(req);
 
-      const lineItem = await pickLineItem(app, {
+      const lineItem = await pickLineItem(app, pipeline, {
         size: query.size.toLowerCase() as SizeKey,
-        geo: getGeo(query.geo),
+        country: visitorCountry(req.headers, edgeDigests),
         type,
         uid,
         floorCpm: getFloor(query.floorCpm),
         viewerId,
       });
       if (!lineItem) return reply.code(204).send();
-
-      await recordImpression(uid, lineItem);
 
       const { w, h } = getCreativeSize(lineItem);
       return {
@@ -299,13 +277,6 @@ const routes: FastifyPluginAsync = async (app) => {
 function nonEmpty(image: Buffer | null): Buffer | null {
   if (!image || image.length === 0) return null;
   return image;
-}
-
-function getGeo(queryGeo: unknown): string | undefined {
-  if (queryGeo !== undefined && queryGeo !== null) {
-    return String(queryGeo).toUpperCase();
-  }
-  return undefined;
 }
 
 function getFloor(queryFloor: unknown): number | undefined {

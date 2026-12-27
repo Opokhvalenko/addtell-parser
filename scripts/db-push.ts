@@ -1,6 +1,6 @@
 /**
  * `prisma db push`, then restores the TTL indexes it drops (Prisma cannot declare them; without
- * this, old impressions, events and refresh tokens are kept until the next server start).
+ * this, old frequency counters, events and refresh tokens are kept until the next server start).
  * The target check and the TTL settings come first, so a refused or misconfigured run changes
  * nothing.
  *

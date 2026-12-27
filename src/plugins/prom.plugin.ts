@@ -54,7 +54,7 @@ export default fp(
     });
     const impressionSkipCounter = new client.Counter({
       name: "adserver_impressions_skipped_total",
-      help: "Impressions of capped line items served but not stored, by reason",
+      help: "Bids of capped line items served but not counted, by reason (rate, stored_cap, error)",
       registers: [register],
       labelNames: ["reason"],
     });

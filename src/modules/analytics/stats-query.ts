@@ -1,3 +1,4 @@
+import { NON_FINITE_MESSAGE } from "../../utils/finite-numbers.js";
 import { MAX_STATS_RANGE_DAYS, type StatsQueryString } from "./schemas.js";
 import { GROUP_KEYS, METRIC_KEYS, type StatsRequest } from "./stats-keys.js";
 
@@ -48,7 +49,7 @@ function keysOf<K extends string>(
 /** Validates finite numbers, real calendar dates, `from <= to`, the maximum range and the key lists. */
 export function parseStatsQuery(q: StatsQueryString): StatsRequest {
   if (NUMBER_KEYS.some((key) => q[key] !== undefined && !Number.isFinite(q[key]))) {
-    throw new InvalidStatsQueryError("Numbers must be finite");
+    throw new InvalidStatsQueryError(NON_FINITE_MESSAGE);
   }
   const from = new Date(`${q.from}T00:00:00Z`);
   const to = new Date(`${q.to}T00:00:00Z`);

@@ -119,6 +119,8 @@ export async function buildApp(options: AppOptions = {}): Promise<FastifyInstanc
 
   await app.register((await import("./plugins/otel.plugin.js")).default);
   await app.register((await import("./plugins/security-headers.plugin.js")).default);
+  // Before every route: its hook applies to the routes registered after it
+  await app.register((await import("./plugins/finite-numbers.plugin.js")).default);
   await app.register((await import("./plugins/rate-limit.plugin.js")).default);
   // After rate-limit: the docs routes get the default limit, the 404 handler the anonymous one
   await app.register((await import("./plugins/swagger.plugin.js")).default);
@@ -137,7 +139,7 @@ export async function buildApp(options: AppOptions = {}): Promise<FastifyInstanc
   await app.register(AutoLoad, {
     dir: join(__dirname, "plugins"),
     ignorePattern:
-      /^(error-handling|otel|health|security-headers|rate-limit|jwt|auth|clickhouse|redis|analytics|cookie|swagger|not-found)\.plugin\.(js|mjs|cjs|ts|mts|cts)$/i,
+      /^(error-handling|otel|health|security-headers|finite-numbers|rate-limit|jwt|auth|clickhouse|redis|analytics|cookie|swagger|not-found)\.plugin\.(js|mjs|cjs|ts|mts|cts)$/i,
     encapsulate: true,
   });
 

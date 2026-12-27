@@ -1,7 +1,13 @@
 import { strict as assert } from "node:assert";
 import { after, before, beforeEach, describe, test } from "node:test";
 import type { FastifyInstance } from "fastify";
-import { closeTestApp, createTestAppWithEnv, signInAs, stubQuery } from "./setup.js";
+import {
+  clearFrequencyCounters,
+  closeTestApp,
+  createTestAppWithEnv,
+  signInAs,
+  stubQuery,
+} from "./setup.js";
 
 /**
  * Who sees an ad, how much one account may store, and what an owner can do with own ads.
@@ -102,7 +108,7 @@ describe("ad safety", () => {
     await closeTestApp(app);
   });
   beforeEach(async () => {
-    await app.prisma.impression.deleteMany();
+    await clearFrequencyCounters(app);
     await app.prisma.lineItem.deleteMany();
     await app.prisma.creative.deleteMany();
   });

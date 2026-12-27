@@ -1,9 +1,21 @@
 import assert from "node:assert";
 import { test } from "node:test";
-import { closeTestApp, createTestApp } from "./setup.js";
+import { EDGE_SECRET_HEADER } from "../src/utils/client-ip.js";
+import { VISITOR_COUNTRY_HEADER } from "../src/utils/visitor-country.js";
+import {
+  clearFrequencyCounters,
+  closeTestApp,
+  createTestApp,
+  createTestAppWithEnv,
+} from "./setup.js";
+
+/** The site's edge secret: the country header counts only next to it. */
+const EDGE_SECRET = "ab".repeat(32);
+/** A visitor from the US, as the site's middleware names them. */
+const FROM_US = { [EDGE_SECRET_HEADER]: EDGE_SECRET, [VISITOR_COUNTRY_HEADER]: "US" };
 
 test("Integration - Complete user flow", async () => {
-  const app = await createTestApp();
+  const app = await createTestAppWithEnv({ EDGE_PROXY_SECRET: EDGE_SECRET });
   try {
     // 1. Register a new user
     const registerResponse = await app.inject({
@@ -90,12 +102,16 @@ test("Integration - Complete user flow", async () => {
     assert.deepStrictEqual(statsResponse.json(), [{ event: "pageLoad", count: 1 }]);
 
     // 7. A new account's ad is a preview for its owner: guests get nothing, the owner gets it
-    const guestBid = await app.inject({ method: "GET", url: "/api/bid?size=300x250&geo=US" });
+    const guestBid = await app.inject({
+      method: "GET",
+      url: "/api/bid?size=300x250",
+      headers: FROM_US,
+    });
     assert.strictEqual(guestBid.statusCode, 204);
     const bidResponse = await app.inject({
       method: "GET",
-      url: "/api/bid?size=300x250&geo=US",
-      headers: { cookie: `token=${loginToken}` },
+      url: "/api/bid?size=300x250",
+      headers: { ...FROM_US, cookie: `token=${loginToken}` },
     });
     assert.strictEqual(bidResponse.statusCode, 200);
     const bid = bidResponse.json() as { lineItemId: string; adm: string };
@@ -104,7 +120,7 @@ test("Integration - Complete user flow", async () => {
 
     // Cleanup
     await app.prisma.analyticsEvent.deleteMany();
-    await app.prisma.impression.deleteMany();
+    await clearFrequencyCounters(app);
     await app.prisma.lineItem.deleteMany();
     await app.prisma.creative.deleteMany();
     await app.prisma.refreshToken.deleteMany();

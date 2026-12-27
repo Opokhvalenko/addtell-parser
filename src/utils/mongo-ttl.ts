@@ -15,30 +15,21 @@ export type RawCommandClient = {
 /** Documents in `collection` are deleted once `field` is older than `seconds`. */
 export type TtlIndexSpec = { collection: string; field: string; seconds: number };
 
-type TtlConfig = Pick<
-  Config,
-  "FREQUENCY_WINDOW_HOURS" | "ANALYTICS_RETENTION_DAYS" | "ANALYTICS_STORE"
->;
+type TtlConfig = Pick<Config, "ANALYTICS_RETENTION_DAYS" | "ANALYTICS_STORE">;
 
-const HOUR_SECONDS = 3600;
 const DAY_SECONDS = 86_400;
-/** MongoDB removes a refresh token this long after it expires (the TTL monitor runs every 60 s). */
-const EXPIRED_TOKEN_GRACE_SECONDS = 1;
+/** MongoDB removes a document this long after its `expiresAt` (the TTL monitor runs every 60 s). */
+const EXPIRED_GRACE_SECONDS = 1;
 
-/** The collection behind the Prisma model `Impression`. */
-export const IMPRESSION_COLLECTION = "Impression";
+/** Frequency cap counters: one document per visitor, line item and window (no Prisma model). */
+export const FREQUENCY_COUNTER_COLLECTION = "FrequencyCounter";
 
-/**
- * A `/api/bid` of a line item with a frequency cap stores an impression; only the frequency
- * window is ever read.
- */
-export function impressionTtl(config: TtlConfig): TtlIndexSpec {
-  return {
-    collection: IMPRESSION_COLLECTION,
-    field: "at",
-    seconds: config.FREQUENCY_WINDOW_HOURS * HOUR_SECONDS,
-  };
-}
+/** A counter is removed once its window has ended (`expiresAt` is the window end). */
+export const FREQUENCY_COUNTER_TTL: TtlIndexSpec = {
+  collection: FREQUENCY_COUNTER_COLLECTION,
+  field: "expiresAt",
+  seconds: EXPIRED_GRACE_SECONDS,
+};
 
 /** The collection behind the Prisma model `AnalyticsEvent`. */
 export const ANALYTICS_EVENT_COLLECTION = "AnalyticsEvent";
@@ -55,7 +46,7 @@ export function analyticsEventTtl(config: TtlConfig): TtlIndexSpec {
 export const REFRESH_TOKEN_TTL: TtlIndexSpec = {
   collection: "RefreshToken",
   field: "expiresAt",
-  seconds: EXPIRED_TOKEN_GRACE_SECONDS,
+  seconds: EXPIRED_GRACE_SECONDS,
 };
 
 /**
@@ -65,7 +56,7 @@ export const REFRESH_TOKEN_TTL: TtlIndexSpec = {
  */
 export function ttlIndexSpecs(config: TtlConfig): TtlIndexSpec[] {
   return [
-    impressionTtl(config),
+    FREQUENCY_COUNTER_TTL,
     ...(config.ANALYTICS_STORE === "mongo" ? [analyticsEventTtl(config)] : []),
     REFRESH_TOKEN_TTL,
   ];

@@ -14,7 +14,14 @@ import {
 import { HOUSE_AD_CPM } from "../src/modules/adserver/house-ads.js";
 import { lineItemBodySchema } from "../src/modules/adserver/schemas.js";
 import { createLineItem } from "../src/modules/adserver/service/create.js";
-import { closeTestApp, createAccount, createTestAppWithEnv, signInAs, stubQuery } from "./setup.js";
+import {
+  clearFrequencyCounters,
+  closeTestApp,
+  createAccount,
+  createTestAppWithEnv,
+  signInAs,
+  stubQuery,
+} from "./setup.js";
 
 const DEMO_EMAIL = "demo@example.com";
 const OPERATOR_EMAIL = "operator@example.com";
@@ -120,7 +127,7 @@ describe("demo account sample ads (AFE-R61)", () => {
     await closeTestApp(app);
   });
   beforeEach(async () => {
-    await app.prisma.impression.deleteMany();
+    await clearFrequencyCounters(app);
     await app.prisma.lineItem.deleteMany();
     await app.prisma.creative.deleteMany();
     await app.prisma.refreshToken.deleteMany();

@@ -21,7 +21,7 @@ export function isUniqueViolation(e: unknown): boolean {
   return !!e && typeof e === "object" && "code" in e && e.code === "P2002";
 }
 
-const BAD_REQUEST = 400;
+export const BAD_REQUEST = 400;
 export const CONFLICT = 409;
 export const SERVER_ERROR = 500;
 const LAST_STATUS = 599;
