@@ -297,6 +297,7 @@ describe("tinybirdStore stats", () => {
       metrics: ["count"],
       limit: 20,
       page: 3,
+      events: ["bidWon"],
       adapter: "ix",
       creativeId: "a\\b'c",
       cpmMin: 0.35,
@@ -318,6 +319,7 @@ describe("tinybirdStore stats", () => {
     const params = s.calls[0]?.url.searchParams;
     assert.equal(params?.get("param_limit"), "20");
     assert.equal(params?.get("param_offset"), "40");
+    assert.equal(params?.get("param_events"), "['bidWon']");
     assert.equal(params?.get("param_adapter"), "ix");
     assert.equal(params?.get("param_creativeId"), "a\\\\b\\'c");
     assert.equal(params?.get("param_cpmMin"), "0.35");
