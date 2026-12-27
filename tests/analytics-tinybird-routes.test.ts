@@ -115,6 +115,40 @@ describe("/stats on Tinybird: cache and read share", () => {
   });
 });
 
+describe("/stats on Tinybird: a page past the end", () => {
+  let app: FastifyInstance;
+  let cookie: string;
+  const pageUrl = (page: number) =>
+    `/api/analytics/stats?from=${today()}&to=${today()}&page=${page}`;
+  before(async () => {
+    app = await tinybirdApp({ TINYBIRD_DAILY_STATS_READS: "4" });
+    cookie = await signIn(app, `tb-page-${Date.now()}@example.com`);
+  });
+  after(async () => closeTinybirdApp(app));
+
+  test("costs two reads; a cached totals read is reused; a 503 when only one read fits", async () => {
+    const past = await getAs(app, cookie, pageUrl(5));
+    assert.equal(past.statusCode, HTTP_OK);
+    assert.deepEqual(past.json(), {
+      rows: [],
+      page: 5,
+      pageSize: 100,
+      totalRows: 0,
+      totals: { count: 0 },
+    });
+    assert.equal(sqlCalls, 2, "the empty page and the totals read");
+
+    // Same filters: the totals read (page 1, one row) is already cached
+    assert.equal((await getAs(app, cookie, pageUrl(6))).statusCode, HTTP_OK);
+    assert.equal(sqlCalls, 3, "only the page itself is read");
+
+    // Other filters, one read left: the page fits, its totals read does not
+    const spent = await getAs(app, cookie, `${pageUrl(7)}&adapter=ix`);
+    assert.equal(spent.statusCode, 503);
+    assert.equal(sqlCalls, 4, "the totals read is refused by the share before it is sent");
+  });
+});
+
 describe("/stats on Tinybird: a failed read is kept", () => {
   let app: FastifyInstance;
   let cookie: string;

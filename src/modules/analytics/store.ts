@@ -15,7 +15,6 @@ export {
   type GroupKey,
   METRIC_KEYS,
   type MetricKey,
-  OWN_AD_SERVER_ADAPTER,
   type StatsRequest,
   WIN_EVENTS,
 } from "./stats-keys.js";
