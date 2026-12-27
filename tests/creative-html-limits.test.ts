@@ -11,7 +11,7 @@ import {
   MAX_CREATIVE_ATTR_CHARS,
   MAX_CREATIVE_ATTRS,
   MAX_CREATIVE_DEPTH,
-  MAX_CREATIVE_ELEMENTS,
+  MAX_CREATIVE_NODES,
   sanitizeCreativeHtml,
 } from "../src/modules/adserver/creative.js";
 import { DEMO_ADS, demoAdHtml } from "../src/modules/adserver/demo-ads.js";
@@ -23,7 +23,7 @@ import { closeTestApp, createTestAppWithEnv, signInAs } from "./setup.js";
 // ABE-R48: ad markup is parsed by jsdom inside DOMPurify, which builds every element the HTML
 // spec makes, so the markup is bounded first with a parse that equals jsdom's
 
-const ELEMENT_TEXT = `HTML has more than ${MAX_CREATIVE_ELEMENTS} elements`;
+const NODE_TEXT = `HTML has more than ${MAX_CREATIVE_NODES} nodes (elements, text and comments)`;
 const DEPTH_TEXT = `HTML is nested more than ${MAX_CREATIVE_DEPTH} levels deep`;
 const ATTRIBUTE_TEXT = `HTML has more than ${MAX_CREATIVE_ATTRS} attributes or ${MAX_CREATIVE_ATTR_CHARS} attribute characters once parsed`;
 const DEMO = "demo@example.com";
@@ -117,8 +117,8 @@ function assertRefused(html: string, message: string) {
 }
 
 describe("assertCreativeHtmlBounds", () => {
-  test("the formatting-element bomb is refused by element count", () => {
-    assertRefused(BOMB, ELEMENT_TEXT);
+  test("the formatting-element bomb is refused by node count", () => {
+    assertRefused(BOMB, NODE_TEXT);
   });
 
   test("attributes: the cap is accepted, one more is refused", () => {
@@ -182,16 +182,16 @@ describe("assertCreativeHtmlBounds", () => {
   });
 
   test("inside <noscript> too: jsdom parses with scripts off, so its content is elements", () => {
-    assertRefused(`<noscript>${BOMB}`, ELEMENT_TEXT);
+    assertRefused(`<noscript>${BOMB}`, NODE_TEXT);
     assertRefused(`<noscript>${nested(100, "b")}`, DEPTH_TEXT);
   });
 
-  test("elements: the cap is accepted, one more is refused", () => {
+  test("flat elements: the cap is accepted, one more is refused", () => {
     assert.equal(
-      thrownStatus(() => assertCreativeHtmlBounds(flat(MAX_CREATIVE_ELEMENTS))),
+      thrownStatus(() => assertCreativeHtmlBounds(flat(MAX_CREATIVE_NODES))),
       undefined,
     );
-    assertRefused(flat(MAX_CREATIVE_ELEMENTS + 1), ELEMENT_TEXT);
+    assertRefused(flat(MAX_CREATIVE_NODES + 1), NODE_TEXT);
   });
 
   test("depth: the cap is accepted, one level more is refused", () => {
@@ -203,12 +203,12 @@ describe("assertCreativeHtmlBounds", () => {
   });
 
   test("<template> and <svg> content counts against both caps", () => {
-    assertRefused(`<template>${flat(MAX_CREATIVE_ELEMENTS + 1)}</template>`, ELEMENT_TEXT);
+    assertRefused(`<template>${flat(MAX_CREATIVE_NODES + 1)}</template>`, NODE_TEXT);
     assertRefused(`<svg>${nested(MAX_CREATIVE_DEPTH, "g")}</svg>`, DEPTH_TEXT);
   });
 
-  test("a disallowed tag around thousands of children is refused by element count", () => {
-    assertRefused(WRAPPED, ELEMENT_TEXT);
+  test("a disallowed tag around thousands of children is refused by node count", () => {
+    assertRefused(WRAPPED, NODE_TEXT);
   });
 
   test("normal and unicode markup passes", () => {
@@ -230,7 +230,7 @@ describe("assertCreativeHtmlBounds", () => {
       thrownStatus(() => sanitizeCreativeHtml(BOMB)),
       {
         statusCode: 400,
-        message: ELEMENT_TEXT,
+        message: NODE_TEXT,
       },
     );
   });
@@ -395,10 +395,10 @@ describe("line item routes refuse hostile ad markup before anything is stored or
   });
 
   const refused: Array<[string, string, string]> = [
-    ["the bomb", BOMB, ELEMENT_TEXT],
-    ["the bomb inside <noscript>", `<noscript>${BOMB}`, ELEMENT_TEXT],
-    ["a disallowed tag around 6 600 <p>", WRAPPED, ELEMENT_TEXT],
-    ["1 000 nested <b>", nested(1_000, "b"), DEPTH_TEXT],
+    ["the bomb", BOMB, NODE_TEXT],
+    ["the bomb inside <noscript>", `<noscript>${BOMB}`, NODE_TEXT],
+    ["a disallowed tag around 6 600 <p>", WRAPPED, NODE_TEXT],
+    ["100 nested <b>", nested(100, "b"), DEPTH_TEXT],
     ["5 000 attribute names copied into 38 paragraphs", copiedNames(5_000, 38), ATTRIBUTE_TEXT],
     [
       "a 10 000-character title copied into 390 paragraphs",
@@ -428,7 +428,7 @@ describe("line item routes refuse hostile ad markup before anything is stored or
       const sanitize = t.mock.method(DOMPurify, "sanitize");
       const res = await formLineItem(alice, BOMB, withImage);
       assert.equal(res.statusCode, 400);
-      assert.equal(errorOf(res), ELEMENT_TEXT);
+      assert.equal(errorOf(res), NODE_TEXT);
       assert.equal(sanitize.mock.callCount(), 0);
       assert.equal(await app.prisma.lineItem.count(), 0);
       assert.equal(await app.prisma.creative.count(), 0);
@@ -441,7 +441,7 @@ describe("line item routes refuse hostile ad markup before anything is stored or
     assert.ok(creative);
     const res = await lineItem(alice, { creativeId: creative.id, html: BOMB });
     assert.equal(res.statusCode, 400);
-    assert.equal(errorOf(res), ELEMENT_TEXT);
+    assert.equal(errorOf(res), NODE_TEXT);
     assert.equal(await app.prisma.lineItem.count(), 1);
   });
 

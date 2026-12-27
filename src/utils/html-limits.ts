@@ -46,7 +46,7 @@ export const MAX_HTML_ATTR_CHARS = 4_000_000;
  */
 export const MAX_HTML_ATTRS = 200_000;
 
-export type HtmlLimit = "elements" | "depth" | "attributes";
+export type HtmlLimit = "elements" | "depth" | "attributes" | "nodes";
 
 export class HtmlLimitError extends Error {
   readonly limit: HtmlLimit;
@@ -69,6 +69,12 @@ export type HtmlLimits = {
   /** Attributes; `MAX_HTML_ATTRS` when not given. */
   readonly maxAttrs?: number;
   /**
+   * Nodes of every kind: elements, text, comments and the doctype. Not counted when not given.
+   * The element cap does not see text and comments, and a sanitizer that unwraps a disallowed
+   * tag pays for every child of it, whatever its kind.
+   */
+  readonly maxNodes?: number;
+  /**
    * Parse as a browser with scripts on (default; cheerio's `load()`), where `<noscript>` holds
    * raw text, or with scripts off, where its content becomes elements. A check in front of
    * another parser must use that parser's setting, or the two count different trees: jsdom's
@@ -82,25 +88,32 @@ const DEFAULT_LIMITS: HtmlLimits = { maxElements: MAX_HTML_ELEMENTS, maxDepth: M
 /**
  * Parses a whole document exactly as cheerio's `load()` does (parse5 with cheerio's own tree
  * adapter, scripting on unless `limits.scriptingEnabled` is false), but stops with
- * `HtmlLimitError` once it has created more than `maxElements` elements, `maxAttrs`
- * attributes or `maxAttrChars` attribute characters, or when the result nests deeper than
- * `maxDepth`. Hand the result to `load()`.
+ * `HtmlLimitError` once it has created more than `maxNodes` nodes (when given), `maxElements`
+ * elements, `maxAttrs` attributes or `maxAttrChars` attribute characters, or when the result
+ * nests deeper than `maxDepth`. Hand the result to `load()`.
  */
 export function parseBoundedHtml(html: string, limits: HtmlLimits = DEFAULT_LIMITS): Document {
   let created = 0;
+  let nodes = 0;
   let attrCount = 0;
   let attrChars = 0;
   const maxAttrs = limits.maxAttrs ?? MAX_HTML_ATTRS;
   const maxAttrChars = limits.maxAttrChars ?? MAX_HTML_ATTR_CHARS;
+  const maxNodes = limits.maxNodes ?? Number.POSITIVE_INFINITY;
   const countAttrs = (attrs: Parameters<typeof adapter.adoptAttributes>[1]) => {
     attrCount += attrs.length;
     if (attrCount > maxAttrs) throw new HtmlLimitError("attributes", maxAttrs);
     for (const attr of attrs) attrChars += attr.name.length + attr.value.length;
     if (attrChars > maxAttrChars) throw new HtmlLimitError("attributes", maxAttrChars);
   };
+  const countNode = () => {
+    nodes += 1;
+    if (nodes > maxNodes) throw new HtmlLimitError("nodes", maxNodes);
+  };
   const counting: typeof adapter = {
     ...adapter,
     createElement(tagName, namespaceURI, attrs) {
+      countNode();
       created += 1;
       if (created > limits.maxElements) throw new HtmlLimitError("elements", limits.maxElements);
       countAttrs(attrs);
@@ -111,6 +124,27 @@ export function parseBoundedHtml(html: string, limits: HtmlLimits = DEFAULT_LIMI
     adoptAttributes(recipient, attrs) {
       countAttrs(attrs);
       adapter.adoptAttributes(recipient, attrs);
+    },
+    createCommentNode(data) {
+      countNode();
+      return adapter.createCommentNode(data);
+    },
+    // Called once at most: a doctype anywhere but at the start is dropped
+    setDocumentType(document, name, publicId, systemId) {
+      countNode();
+      adapter.setDocumentType(document, name, publicId, systemId);
+    },
+    // Text the parser adds next to text joins it: only a call that grows the child list made a node
+    insertText(parent, text) {
+      const before = parent.children.length;
+      adapter.insertText(parent, text);
+      if (parent.children.length > before) countNode();
+    },
+    // Text moved out of a table. Each call counts: jsdom puts it after the table, not before,
+    // so the pieces mostly stay separate nodes there; where jsdom joins them, this counts more
+    insertTextBefore(parent, text, reference) {
+      countNode();
+      adapter.insertTextBefore(parent, text, reference);
     },
   };
   const scriptingEnabled = limits.scriptingEnabled ?? true;

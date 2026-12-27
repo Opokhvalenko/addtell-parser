@@ -47,13 +47,16 @@ const SAFE_URI = /^(?:https?:|data:image\/(?:png|jpe?g|gif|webp);base64,)/i;
 export const MAX_CREATIVE_HTML_LENGTH = 20_000;
 
 /**
- * The most elements the user's markup may parse into; real ads have a few dozen. Two reasons
- * (ABE-R48): the HTML spec re-creates open formatting elements in each new paragraph, so
- * 11 493 characters of `<b id=…>` and `<p>` built 157 424 elements, 654 MB in jsdom; and
- * DOMPurify's cost of removing a disallowed element grows with the square of its children:
- * `<x>` around 6 600 `<p>` (19 803 characters) took 2.4 s, around 2 000 took 0.23 s.
+ * The most nodes the user's markup may parse into: elements, text, comments and the doctype.
+ * Real ads have a dozen (the demo and house ads 8 to 12). DOMPurify unwraps a disallowed tag by
+ * moving its children one by one, at a cost that grows with the square of their number, and
+ * text and comments count as much as elements: 20 000 characters of `<x>` and `a<!>` took
+ * 7–32 s on a Mac core. On one fifth of a CPU, as on the host, the worst ad of 500 nodes took
+ * 40–60 ms of CPU and 1 000 took 120–170 ms (0.6–0.9 s of wall time). This cap also stops the
+ * formatting elements the HTML spec re-creates in every new paragraph: 11 493 characters of
+ * `<b id=…>` and `<p>` built 157 424 elements, 654 MB in jsdom.
  */
-export const MAX_CREATIVE_ELEMENTS = 2_000;
+export const MAX_CREATIVE_NODES = 500;
 
 /**
  * The deepest nesting of the user's markup (a top-level element = 1). Real ads stay under 15;
@@ -79,15 +82,17 @@ export const MAX_CREATIVE_ATTR_CHARS = 40_000;
 
 /**
  * What the parser adds around the user's markup: `<html>`, `<head>` and `<body>`. (Markup that
- * starts with `<frameset>` gets no `<body>`, so it may have one element and one level more;
+ * starts with `<frameset>` gets no `<body>`, so it may have one node and one level more;
  * DOMPurify drops a frameset anyway.)
  */
-const DOCUMENT_ELEMENTS = 3;
+const DOCUMENT_NODES = 3;
 /** `<body>` sits at depth 2 (`<html>` = 1), so the user's top level is depth 3. */
 const DOCUMENT_DEPTH = 2;
 
 const CREATIVE_LIMITS = {
-  maxElements: MAX_CREATIVE_ELEMENTS + DOCUMENT_ELEMENTS,
+  // Elements are nodes too: the node count, checked first, is the one that stops the parse
+  maxElements: MAX_CREATIVE_NODES + DOCUMENT_NODES,
+  maxNodes: MAX_CREATIVE_NODES + DOCUMENT_NODES,
   maxDepth: MAX_CREATIVE_DEPTH + DOCUMENT_DEPTH,
   maxAttrs: MAX_CREATIVE_ATTRS,
   maxAttrChars: MAX_CREATIVE_ATTR_CHARS,
@@ -96,8 +101,12 @@ const CREATIVE_LIMITS = {
   scriptingEnabled: false,
 } as const;
 
+const NODE_MESSAGE = `HTML has more than ${MAX_CREATIVE_NODES} nodes (elements, text and comments)`;
+
 const CREATIVE_LIMIT_MESSAGES: Record<HtmlLimitError["limit"], string> = {
-  elements: `HTML has more than ${MAX_CREATIVE_ELEMENTS} elements`,
+  nodes: NODE_MESSAGE,
+  // Never the first to stop an ad: every element is a node
+  elements: NODE_MESSAGE,
   depth: `HTML is nested more than ${MAX_CREATIVE_DEPTH} levels deep`,
   attributes: `HTML has more than ${MAX_CREATIVE_ATTRS} attributes or ${MAX_CREATIVE_ATTR_CHARS} attribute characters once parsed`,
 };
@@ -126,7 +135,7 @@ export function isServableCreative(creative: {
 }
 
 /**
- * 400 when the markup would build more elements, attributes or attribute characters, or nest
+ * 400 when the markup would build more nodes, attributes or attribute characters, or nest
  * deeper, than an ad may have. Parses the markup as DOMPurify (jsdom) will, but stops early,
  * so a hostile string never reaches it.
  */

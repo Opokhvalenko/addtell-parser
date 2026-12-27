@@ -306,3 +306,50 @@ describe("parseBoundedHtml adopted attributes", () => {
     );
   });
 });
+
+describe("parseBoundedHtml maxNodes", () => {
+  const limits = (maxNodes: number) => ({
+    maxElements: MAX_HTML_ELEMENTS,
+    maxDepth: MAX_HTML_DEPTH,
+    maxNodes,
+  });
+  /** Parses within `count` nodes and throws `nodes` with `count - 1`. */
+  const assertNodes = (html: string, count: number) => {
+    assert.doesNotThrow(() => parseBoundedHtml(html, limits(count)), html.slice(0, 40));
+    assert.throws(
+      () => parseBoundedHtml(html, limits(count - 1)),
+      (error: unknown) =>
+        error instanceof HtmlLimitError && error.limit === "nodes" && error.max === count - 1,
+      html.slice(0, 40),
+    );
+  };
+
+  test("elements, text, comments and the doctype each count", () => {
+    // doctype, <html>, <head>, <body>, <p>, "a", the comment
+    assertNodes("<!doctype html><p>a<!--c--></p>", 7);
+  });
+
+  test("bogus comments count: <?x>, <!x> and CDATA outside SVG", () => {
+    // <html>, <head>, <body>, then 3 comments
+    assertNodes("<?x><!x><![CDATA[a]]>", 6);
+  });
+
+  test("text the parser appends to the previous text is one node", () => {
+    // Character references and line breaks reach the tree in many calls: still one text node
+    assertNodes(`<p>${"a&amp;b\n".repeat(500)}</p>`, 5);
+  });
+
+  test("text moved out of a <table> counts once per node it makes", () => {
+    // "a", <br>, "b", <br> land before the <table>: 3 + 4 + <table>
+    assertNodes("<table>a<br>b<br></table>", 8);
+    // The parser joins "b" to "a" here, but jsdom keeps two nodes, so both count:
+    // 3 + "a" + "b" + <table> + the comment inside it
+    assertNodes("<table>a<!>b</table>", 7);
+    // Next to text outside the table jsdom joins (5 nodes): counting more is the safe side
+    assertNodes("x<table>a", 6);
+  });
+
+  test("without maxNodes, nodes are not counted", () => {
+    assert.doesNotThrow(() => parseBoundedHtml("<!>".repeat(MAX_HTML_ELEMENTS + 1)));
+  });
+});
