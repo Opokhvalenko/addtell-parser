@@ -158,8 +158,8 @@ describe("toRow: stored byte budgets", () => {
 });
 
 describe("isAnalyticsEvent", () => {
-  test("accepts exactly the 13 names the frontend sends", () => {
-    assert.equal(ANALYTICS_EVENTS.length, 13);
+  test("accepts exactly the 14 stored names", () => {
+    assert.equal(ANALYTICS_EVENTS.length, 14);
     for (const name of ANALYTICS_EVENTS) assert.ok(isAnalyticsEvent(name), name);
   });
 
@@ -451,6 +451,17 @@ describe("ingest route: limits", () => {
       ["pageLoad"],
     );
     assert.equal(await droppedMetric("unknown_event"), 2);
+  });
+
+  test("the ad module load event is stored", async () => {
+    const res = await post([{ event: "adModuleLoad", adapter: "adtell" }]);
+    assert.equal(res.statusCode, 204);
+    await app.analyticsReporter.flush();
+    const rows = await app.prisma.analyticsEvent.findMany();
+    assert.deepEqual(
+      rows.map((r) => [r.event, r.adapter]),
+      [["adModuleLoad", "adtell"]],
+    );
   });
 
   test("the global per-minute budget holds across addresses, and the route still answers 204", async () => {

@@ -14,7 +14,7 @@ const CHILD_TIMEOUT_MS = 30_000;
 const SPAN_KIND_SERVER = 1;
 const SPAN_KIND_CLIENT = 2;
 const STATUS_ERROR = 2;
-const KEY_PREFIX = "adtell:test:v1:tinybird:summary";
+const KEY_PREFIX = "adtell:test:v2:tinybird:summary";
 
 type Span = {
   name: string;

@@ -115,6 +115,40 @@ describe("/stats on Tinybird: cache and read share", () => {
   });
 });
 
+describe("/stats on Tinybird: a page past the end", () => {
+  let app: FastifyInstance;
+  let cookie: string;
+  const pageUrl = (page: number) =>
+    `/api/analytics/stats?from=${today()}&to=${today()}&page=${page}`;
+  before(async () => {
+    app = await tinybirdApp({ TINYBIRD_DAILY_STATS_READS: "4" });
+    cookie = await signIn(app, `tb-page-${Date.now()}@example.com`);
+  });
+  after(async () => closeTinybirdApp(app));
+
+  test("costs two reads; a cached totals read is reused; a 503 when only one read fits", async () => {
+    const past = await getAs(app, cookie, pageUrl(5));
+    assert.equal(past.statusCode, HTTP_OK);
+    assert.deepEqual(past.json(), {
+      rows: [],
+      page: 5,
+      pageSize: 100,
+      totalRows: 0,
+      totals: { count: 0 },
+    });
+    assert.equal(sqlCalls, 2, "the empty page and the totals read");
+
+    // Same filters: the totals read (page 1, one row) is already cached
+    assert.equal((await getAs(app, cookie, pageUrl(6))).statusCode, HTTP_OK);
+    assert.equal(sqlCalls, 3, "only the page itself is read");
+
+    // Other filters, one read left: the page fits, its totals read does not
+    const spent = await getAs(app, cookie, `${pageUrl(7)}&adapter=ix`);
+    assert.equal(spent.statusCode, 503);
+    assert.equal(sqlCalls, 4, "the totals read is refused by the share before it is sent");
+  });
+});
+
 describe("/stats on Tinybird: a failed read is kept", () => {
   let app: FastifyInstance;
   let cookie: string;
@@ -197,6 +231,57 @@ describe("/stats on Tinybird: a failed read is kept", () => {
       assert.equal(res.statusCode, 400, keys);
     }
     assert.equal(sqlCalls, 0);
+  });
+});
+
+describe("/stats and /stats/export on Tinybird: unknown query keys", () => {
+  const UNKNOWN_KEY = "Unknown query parameter";
+  let app: FastifyInstance;
+  let cookie: string;
+  before(async () => {
+    app = await tinybirdApp({ ANALYTICS_STATS_RATE_LIMIT_MAX: "100" });
+    cookie = await signIn(app, `tb-keys-${Date.now()}@example.com`);
+  });
+  beforeEach(() => {
+    sqlCalls = 0;
+  });
+  after(async () => closeTinybirdApp(app));
+
+  const range = () => `from=${today()}&to=${today()}`;
+  // Own keys of `Object.prototype` too: a check with `in` would let them through
+  const UNKNOWN = ["foo=1", "offset=1", "constructor=1", "toString=1", "__proto__=1"];
+  for (const path of ["/api/analytics/stats", "/api/analytics/stats/export"]) {
+    for (const key of UNKNOWN) {
+      test(`${path} with ${key} is a 400 that names no input and spends no read`, async () => {
+        const res = await getAs(app, cookie, `${path}?${range()}&${key}`);
+        assert.equal(res.statusCode, 400, res.body);
+        assert.deepEqual(res.json(), { error: UNKNOWN_KEY, statusCode: 400 });
+        assert.equal(sqlCalls, 0);
+      });
+    }
+  }
+
+  test("the export refuses a paging key: page=1 is a 400", async () => {
+    const res = await getAs(app, cookie, `/api/analytics/stats/export?${range()}&page=1`);
+    assert.deepEqual(res.json(), { error: UNKNOWN_KEY, statusCode: 400 });
+    assert.equal(sqlCalls, 0);
+  });
+
+  test("a guest with an unknown key is a 401: the session is checked first", async () => {
+    const res = await app.inject({ method: "GET", url: `/api/analytics/stats?${range()}&foo=1` });
+    assert.equal(res.statusCode, HTTP_UNAUTHORIZED);
+  });
+
+  test("/stats refuses the export's format=csv", async () => {
+    const res = await getAs(app, cookie, `/api/analytics/stats?${range()}&format=csv`);
+    assert.deepEqual(res.json(), { error: UNKNOWN_KEY, statusCode: 400 });
+  });
+
+  test("control: every known key, as the dashboard sends them, is a 200 on both routes", async () => {
+    const keys = `${range()}&groupBy=day%2Cevent&metrics=count%2Cwins&limit=100`;
+    assert.equal((await getAs(app, cookie, `/api/analytics/stats?${keys}`)).statusCode, HTTP_OK);
+    const exported = await getAs(app, cookie, `/api/analytics/stats/export?${keys}&format=csv`);
+    assert.equal(exported.statusCode, HTTP_OK, exported.body);
   });
 });
 

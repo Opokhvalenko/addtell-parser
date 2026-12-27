@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { after, before, beforeEach, describe, type TestContext, test } from "node:test";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
-import { MAX_STATS_RANGE_DAYS } from "../src/modules/analytics/schemas.js";
+import { type IncomingEvent, MAX_STATS_RANGE_DAYS } from "../src/modules/analytics/schemas.js";
 import { toRow } from "../src/modules/analytics/service.js";
 import { closeTestApp, createTestAppWithEnv, signInAs, stubQuery } from "./setup.js";
 
@@ -34,7 +34,7 @@ function get(url: string, opts: { cookie?: string; method?: "GET" | "HEAD" } = {
 }
 
 /** Stores events the way the ingest does (server time, bounded fields). */
-async function seed(events: Array<{ event: string; adapter?: string; cpm?: number }>) {
+async function seed(events: IncomingEvent[]) {
   app.analyticsReporter.enqueue(events.map((e) => toRow(e)));
   await app.analyticsReporter.flush();
 }
@@ -153,6 +153,52 @@ describe("stats export (CSV)", () => {
     });
   });
 
+  describe("slices and filters", () => {
+    beforeEach(async () => {
+      await seed([
+        { event: "bidWon", adapter: "adtell", creativeId: "=cmd|' /C calc'!A0", cpm: 0.125 },
+        { event: "bidWon", adapter: "adtell", creativeId: "c-1", cpm: 2 },
+        { event: "bidWon", adapter: "prebid", creativeId: "c-1", cpm: 2 },
+        { event: "bidResponse", adapter: "prebid", creativeId: "c-1", cpm: 2 },
+      ]);
+    });
+
+    test("a formula-like creativeId under groupBy=creativeId is neutralised", async () => {
+      const res = await get(`${EXPORT}?${range()}&groupBy=creativeId,cpm&metrics=count`, {
+        cookie,
+      });
+      assert.equal(res.statusCode, HTTP_OK, res.body);
+      assert.deepEqual(linesOf(res), [
+        "creativeId,cpm,count",
+        "'=cmd|' /C calc'!A0,0.13,1",
+        "c-1,2,3",
+      ]);
+    });
+
+    test("the same rows as /stats with the same filters, in the same order", async () => {
+      const query = `${range()}&groupBy=adapter,creativeId&metrics=count,bids&event=bidWon&cpmMin=1`;
+      const stats = await get(`/api/analytics/stats?${query}`, { cookie });
+      const file = await get(`${EXPORT}?${query}`, { cookie });
+      assert.deepEqual(stats.json(), [
+        { adapter: "adtell", creativeId: "c-1", count: 1, bids: 1 },
+        { adapter: "prebid", creativeId: "c-1", count: 1, bids: 0 },
+      ]);
+      assert.deepEqual(linesOf(file), [
+        "adapter,creativeId,count,bids",
+        "adtell,c-1,1,1",
+        "prebid,c-1,1,0",
+      ]);
+    });
+
+    test("today's FE call (limit=100, no filter) answers as before", async () => {
+      const res = await get(`${EXPORT}?${range()}&groupBy=day&metrics=count&limit=100`, {
+        cookie,
+      });
+      assert.deepEqual(linesOf(res), ["day,count", `${today()},4`]);
+      assert.equal(res.headers[ROW_LIMIT_HEADER], "false");
+    });
+  });
+
   describe("row limit", () => {
     beforeEach(async () => {
       await seed([
@@ -183,12 +229,13 @@ describe("stats export (CSV)", () => {
     });
   });
 
-  test("an unknown query key is ignored, as on /stats", async () => {
+  test("an unknown query key is a 400 JSON naming no input, as on /stats", async () => {
     await seed([{ event: "pageLoad", adapter: "a" }]);
-    const plain = await get(`${EXPORT}?${range()}`, { cookie });
-    const extra = await get(`${EXPORT}?${range()}&debug=1`, { cookie });
-    assert.equal(extra.statusCode, HTTP_OK);
-    assert.equal(extra.body, plain.body);
+    for (const url of [EXPORT, "/api/analytics/stats"]) {
+      const res = await get(`${url}?${range()}&debug=1`, { cookie });
+      assert.equal(res.statusCode, 400, url);
+      assert.deepEqual(res.json(), { error: "Unknown query parameter", statusCode: 400 }, url);
+    }
   });
 
   const invalid: Array<[string, string]> = [

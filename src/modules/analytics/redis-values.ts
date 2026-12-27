@@ -4,16 +4,16 @@ import { exportColumns } from "./csv.js";
 import { SummaryResponseSchema } from "./schemas.js";
 import type { AudienceSummary, SummaryWindow } from "./service.js";
 import { statsCacheKey } from "./service.js";
-import type { StatsRequest } from "./store.js";
+import { type StatsRequest, TOTAL_COLUMNS } from "./stats-keys.js";
 import type { StatRow } from "./types.js";
 
 /**
  * Part of every Redis key. Bump it by hand when the shape or the aggregation of the stats rows
  * or of the summary changes, so a value of the old shape is never read as a new one.
  */
-export const REDIS_VALUE_VERSION = "v1";
+export const REDIS_VALUE_VERSION = "v2";
 
-/** `adtell:<NODE_ENV>:v1:<store>:<kind>`: a local run and prod, or two stores, never share a value. */
+/** `adtell:<NODE_ENV>:<version>:<store>:<kind>`: a local run and prod, or two stores, never share a value. */
 export function redisNamespace(nodeEnv: string, storeName: string, kind: "stats" | "summary") {
   return `adtell:${nodeEnv}:${REDIS_VALUE_VERSION}:${storeName}:${kind}`;
 }
@@ -76,20 +76,28 @@ function isCell(value: unknown): boolean {
   );
 }
 
+/** A total column: a count or a sum, never null or text (the page would fail on it). */
+function isTotal(value: unknown): boolean {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
 /**
  * Rows read back from Redis for `query`: at most `query.limit` rows, each with exactly the
- * columns the routes and the CSV read (`exportColumns`), each cell a string, a number or null.
+ * columns the routes and the CSV read (`exportColumns`), each cell a string, a number or null;
+ * in paged mode also every total column, each a number.
  */
 export function isStatRowsFor(query: StatsRequest): (value: unknown) => value is StatRow[] {
   const columns = exportColumns(query);
+  const totals: readonly string[] = query.page === undefined ? [] : Object.values(TOTAL_COLUMNS);
   return (value: unknown): value is StatRow[] => {
     if (!Array.isArray(value) || value.length > query.limit) return false;
     return value.every((row) => {
       if (!isPlainObject(row)) return false;
       const keys = Object.keys(row);
       return (
-        keys.length === columns.length &&
-        columns.every((column) => Object.hasOwn(row, column) && isCell(row[column]))
+        keys.length === columns.length + totals.length &&
+        columns.every((column) => Object.hasOwn(row, column) && isCell(row[column])) &&
+        totals.every((column) => Object.hasOwn(row, column) && isTotal(row[column]))
       );
     });
   };

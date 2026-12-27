@@ -7,18 +7,16 @@ import { ReadBudgetExceededError } from "./read-budget.js";
 import {
   ANALYTICS_EVENTS,
   type IncomingEvent,
-  MAX_STATS_RANGE_DAYS,
   STORED_ADOMAINS,
   STORED_BYTES,
-  type StatsQueryString,
   SUMMARY_WINDOW_DAYS,
 } from "./schemas.js";
+import { DAY_MS } from "./stats-query.js";
 import {
   type AnalyticsRow,
   type AnalyticsStore,
-  GROUP_KEYS,
+  BID_RESPONSE_EVENT,
   isTinybirdAuthFailure,
-  METRIC_KEYS,
   type StatsRequest,
   TinybirdRateLimitedError,
   WIN_EVENTS,
@@ -26,18 +24,8 @@ import {
 import { REPLACEMENT_CHAR } from "./text.js";
 import type { StatRow } from "./types.js";
 
-const DAY_MS = 86_400_000;
-const DEFAULT_STATS_LIMIT = 100;
-/**
- * Days a stats query may name: ClickHouse/Tinybird `DateTime` holds 1970-01-01 to 2106-02-07, and
- * a date outside would spend a counted read only to fail.
- */
-const FIRST_STATS_DAY = "1970-01-01";
-const LAST_STATS_DAY = "2106-02-06";
 /** Upper bound of events waiting in memory; beyond it new events are dropped, not queued. */
 export const MAX_BUFFERED_EVENTS = 5000;
-
-export class InvalidStatsQueryError extends Error {}
 
 /**
  * `value` cut to at most `maxBytes` of UTF-8, never inside a character. A lone surrogate is
@@ -217,61 +205,6 @@ export function createReporter(
   return { enqueue, flush, buffered: () => buf.length };
 }
 
-/**
- * The keys of a comma-separated list, or 400 for a key outside `allowed` (case-sensitive).
- * Empty parts are skipped, so an absent or empty list gives `[]` (the caller's default).
- * The message lists the allowed keys and does not echo the input.
- */
-function keysOf<K extends string>(
-  name: string,
-  raw: string | undefined,
-  allowed: readonly K[],
-): K[] {
-  const keys = (raw ?? "")
-    .split(",")
-    .map((key) => key.trim())
-    .filter(Boolean);
-  const known: ReadonlySet<string> = new Set(allowed);
-  const isAllowed = (key: string): key is K => known.has(key);
-  if (!keys.every(isAllowed)) {
-    throw new InvalidStatsQueryError(
-      `${name} must be a comma-separated list of: ${allowed.join(", ")}`,
-    );
-  }
-  return keys;
-}
-
-/** Validates real calendar dates, `from <= to`, the maximum range and the key lists. */
-export function parseStatsQuery(q: StatsQueryString): StatsRequest {
-  const from = new Date(`${q.from}T00:00:00Z`);
-  const to = new Date(`${q.to}T00:00:00Z`);
-  // V8 rolls impossible days over (`2026-04-31` becomes 1 May): compare back to the input
-  const isReal = (d: Date, raw: string) =>
-    !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === raw;
-  if (!isReal(from, q.from) || !isReal(to, q.to)) {
-    throw new InvalidStatsQueryError("from and to must be real dates (YYYY-MM-DD)");
-  }
-  if (q.from < FIRST_STATS_DAY || q.to > LAST_STATS_DAY) {
-    throw new InvalidStatsQueryError(`Dates must be from ${FIRST_STATS_DAY} to ${LAST_STATS_DAY}`);
-  }
-  if (from > to) throw new InvalidStatsQueryError("from must not be after to");
-  const days = (to.getTime() - from.getTime()) / DAY_MS + 1;
-  if (days > MAX_STATS_RANGE_DAYS) {
-    throw new InvalidStatsQueryError(`The range must not exceed ${MAX_STATS_RANGE_DAYS} days`);
-  }
-
-  const groupBy = keysOf("groupBy", q.groupBy, GROUP_KEYS);
-  const metrics = keysOf("metrics", q.metrics, METRIC_KEYS);
-
-  return {
-    from,
-    toExclusive: new Date(to.getTime() + DAY_MS),
-    groupBy: groupBy.length ? [...new Set(groupBy)] : ["day"],
-    metrics: metrics.length ? [...new Set(metrics)] : ["count"],
-    limit: q.limit ?? DEFAULT_STATS_LIMIT,
-  };
-}
-
 /** Site-wide totals for the public Advertise page. */
 export type AudienceSummary = {
   /** First day of the window, `YYYY-MM-DD` (UTC). */
@@ -290,7 +223,7 @@ export type SummaryWindow = { from: Date; toExclusive: Date; fromDay: string; to
 const SUMMARY_EVENTS = {
   pageViews: "pageLoad",
   auctions: "auctionInit",
-  bids: "bidResponse",
+  bids: BID_RESPONSE_EVENT,
 } as const;
 
 const isoDay = (d: Date): string => d.toISOString().slice(0, 10);
@@ -313,7 +246,7 @@ export function summaryStatsRequest(window: SummaryWindow): StatsRequest {
     from: window.from,
     toExclusive: window.toExclusive,
     groupBy: ["event"],
-    metrics: ["count", "wins"],
+    metrics: ["count", "wins", "bids"],
     limit: events.length,
     events,
   };
@@ -328,14 +261,18 @@ function countOf(value: StatRow[string] | undefined): number {
 export function toAudienceSummary(rows: StatRow[], window: SummaryWindow): AudienceSummary {
   const countFor = (event: string) =>
     rows.reduce((sum, row) => (row.event === event ? sum + countOf(row.count) : sum), 0);
+  // The store's own win and bid definitions (WIN_EVENTS, the `bids` metric), not second ones here
+  const wins = rows.reduce((sum, row) => sum + countOf(row.wins), 0);
+  const bids = rows.reduce((sum, row) => sum + countOf(row.bids), 0);
   return {
     from: window.fromDay,
     to: window.toDay,
     pageViews: countFor(SUMMARY_EVENTS.pageViews),
     auctions: countFor(SUMMARY_EVENTS.auctions),
-    bids: countFor(SUMMARY_EVENTS.bids),
-    // The store's own win definition (WIN_EVENTS), not a second one here
-    wins: rows.reduce((sum, row) => sum + countOf(row.wins), 0),
+    // Each win proves a bid: a Prebid win whose bidResponse event was lost on the way still
+    // counts, so the page never shows more wins than bids. This also hides those lost events.
+    bids: Math.max(bids, wins),
+    wins,
   };
 }
 
@@ -433,5 +370,10 @@ export function statsCacheKey(q: StatsRequest): string {
     q.metrics,
     q.limit,
     q.events ?? null,
+    q.adapter ?? null,
+    q.creativeId ?? null,
+    q.cpmMin ?? null,
+    q.cpmMax ?? null,
+    q.page ?? null,
   ]);
 }

@@ -2,10 +2,9 @@ import { strict as assert } from "node:assert";
 import { describe, test } from "node:test";
 import { createReadBudget, ReadBudgetExceededError } from "../src/modules/analytics/read-budget.js";
 import { toRow } from "../src/modules/analytics/service.js";
+import { clickhouseStatsQuery, formatQueryParam } from "../src/modules/analytics/stats-sql.js";
 import {
   type AnalyticsRow,
-  clickhouseStatsQuery,
-  formatQueryParam,
   type StatsRequest,
   tinybirdStore,
 } from "../src/modules/analytics/store.js";
@@ -275,6 +274,60 @@ describe("tinybirdStore stats", () => {
     assert.equal(formatQueryParam(["a'b", "c\\d"]), "['a\\'b','c\\\\d']");
     assert.equal(formatQueryParam(["a\nb\tc\rd\0e"]), "['a\\nb\\tc\\rd\\0e']");
     assert.equal(formatQueryParam(50), "50");
+  });
+
+  // Tinybird reads a `param_*` String in the escaped text format: a bare backslash or tab would
+  // change the value (or fail the read) before it reaches the SQL
+  test("a scalar string parameter is escaped like an array item, without quotes", () => {
+    assert.equal(formatQueryParam("a\\b"), "a\\\\b");
+    assert.equal(formatQueryParam("a'b"), "a\\'b");
+    assert.equal(formatQueryParam("a\nb\tc\rd\0e"), "a\\nb\\tc\\rd\\0e");
+    assert.equal(formatQueryParam("2026-12-27 00:00:00"), "2026-12-27 00:00:00");
+    assert.equal(formatQueryParam("банер"), "банер");
+  });
+
+  test("a paged read with filters sends the offset and every filter as parameters", async () => {
+    const line =
+      '{"day":"2026-12-14","count":2,"total_rows":7,"total_count":9,"total_wins":4,' +
+      '"total_bids":5,"total_cpm_sum":6.5}\n';
+    const s = store(() => new Response(line));
+    const paged: StatsRequest = {
+      ...STATS,
+      groupBy: ["day"],
+      metrics: ["count"],
+      limit: 20,
+      page: 3,
+      events: ["bidWon"],
+      adapter: "ix",
+      creativeId: "a\\b'c",
+      cpmMin: 0.35,
+      cpmMax: 1.15,
+    };
+    const rows = await s.store.stats(paged, "stats");
+
+    assert.deepEqual(rows, [
+      {
+        day: "2026-12-14",
+        count: 2,
+        total_rows: 7,
+        total_count: 9,
+        total_wins: 4,
+        total_bids: 5,
+        total_cpm_sum: 6.5,
+      },
+    ]);
+    const params = s.calls[0]?.url.searchParams;
+    assert.equal(params?.get("param_limit"), "20");
+    assert.equal(params?.get("param_offset"), "40");
+    assert.equal(params?.get("param_events"), "['bidWon']");
+    assert.equal(params?.get("param_adapter"), "ix");
+    assert.equal(params?.get("param_creativeId"), "a\\\\b\\'c");
+    assert.equal(params?.get("param_cpmMin"), "0.35");
+    assert.equal(params?.get("param_cpmMax"), "1.15");
+    assert.equal(
+      s.calls[0]?.init.body,
+      `${clickhouseStatsQuery(paged, "`analytics_events`").sql} FORMAT JSONEachRow`,
+    );
   });
 
   test("no matching rows → empty list (sample row 7)", async () => {

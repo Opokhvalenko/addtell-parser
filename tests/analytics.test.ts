@@ -306,6 +306,46 @@ describe("analytics", () => {
       ]);
     });
 
+    test("bids: Prebid responses plus wins of the own ad server, a raw count per row", async () => {
+      const cookie = await signIn("stats-bids@example.com");
+      await events([
+        { event: "bidResponse", adapter: "prebid" },
+        { event: "bidResponse", adapter: "prebid" },
+        { event: "bidWon", adapter: "adtell", cpm: 1 },
+        { event: "bidWon", adapter: "prebid", cpm: 2 },
+      ]);
+      await app.analyticsReporter.flush();
+
+      const res = await stats(
+        `from=${today()}&to=${today()}&groupBy=event,adapter&metrics=bids,wins`,
+        cookie,
+      );
+      assert.equal(res.statusCode, 200, res.body);
+      assert.deepEqual(res.json(), [
+        { event: "bidResponse", adapter: "prebid", bids: 2, wins: 0 },
+        { event: "bidWon", adapter: "adtell", bids: 1, wins: 1 },
+        { event: "bidWon", adapter: "prebid", bids: 0, wins: 1 },
+      ]);
+    });
+
+    test("bids per day stay at or above wins when most wins are own ads without a bidResponse", async () => {
+      const cookie = await signIn("stats-own-ads@example.com");
+      const ownWin = { event: "bidWon", adapter: "adtell", cpm: 1 };
+      await events([
+        ...Array.from({ length: 12 }, () => ownWin),
+        { event: "bidResponse", adapter: "prebid" },
+        { event: "bidWon", adapter: "prebid", cpm: 2 },
+      ]);
+      await app.analyticsReporter.flush();
+
+      const res = await stats(
+        `from=${today()}&to=${today()}&groupBy=day&metrics=bids,wins`,
+        cookie,
+      );
+      assert.equal(res.statusCode, 200, res.body);
+      assert.deepEqual(res.json(), [{ day: today(), bids: 13, wins: 13 }]);
+    });
+
     const invalid: Array<[string, string]> = [
       [
         "a day that does not exist (V8 would roll it over to 1 May)",

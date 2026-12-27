@@ -1,10 +1,23 @@
 import type { ClickHouseClient } from "@clickhouse/client";
-import type { Prisma } from "@prisma/client";
 import type { FastifyInstance } from "fastify";
 import { countCollection } from "../../utils/mongo-count.js";
 import { ANALYTICS_EVENT_COLLECTION } from "../../utils/mongo-ttl.js";
 import { type ReadBudget, ReadBudgetExceededError, type ReadShare } from "./read-budget.js";
+import type { StatsRequest } from "./stats-keys.js";
+import { mongoStatsPipeline } from "./stats-mongo.js";
+import { clickhouseStatsQuery, formatQueryParam, toClickHouseDateTime } from "./stats-sql.js";
 import type { StatRow } from "./types.js";
+
+// Re-exported: the store is where the rest of the app reads them from
+export {
+  BID_RESPONSE_EVENT,
+  GROUP_KEYS,
+  type GroupKey,
+  METRIC_KEYS,
+  type MetricKey,
+  type StatsRequest,
+  WIN_EVENTS,
+} from "./stats-keys.js";
 
 /** One stored event; every field is filled, so both stores get the same shape. */
 export type AnalyticsRow = {
@@ -23,22 +36,6 @@ export type AnalyticsRow = {
   adomain: string[];
 };
 
-export const GROUP_KEYS = ["day", "event", "adapter"] as const;
-export const METRIC_KEYS = ["count", "wins", "cpmAvg"] as const;
-export type GroupKey = (typeof GROUP_KEYS)[number];
-export type MetricKey = (typeof METRIC_KEYS)[number];
-
-export type StatsRequest = {
-  from: Date;
-  /** Exclusive: the start of the day after the last requested day. */
-  toExclusive: Date;
-  groupBy: GroupKey[];
-  metrics: MetricKey[];
-  limit: number;
-  /** Only these event names; omitted = all. */
-  events?: readonly string[];
-};
-
 export interface AnalyticsStore {
   readonly name: "mongo" | "clickhouse" | "tinybird";
   insert(rows: AnalyticsRow[]): Promise<void>;
@@ -47,8 +44,6 @@ export interface AnalyticsStore {
   /** How many events the store holds; a store without it has no stored cap. */
   countStored?(): Promise<number>;
 }
-
-export const WIN_EVENTS = ["bidWon", "win"] as const;
 
 /** MongoDB (the same Atlas database as the rest of the app); old events expire via a TTL index. */
 export function mongoStore(app: FastifyInstance): AnalyticsStore {
@@ -60,43 +55,8 @@ export function mongoStore(app: FastifyInstance): AnalyticsStore {
     // `count` without a query reads the collection metadata: no scan, cheap on every refresh
     countStored: () => countCollection(app.prisma, ANALYTICS_EVENT_COLLECTION),
     async stats(q) {
-      const isWin: Prisma.InputJsonValue = { $in: ["$event", [...WIN_EVENTS]] };
-      const groupFields: Record<GroupKey, Prisma.InputJsonValue> = {
-        day: { $dateToString: { format: "%Y-%m-%d", date: "$ts" } },
-        event: "$event",
-        adapter: "$adapter",
-      };
-      const metricFields: Record<MetricKey, Prisma.InputJsonValue> = {
-        count: { $sum: 1 },
-        wins: { $sum: { $cond: [isWin, 1, 0] } },
-        // $avg skips nulls: only winning bids count towards the average CPM
-        cpmAvg: { $avg: { $cond: [isWin, "$cpm", null] } },
-      };
-
-      const id = Object.fromEntries(q.groupBy.map((g) => [g, groupFields[g]]));
-      const metrics = Object.fromEntries(q.metrics.map((m) => [m, metricFields[m]]));
-      const project: Prisma.InputJsonObject = Object.fromEntries([
-        ["_id", 0],
-        ...q.groupBy.map((g) => [g, `$_id.${g}`]),
-        ...q.metrics.map((m) => [m, 1]),
-      ]);
-
       const rows = await app.prisma.analyticsEvent.aggregateRaw({
-        pipeline: [
-          {
-            $match: {
-              ts: {
-                $gte: { $date: q.from.toISOString() },
-                $lt: { $date: q.toExclusive.toISOString() },
-              },
-              ...(q.events ? { event: { $in: [...q.events] } } : {}),
-            },
-          },
-          { $group: { _id: id, ...metrics } },
-          { $project: project },
-          { $sort: Object.fromEntries(q.groupBy.map((g) => [g, 1])) },
-          { $limit: q.limit },
-        ],
+        pipeline: mongoStatsPipeline(q),
       });
       return toStatRows(rows);
     },
@@ -126,46 +86,6 @@ export function clickhouseStore(app: FastifyInstance, client: ClickHouseClient):
         query_params: params,
       });
       return toStatRows(await res.json());
-    },
-  };
-}
-
-type QueryParam = string | number | string[];
-
-/**
- * The stats SELECT for ClickHouse SQL (the ClickHouse store and Tinybird's ClickHouse interface).
- * Values go in `params`, never into the text; `table` is an escaped identifier.
- */
-export function clickhouseStatsQuery(
-  q: StatsRequest,
-  table: string,
-): { sql: string; params: Record<string, QueryParam> } {
-  const groupExprs: Record<GroupKey, string> = {
-    day: "toDate(ts) AS day",
-    event: "event",
-    adapter: "adapter",
-  };
-  const metricExprs: Record<MetricKey, string> = {
-    count: "count() AS count",
-    wins: "countIf(event IN ('bidWon','win')) AS wins",
-    cpmAvg: "avgIf(cpm, event IN ('bidWon','win')) AS cpmAvg",
-  };
-  const columns = [...q.groupBy.map((g) => groupExprs[g]), ...q.metrics.map((m) => metricExprs[m])];
-  const sql = `
-    SELECT ${columns.join(", ")}
-    FROM ${table}
-    WHERE ts >= {from:DateTime} AND ts < {to:DateTime}
-    ${q.events ? "AND event IN {events:Array(String)}" : ""}
-    ${q.groupBy.length ? `GROUP BY ${q.groupBy.join(", ")} ORDER BY ${q.groupBy.join(", ")}` : ""}
-    LIMIT {limit:UInt32}
-  `;
-  return {
-    sql,
-    params: {
-      from: toClickHouseDateTime(q.from),
-      to: toClickHouseDateTime(q.toExclusive),
-      limit: q.limit,
-      ...(q.events ? { events: [...q.events] } : {}),
     },
   };
 }
@@ -334,23 +254,6 @@ function parseJsonLines(text: string): unknown[] {
   }
 }
 
-const QUOTED_ESCAPES: ReadonlyArray<readonly [string, string]> = [
-  ["\\", "\\\\"],
-  ["'", "\\'"],
-  ["\n", "\\n"],
-  ["\t", "\\t"],
-  ["\r", "\\r"],
-  ["\0", "\\0"],
-];
-
-/** A query parameter in ClickHouse's text format: arrays as `['a','b']` with strings escaped. */
-export function formatQueryParam(value: QueryParam): string {
-  if (!Array.isArray(value)) return String(value);
-  const quote = (text: string) =>
-    `'${QUOTED_ESCAPES.reduce((out, [from, to]) => out.replaceAll(from, to), text)}'`;
-  return `[${value.map(quote).join(",")}]`;
-}
-
 function isCount(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
@@ -383,9 +286,4 @@ function chId(name: string) {
     throw new Error(`Unsafe ClickHouse identifier: ${name}`);
   }
   return `\`${name}\``;
-}
-
-/** `YYYY-MM-DD hh:mm:ss` in UTC, the format ClickHouse DateTime parameters expect. */
-function toClickHouseDateTime(d: Date): string {
-  return d.toISOString().slice(0, 19).replace("T", " ");
 }

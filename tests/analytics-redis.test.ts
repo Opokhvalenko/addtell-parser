@@ -5,11 +5,8 @@ import { after, afterEach, before, beforeEach, describe, test } from "node:test"
 import type { FastifyInstance } from "fastify";
 import { Redis } from "ioredis";
 import { openFreshnessMs, statsRedisKey } from "../src/modules/analytics/redis-values.js";
-import {
-  type AudienceSummary,
-  parseStatsQuery,
-  summaryWindow,
-} from "../src/modules/analytics/service.js";
+import { type AudienceSummary, summaryWindow } from "../src/modules/analytics/service.js";
+import { parseStatsQuery } from "../src/modules/analytics/stats-query.js";
 import { REDIS_TEST_URL } from "./redis-test-url.js";
 import { closeTestApp, createTestAppWithEnv } from "./setup.js";
 
@@ -85,10 +82,10 @@ const shiftDay = (day: string, days: number) =>
   new Date(Date.parse(day) + days * DAY_MS).toISOString().slice(0, 10);
 const window = () => summaryWindow(new Date());
 // Written out, not built with redisNamespace: the test pins the key format (AC 3)
-const summaryKey = (day: string) => `adtell:test:v1:tinybird:summary:${day}`;
+const summaryKey = (day: string) => `adtell:test:v2:tinybird:summary:${day}`;
 function statsKey(query: Record<string, string | number>): string {
   const parsed = parseStatsQuery({ from: today(), to: today(), ...query });
-  return `adtell:test:v1:tinybird:stats:${statsRedisKey(parsed)}`;
+  return `adtell:test:v2:tinybird:stats:${statsRedisKey(parsed)}`;
 }
 function statsUrl(path: "stats" | "stats/export", query: Record<string, string | number>) {
   const params = new URLSearchParams({ from: today(), to: today() });
