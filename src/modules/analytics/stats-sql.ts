@@ -57,12 +57,16 @@ const QUOTED_ESCAPES: ReadonlyArray<readonly [string, string]> = [
   ["\0", "\\0"],
 ];
 
-/** A query parameter in ClickHouse's text format: arrays as `['a','b']` with strings escaped. */
+const escapeText = (text: string): string =>
+  QUOTED_ESCAPES.reduce((out, [from, to]) => out.replaceAll(from, to), text);
+
+/**
+ * A query parameter in ClickHouse's escaped text format: a string escaped, an array as
+ * `['a','b']` with each item escaped and quoted, a number as it is.
+ */
 export function formatQueryParam(value: QueryParam): string {
-  if (!Array.isArray(value)) return String(value);
-  const quote = (text: string) =>
-    `'${QUOTED_ESCAPES.reduce((out, [from, to]) => out.replaceAll(from, to), text)}'`;
-  return `[${value.map(quote).join(",")}]`;
+  if (Array.isArray(value)) return `[${value.map((item) => `'${escapeText(item)}'`).join(",")}]`;
+  return typeof value === "string" ? escapeText(value) : String(value);
 }
 
 /** `YYYY-MM-DD hh:mm:ss` in UTC, the format ClickHouse DateTime parameters expect. */

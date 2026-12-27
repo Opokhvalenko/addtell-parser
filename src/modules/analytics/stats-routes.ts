@@ -1,4 +1,4 @@
-import type { FastifyBaseLogger, FastifyInstance } from "fastify";
+import type { FastifyBaseLogger, FastifyInstance, FastifyRequest } from "fastify";
 import { STATS_CACHE_MAX_KEYS } from "../../config/analytics.js";
 import type { LimitHook } from "../../plugins/rate-limit.plugin.js";
 import { described, errorResponses } from "../../utils/api-docs.js";
@@ -22,6 +22,8 @@ const STATS_UNAVAILABLE = "Stats are temporarily unavailable";
 /** Excel reads a CSV as UTF-8 only with it; other readers skip it. */
 const UTF8_BOM = "\uFEFF";
 const ROW_LIMIT_HEADER = "x-row-limit-reached";
+/** Fixed text: the answer never repeats the key that was sent. */
+const UNKNOWN_KEY = "Unknown query parameter";
 
 export type StatsRouteDeps = {
   store: AnalyticsStore;
@@ -46,6 +48,20 @@ export function registerStatsRoutes(app: FastifyInstance, deps: StatsRouteDeps):
     keepFailure: isWorthKeeping,
     maxKeys: STATS_CACHE_MAX_KEYS,
   });
+  /**
+   * Refuses a query key the route's schema does not list. Runs before validation: Ajv's
+   * `removeAdditional` deletes unknown keys, so a filter that is not applied would look applied.
+   */
+  const knownKeysOnly =
+    (properties: object) =>
+    async (req: FastifyRequest): Promise<void> => {
+      const keys =
+        typeof req.query === "object" && req.query !== null ? Object.keys(req.query) : [];
+      if (!keys.every((key) => Object.hasOwn(properties, key))) {
+        throw app.httpErrors.badRequest(UNKNOWN_KEY);
+      }
+    };
+
   /** The rows of a stats query: validated, cached, and every failure mapped to 400 / 503. */
   async function loadStats(
     raw: StatsQueryString,
@@ -93,6 +109,7 @@ export function registerStatsRoutes(app: FastifyInstance, deps: StatsRouteDeps):
           ...errorResponses(400, 401, 429, 503),
         },
       },
+      preValidation: knownKeysOnly(StatsQuerySchema.properties),
       ...statsHooks,
     },
     async (req) => (await loadStats(req.query, req.log)).rows,
@@ -116,6 +133,7 @@ export function registerStatsRoutes(app: FastifyInstance, deps: StatsRouteDeps):
           ...errorResponses(400, 401, 429, 503),
         },
       },
+      preValidation: knownKeysOnly(StatsExportQuerySchema.properties),
       ...statsHooks,
     },
     async (req, reply) => {

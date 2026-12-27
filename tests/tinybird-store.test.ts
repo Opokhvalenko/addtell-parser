@@ -276,6 +276,16 @@ describe("tinybirdStore stats", () => {
     assert.equal(formatQueryParam(50), "50");
   });
 
+  // Tinybird reads a `param_*` String in the escaped text format: a bare backslash or tab would
+  // change the value (or fail the read) before it reaches the SQL
+  test("a scalar string parameter is escaped like an array item, without quotes", () => {
+    assert.equal(formatQueryParam("a\\b"), "a\\\\b");
+    assert.equal(formatQueryParam("a'b"), "a\\'b");
+    assert.equal(formatQueryParam("a\nb\tc\rd\0e"), "a\\nb\\tc\\rd\\0e");
+    assert.equal(formatQueryParam("2026-12-27 00:00:00"), "2026-12-27 00:00:00");
+    assert.equal(formatQueryParam("банер"), "банер");
+  });
+
   test("no matching rows → empty list (sample row 7)", async () => {
     const s = store(() => new Response(""));
     assert.deepEqual(await s.store.stats(STATS, "stats"), []);

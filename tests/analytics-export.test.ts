@@ -183,12 +183,13 @@ describe("stats export (CSV)", () => {
     });
   });
 
-  test("an unknown query key is ignored, as on /stats", async () => {
+  test("an unknown query key is a 400 JSON naming no input, as on /stats", async () => {
     await seed([{ event: "pageLoad", adapter: "a" }]);
-    const plain = await get(`${EXPORT}?${range()}`, { cookie });
-    const extra = await get(`${EXPORT}?${range()}&debug=1`, { cookie });
-    assert.equal(extra.statusCode, HTTP_OK);
-    assert.equal(extra.body, plain.body);
+    for (const url of [EXPORT, "/api/analytics/stats"]) {
+      const res = await get(`${url}?${range()}&debug=1`, { cookie });
+      assert.equal(res.statusCode, 400, url);
+      assert.deepEqual(res.json(), { error: "Unknown query parameter", statusCode: 400 }, url);
+    }
   });
 
   const invalid: Array<[string, string]> = [
