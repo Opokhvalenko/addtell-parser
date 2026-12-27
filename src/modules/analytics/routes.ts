@@ -1,34 +1,20 @@
-import type { FastifyBaseLogger, FastifyInstance } from "fastify";
+import type { FastifyInstance } from "fastify";
 import fp from "fastify-plugin";
 import {
-  STATS_CACHE_MAX_KEYS,
   TINYBIRD_FAILURE_CACHE_MS,
   TINYBIRD_MIN_SUMMARY_CACHE_MS,
 } from "../../config/analytics.js";
 import { type LimitHook, limitOrThrow } from "../../plugins/rate-limit.plugin.js";
-import { described, errorResponses, noContent } from "../../utils/api-docs.js";
+import { errorResponses, noContent } from "../../utils/api-docs.js";
 import { analyticsEventTtl, ensureTtlIndex } from "../../utils/mongo-ttl.js";
 import { createRedisCache, createRedisGuard } from "../../utils/redis-cache.js";
 import { createWriteBudget } from "../../utils/write-budget.js";
-import { exportColumns, exportFileName, statsToCsv } from "./csv.js";
-import { createLoadCache } from "./load-cache.js";
-import { createReadBudget, type ReadBudget, ReadBudgetExceededError } from "./read-budget.js";
-import {
-  isStatRowsFor,
-  isSummaryFor,
-  openFreshnessMs,
-  redisNamespace,
-  statsRedisKey,
-  statsRedisPolicy,
-} from "./redis-values.js";
+import { createReadBudget, type ReadBudget } from "./read-budget.js";
+import { isSummaryFor, openFreshnessMs, redisNamespace } from "./redis-values.js";
 import {
   EVENTS_BODY_LIMIT_BYTES,
   EventsBodySchema,
   type IncomingEvent,
-  StatsExportQuerySchema,
-  type StatsExportQueryString,
-  StatsQuerySchema,
-  type StatsQueryString,
   SUMMARY_WINDOW_DAYS,
   SummaryResponseSchema,
 } from "./schemas.js";
@@ -38,23 +24,15 @@ import {
   createDropLog,
   createReporter,
   createSummaryCache,
-  InvalidStatsQueryError,
   isAnalyticsEvent,
   isWorthKeeping,
-  parseStatsQuery,
   readFailureLevel,
-  statsCacheKey,
   summaryStatsRequest,
   toAudienceSummary,
   toRow,
 } from "./service.js";
-import {
-  type AnalyticsStore,
-  clickhouseStore,
-  mongoStore,
-  type StatsRequest,
-  tinybirdStore,
-} from "./store.js";
+import { registerStatsRoutes } from "./stats-routes.js";
+import { type AnalyticsStore, clickhouseStore, mongoStore, tinybirdStore } from "./store.js";
 import type { StatRow } from "./types.js";
 import { createWriteHealth } from "./write-health.js";
 
@@ -65,7 +43,6 @@ import { createWriteHealth } from "./write-health.js";
  */
 const RATE_WINDOW = "1 minute";
 const TAGS = ["analytics"];
-const STATS_UNAVAILABLE = "Stats are temporarily unavailable";
 const EVENTS_RATE_LIMIT = { max: 120, timeWindow: RATE_WINDOW };
 /** Per client IP. The cache, not this limit, bounds the database load. */
 const SUMMARY_RATE_LIMIT = { max: 60, timeWindow: RATE_WINDOW };
@@ -74,9 +51,6 @@ const SUMMARY_RATE_LIMIT = { max: 60, timeWindow: RATE_WINDOW };
  * than the freshness on purpose: a kept summary of the day is the fallback after a restart.
  */
 const REDIS_SUMMARY_KEEP_MS = 26 * 60 * 60_000;
-/** Excel reads a CSV as UTF-8 only with it; other readers skip it. */
-const UTF8_BOM = "\uFEFF";
-const ROW_LIMIT_HEADER = "x-row-limit-reached";
 
 /**
  * Per client, for `/stats` and the export together (Tinybird: each read is counted). Its own
@@ -205,12 +179,6 @@ export default fp(
     const onTinybird = store.name === "tinybird";
     // Only a counted store keeps failures: on MongoDB/ClickHouse the next request tries again
     const failureTtlMs = onTinybird ? TINYBIRD_FAILURE_CACHE_MS : 0;
-    const statsCache = createLoadCache<Awaited<ReturnType<AnalyticsStore["stats"]>>>({
-      ttlMs: app.config.ANALYTICS_STATS_CACHE_MS,
-      failureTtlMs,
-      keepFailure: isWorthKeeping,
-      maxKeys: STATS_CACHE_MAX_KEYS,
-    });
     const redisCaches = createRedisCaches(app, store, onTinybird);
     // Each Tinybird read counts against the daily limit: one per client per few seconds at most.
     // One limiter for `/stats` and the export together: a route's own `config.rateLimit` gets
@@ -220,92 +188,16 @@ export default fp(
       ? { onRequest: sharedStatsLimit(app), config: { rateLimit: false as const } }
       : {};
 
-    /** The rows of a stats query: validated, cached, and every failure mapped to 400 / 503. */
-    async function loadStats(
-      raw: StatsQueryString,
-      log: FastifyBaseLogger,
-    ): Promise<{ query: StatsRequest; rows: StatRow[] }> {
-      try {
-        const query = parseStatsQuery(raw);
-        const loadRows = () => store.stats(query, "stats");
-        const rows = await statsCache.get(statsCacheKey(query), () =>
-          redisCaches
-            ? redisCaches.stats.through(
-                statsRedisKey(query),
-                loadRows,
-                isStatRowsFor(query),
-                undefined,
-                statsRedisPolicy(query, redisCaches.statsFreshness),
-              )
-            : loadRows(),
-        );
-        return { query, rows };
-      } catch (error) {
-        if (error instanceof InvalidStatsQueryError) throw app.httpErrors.badRequest(error.message);
-        // On Tinybird a failed read is an outage or a spent budget, not a bug: 503, reason logged
-        if (error instanceof ReadBudgetExceededError || onTinybird) {
-          log[readFailureLevel(error, "warn")]({ err: error }, "analytics: stats unavailable");
-          throw app.httpErrors.serviceUnavailable(STATS_UNAVAILABLE);
-        }
-        throw error;
-      }
-    }
-
-    // Signed-in users only: aggregated over the whole site (the public demo dashboard). Ingest is
-    // public and unsigned, so these are demo-traffic numbers, not audited ones. No HEAD: it would
-    // run the same read, and on Tinybird each read is counted
-    app.get<{ Querystring: StatsQueryString }>(
-      "/api/analytics/stats",
-      {
-        exposeHeadRoute: false,
-        schema: {
-          summary: "Site-wide stats grouped and filtered by the query",
-          tags: TAGS,
-          querystring: StatsQuerySchema,
-          response: {
-            200: described("Rows: the group keys, then the metrics (a metric may be null)"),
-            ...errorResponses(400, 401, 429, 503),
-          },
-        },
-        ...statsHooks,
-      },
-      async (req) => (await loadStats(req.query, req.log)).rows,
-    );
-
-    // The same query as a CSV file. Same cache key as `/stats`, so exporting what is on screen
-    // costs no extra read. Headers are set only once the rows are there: an error stays JSON
-    app.get<{ Querystring: StatsExportQueryString }>(
-      "/api/analytics/stats/export",
-      {
-        exposeHeadRoute: false,
-        schema: {
-          summary: "Stats of a query as a CSV file",
-          tags: TAGS,
-          querystring: StatsExportQuerySchema,
-          response: {
-            200: {
-              description: "CSV with a UTF-8 BOM; header = group keys, then metrics",
-              content: { "text/csv": { schema: { type: "string" } } },
-            },
-            ...errorResponses(400, 401, 429, 503),
-          },
-        },
-        ...statsHooks,
-      },
-      async (req, reply) => {
-        // `format` has one value today (the schema refuses others); `parseStatsQuery` ignores it
-        const { query, rows } = await loadStats(req.query, req.log);
-        const body = UTF8_BOM + statsToCsv(rows, exportColumns(query));
-        return (
-          reply
-            .header("content-type", "text/csv; charset=utf-8")
-            .header("content-disposition", `attachment; filename="${exportFileName(query)}"`)
-            // a full page (`limit` rows): the query may have more rows than the file holds
-            .header(ROW_LIMIT_HEADER, String(rows.length >= query.limit))
-            .send(body)
-        );
-      },
-    );
+    registerStatsRoutes(app, {
+      store,
+      onTinybird,
+      failureTtlMs,
+      hooks: statsHooks,
+      tags: TAGS,
+      ...(redisCaches && {
+        redis: { cache: redisCaches.stats, freshness: redisCaches.statsFreshness },
+      }),
+    });
 
     const loadSummary = async (window: SummaryWindow) =>
       toAudienceSummary(await store.stats(summaryStatsRequest(window), "summary"), window);

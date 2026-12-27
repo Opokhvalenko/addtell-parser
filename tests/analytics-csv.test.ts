@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { describe, test } from "node:test";
 import { exportColumns, exportFileName, statsToCsv } from "../src/modules/analytics/csv.js";
-import { InvalidStatsQueryError, parseStatsQuery } from "../src/modules/analytics/service.js";
+import { InvalidStatsQueryError, parseStatsQuery } from "../src/modules/analytics/stats-query.js";
 
 const COLUMNS = ["day", "adapter", "count", "cpmAvg"];
 const CRLF = "\r\n";

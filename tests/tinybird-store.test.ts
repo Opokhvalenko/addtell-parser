@@ -2,10 +2,9 @@ import { strict as assert } from "node:assert";
 import { describe, test } from "node:test";
 import { createReadBudget, ReadBudgetExceededError } from "../src/modules/analytics/read-budget.js";
 import { toRow } from "../src/modules/analytics/service.js";
+import { clickhouseStatsQuery, formatQueryParam } from "../src/modules/analytics/stats-sql.js";
 import {
   type AnalyticsRow,
-  clickhouseStatsQuery,
-  formatQueryParam,
   type StatsRequest,
   tinybirdStore,
 } from "../src/modules/analytics/store.js";

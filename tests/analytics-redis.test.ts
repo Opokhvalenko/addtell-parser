@@ -5,11 +5,8 @@ import { after, afterEach, before, beforeEach, describe, test } from "node:test"
 import type { FastifyInstance } from "fastify";
 import { Redis } from "ioredis";
 import { openFreshnessMs, statsRedisKey } from "../src/modules/analytics/redis-values.js";
-import {
-  type AudienceSummary,
-  parseStatsQuery,
-  summaryWindow,
-} from "../src/modules/analytics/service.js";
+import { type AudienceSummary, summaryWindow } from "../src/modules/analytics/service.js";
+import { parseStatsQuery } from "../src/modules/analytics/stats-query.js";
 import { REDIS_TEST_URL } from "./redis-test-url.js";
 import { closeTestApp, createTestAppWithEnv } from "./setup.js";
 

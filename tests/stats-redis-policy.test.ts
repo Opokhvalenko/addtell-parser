@@ -7,7 +7,7 @@ import {
   REDIS_OPEN_FRESH_MS,
   statsRedisPolicy,
 } from "../src/modules/analytics/redis-values.js";
-import { parseStatsQuery } from "../src/modules/analytics/service.js";
+import { parseStatsQuery } from "../src/modules/analytics/stats-query.js";
 import { TINYBIRD_TIMEOUT_MS } from "../src/modules/analytics/store.js";
 import type { StatRow } from "../src/modules/analytics/types.js";
 
