@@ -1,5 +1,5 @@
 import { createLoadCache, type LoadCache } from "../analytics/load-cache.js";
-import type { ParsedArticle } from "./articleService.js";
+import type { ParsedArticle } from "./articleExtract.js";
 
 /** Stories kept at once; the oldest one stored goes first. */
 export const ARTICLE_CACHE_MAX_KEYS = 20;
@@ -17,10 +17,9 @@ export function fitsArticleCache(article: ParsedArticle): boolean {
 }
 
 /**
- * Parsed articles by stored link. Parsing is synchronous and blocks every other request (on
- * the free instance a story takes up to 2 s), and a story is the same for every reader, so it
- * is parsed once per `ttlMs` and once for readers who open it at the same time. A failed site
- * is not kept: the next reader tries again.
+ * Parsed articles by stored link. A parse takes seconds of CPU on the free instance (up to 4 s),
+ * and a story is the same for every reader, so it is parsed once per `ttlMs` and once for
+ * readers who open it at the same time. A failed site is not kept: the next reader tries again.
  */
 export function createArticleCache(ttlMs: number): LoadCache<ParsedArticle> {
   return createLoadCache<ParsedArticle>({
