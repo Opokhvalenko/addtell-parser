@@ -342,7 +342,7 @@ describe("saved views", () => {
       const bodies = [
         slice("g", []),
         slice("g", ["day", "day"]),
-        slice("g", ["hour"]),
+        slice("g", ["minute"]),
         slice("g", {}),
         slice("g", ["day"], ["sum"]),
         slice("g", ["day"], ["count", "count"]),
@@ -354,6 +354,15 @@ describe("saved views", () => {
         assert.equal(res.statusCode, 400, JSON.stringify(body));
       }
       assert.equal(await app.prisma.savedView.count(), 0);
+    });
+
+    test("the stats slices hour, creativeId and cpm are saved like the others", async () => {
+      const view = await create(
+        app,
+        a,
+        slice("New slices", ["hour", "creativeId", "cpm"], ["bids"]),
+      );
+      assert.deepEqual([view.groupBy, view.metrics], [["hour", "creativeId", "cpm"], ["bids"]]);
     });
 
     test("a single key as text is coerced to a list (Fastify's default)", async () => {
@@ -441,7 +450,7 @@ describe("saved views", () => {
 
     test("bad name or list → 400, view unchanged", async () => {
       const view = await create(app, a, slice("Keep"));
-      for (const body of [slice("a‮b"), slice("Keep", ["hour"])]) {
+      for (const body of [slice("a‮b"), slice("Keep", ["minute"])]) {
         const res = await call(app, "PUT", a, `${BASE}/${view.id}`, body);
         assert.equal(res.statusCode, 400);
       }

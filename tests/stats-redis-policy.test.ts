@@ -2,11 +2,14 @@ import { strict as assert } from "node:assert";
 import { describe, test } from "node:test";
 import {
   isOpenRange,
+  isStatRowsFor,
   LATE_EVENT_MARGIN_MS,
   openFreshnessMs,
   REDIS_OPEN_FRESH_MS,
   statsRedisPolicy,
 } from "../src/modules/analytics/redis-values.js";
+import { statsCacheKey } from "../src/modules/analytics/service.js";
+import { TOTAL_COLUMNS } from "../src/modules/analytics/stats-keys.js";
 import { parseStatsQuery } from "../src/modules/analytics/stats-query.js";
 import { TINYBIRD_TIMEOUT_MS } from "../src/modules/analytics/store.js";
 import type { StatRow } from "../src/modules/analytics/types.js";
@@ -85,5 +88,52 @@ describe("statsRedisPolicy", () => {
   test("rows are always kept, open or closed", () => {
     assert.equal(policy.keep?.(ROWS, END - MINUTE_MS), true, "open range with rows");
     assert.equal(policy.keep?.(ROWS, END + DAY_MS), true, "closed range with rows");
+  });
+});
+
+describe("stats values in Redis: pages and keys", () => {
+  const paged = parseStatsQuery({ from: DAY, to: DAY, page: 1, pageSize: 2 });
+  const totals = {
+    [TOTAL_COLUMNS.rows]: 3,
+    [TOTAL_COLUMNS.count]: 9,
+    [TOTAL_COLUMNS.wins]: 2,
+    [TOTAL_COLUMNS.bids]: 2,
+    [TOTAL_COLUMNS.cpmSum]: 2.5,
+  };
+  const row = { day: DAY, count: 4 };
+
+  test("a page's rows are kept only with every total column, each a number", () => {
+    const check = isStatRowsFor(paged);
+    assert.equal(check([{ ...row, ...totals }]), true);
+    assert.equal(check([row]), false, "no total columns");
+    assert.equal(check([{ ...row, ...totals, [TOTAL_COLUMNS.wins]: null }]), false, "null total");
+    assert.equal(check([{ ...row, ...totals, [TOTAL_COLUMNS.count]: "9" }]), false, "text total");
+    assert.equal(check([{ ...row, ...totals, [TOTAL_COLUMNS.bids]: -1 }]), false, "negative");
+  });
+
+  test("old-mode rows with total columns are not old-mode rows", () => {
+    const old = parseStatsQuery({ from: DAY, to: DAY });
+    assert.equal(isStatRowsFor(old)([row]), true);
+    assert.equal(isStatRowsFor(old)([{ ...row, ...totals }]), false);
+  });
+
+  test("a change of any one filter or of the page changes the cache key", () => {
+    const base = { from: DAY, to: DAY, page: 2 };
+    const key = statsCacheKey(parseStatsQuery(base));
+    for (const change of [
+      { event: "bidWon" },
+      { adapter: "adtell" },
+      { creativeId: "c1" },
+      { cpmMin: 1 },
+      { cpmMax: 1 },
+      { page: 3 },
+      { pageSize: 50 },
+    ]) {
+      assert.notEqual(
+        statsCacheKey(parseStatsQuery({ ...base, ...change })),
+        key,
+        JSON.stringify(change),
+      );
+    }
   });
 });

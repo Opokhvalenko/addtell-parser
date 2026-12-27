@@ -4,7 +4,7 @@ import { exportColumns } from "./csv.js";
 import { SummaryResponseSchema } from "./schemas.js";
 import type { AudienceSummary, SummaryWindow } from "./service.js";
 import { statsCacheKey } from "./service.js";
-import type { StatsRequest } from "./store.js";
+import { type StatsRequest, TOTAL_COLUMNS } from "./stats-keys.js";
 import type { StatRow } from "./types.js";
 
 /**
@@ -76,20 +76,28 @@ function isCell(value: unknown): boolean {
   );
 }
 
+/** A total column: a count or a sum, never null or text (the page would fail on it). */
+function isTotal(value: unknown): boolean {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
 /**
  * Rows read back from Redis for `query`: at most `query.limit` rows, each with exactly the
- * columns the routes and the CSV read (`exportColumns`), each cell a string, a number or null.
+ * columns the routes and the CSV read (`exportColumns`), each cell a string, a number or null;
+ * in paged mode also every total column, each a number.
  */
 export function isStatRowsFor(query: StatsRequest): (value: unknown) => value is StatRow[] {
   const columns = exportColumns(query);
+  const totals: readonly string[] = query.page === undefined ? [] : Object.values(TOTAL_COLUMNS);
   return (value: unknown): value is StatRow[] => {
     if (!Array.isArray(value) || value.length > query.limit) return false;
     return value.every((row) => {
       if (!isPlainObject(row)) return false;
       const keys = Object.keys(row);
       return (
-        keys.length === columns.length &&
-        columns.every((column) => Object.hasOwn(row, column) && isCell(row[column]))
+        keys.length === columns.length + totals.length &&
+        columns.every((column) => Object.hasOwn(row, column) && isCell(row[column])) &&
+        totals.every((column) => Object.hasOwn(row, column) && isTotal(row[column]))
       );
     });
   };

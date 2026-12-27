@@ -109,7 +109,8 @@ describe("exportColumns", () => {
 
 describe("parseStatsQuery key lists", () => {
   const DAY = "2026-12-14";
-  const GROUP_MESSAGE = "groupBy must be a comma-separated list of: day, event, adapter";
+  const GROUP_MESSAGE =
+    "groupBy must be a comma-separated list of: day, hour, event, adapter, creativeId, cpm";
   const METRIC_MESSAGE = "metrics must be a comma-separated list of: count, wins, bids, cpmAvg";
   const parse = (keys: { groupBy?: string; metrics?: string }, from = DAY) =>
     parseStatsQuery({ from, to: DAY, ...keys });

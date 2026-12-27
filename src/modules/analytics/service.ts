@@ -370,5 +370,10 @@ export function statsCacheKey(q: StatsRequest): string {
     q.metrics,
     q.limit,
     q.events ?? null,
+    q.adapter ?? null,
+    q.creativeId ?? null,
+    q.cpmMin ?? null,
+    q.cpmMax ?? null,
+    q.page ?? null,
   ]);
 }

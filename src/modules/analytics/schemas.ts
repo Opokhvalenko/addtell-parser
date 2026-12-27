@@ -1,4 +1,4 @@
-import { GROUP_KEYS, METRIC_KEYS } from "./store.js";
+import { GROUP_KEYS, METRIC_KEYS } from "./stats-keys.js";
 
 /**
  * Ingest and stats contracts. The ingest endpoint is public (publisher pages call it without a
@@ -12,6 +12,8 @@ export const MAX_EVENTS_PER_REQUEST = 50;
 export const EVENTS_BODY_LIMIT_BYTES = 64 * 1024;
 export const MAX_CPM = 1000;
 export const MAX_STATS_RANGE_DAYS = 90;
+/** An event name: a letter, then letters, digits or `_.:-`, at most 64 characters. */
+const EVENT_NAME = "^[A-Za-z][A-Za-z0-9_.:-]{0,63}$";
 /** The public audience summary covers this many days, today (UTC) included. */
 export const SUMMARY_WINDOW_DAYS = 7;
 
@@ -77,7 +79,7 @@ export const AnalyticsEventSchema = {
   required: ["event"],
   additionalProperties: false,
   properties: {
-    event: { type: "string", pattern: "^[A-Za-z][A-Za-z0-9_.:-]{0,63}$" },
+    event: { type: "string", pattern: EVENT_NAME },
     adapter: text(64),
     adUnitCode: text(128),
     bidder: text(64),
@@ -101,32 +103,73 @@ export const EventsBodySchema = {
 
 const DATE = "^\\d{4}-\\d{2}-\\d{2}$";
 
+const cpmBound = { type: "number", minimum: 0, maximum: MAX_CPM } as const;
+/**
+ * Number filters a blank value must not reach: Ajv reads `" "` (also `+` in a query) as 0, so
+ * `cpmMax=+` would filter on 0 instead of being refused.
+ */
+export const STATS_NUMBER_FILTERS = ["cpmMin", "cpmMax"] as const;
+
+/** Keys of both stats routes. No `default` on the numbers: the parser picks the mode first. */
+const STATS_BASE_PROPERTIES = {
+  from: { type: "string", pattern: DATE },
+  to: { type: "string", pattern: DATE },
+  groupBy: {
+    type: "string",
+    maxLength: 64,
+    description: `Comma-separated, any of: ${GROUP_KEYS.join(", ")}. Default: day`,
+  },
+  metrics: {
+    type: "string",
+    maxLength: 64,
+    description: `Comma-separated, any of: ${METRIC_KEYS.join(", ")}. Default: count`,
+  },
+  limit: {
+    type: "integer",
+    minimum: 1,
+    maximum: 1000,
+    description: "Rows of the old (unpaged) answer. Default: 100. Not with page or pageSize",
+  },
+  event: { type: "string", pattern: EVENT_NAME, description: "Only this event name" },
+  adapter: { type: "string", minLength: 1, maxLength: 64, description: "Only this adapter" },
+  creativeId: {
+    type: "string",
+    minLength: 1,
+    maxLength: 128,
+    description: "Only this creative id",
+  },
+  cpmMin: { ...cpmBound, description: "CPM rounded to cents at least this" },
+  cpmMax: { ...cpmBound, description: "CPM rounded to cents at most this" },
+} as const;
+
 export const StatsQuerySchema = {
   type: "object",
   required: ["from", "to"],
   additionalProperties: false,
   properties: {
-    from: { type: "string", pattern: DATE },
-    to: { type: "string", pattern: DATE },
-    groupBy: {
-      type: "string",
-      maxLength: 64,
-      description: `Comma-separated, any of: ${GROUP_KEYS.join(", ")}. Default: day`,
+    ...STATS_BASE_PROPERTIES,
+    page: {
+      type: "integer",
+      minimum: 1,
+      maximum: 10_000,
+      description: "Paged answer: page number. Default: 1",
     },
-    metrics: {
-      type: "string",
-      maxLength: 64,
-      description: `Comma-separated, any of: ${METRIC_KEYS.join(", ")}. Default: count`,
+    pageSize: {
+      type: "integer",
+      minimum: 1,
+      maximum: 1000,
+      description: "Paged answer: rows per page. Default: 100",
     },
-    limit: { type: "integer", minimum: 1, maximum: 1000 },
   },
 } as const;
 
-/** `/stats` filters plus the file format; `csv` is the only one today. */
+/** The stats filters plus the file format (`csv` the only one today); no paging keys. */
 export const StatsExportQuerySchema = {
-  ...StatsQuerySchema,
+  type: "object",
+  required: ["from", "to"],
+  additionalProperties: false,
   properties: {
-    ...StatsQuerySchema.properties,
+    ...STATS_BASE_PROPERTIES,
     format: { type: "string", enum: ["csv"], default: "csv" },
   },
 } as const;
@@ -146,12 +189,19 @@ export type IncomingEvent = {
   adomain?: string[];
 };
 
-export type StatsQueryString = {
+type StatsFilterString = {
   from: string;
   to: string;
   groupBy?: string;
   metrics?: string;
   limit?: number;
+  event?: string;
+  adapter?: string;
+  creativeId?: string;
+  cpmMin?: number;
+  cpmMax?: number;
 };
 
-export type StatsExportQueryString = StatsQueryString & { format?: "csv" };
+export type StatsQueryString = StatsFilterString & { page?: number; pageSize?: number };
+
+export type StatsExportQueryString = StatsFilterString & { format?: "csv" };

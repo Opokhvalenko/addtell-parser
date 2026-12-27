@@ -2,7 +2,10 @@ import { MAX_STATS_RANGE_DAYS, type StatsQueryString } from "./schemas.js";
 import { GROUP_KEYS, METRIC_KEYS, type StatsRequest } from "./stats-keys.js";
 
 export const DAY_MS = 86_400_000;
+/** The old answer's rows and a page's rows when the query does not say. */
 const DEFAULT_STATS_LIMIT = 100;
+/** The deepest row a page may reach: past it, narrow the range or the filters. */
+const MAX_PAGED_ROWS = 100_000;
 /**
  * Days a stats query may name: ClickHouse/Tinybird `DateTime` holds 1970-01-01 to 2106-02-07, and
  * a date outside would spend a counted read only to fail.
@@ -63,6 +66,40 @@ export function parseStatsQuery(q: StatsQueryString): StatsRequest {
     toExclusive: new Date(to.getTime() + DAY_MS),
     groupBy: groupBy.length ? [...new Set(groupBy)] : ["day"],
     metrics: metrics.length ? [...new Set(metrics)] : ["count"],
-    limit: q.limit ?? DEFAULT_STATS_LIMIT,
+    ...filtersOf(q),
+    ...rowsOf(q),
   };
+}
+
+/** The equality and CPM filters; a key that was not sent stays out of the request. */
+function filtersOf(q: StatsQueryString): Partial<StatsRequest> {
+  if (q.cpmMin !== undefined && q.cpmMax !== undefined && q.cpmMin > q.cpmMax) {
+    throw new InvalidStatsQueryError("cpmMin must not be above cpmMax");
+  }
+  return {
+    ...(q.event === undefined ? {} : { events: [q.event] }),
+    ...(q.adapter === undefined ? {} : { adapter: q.adapter }),
+    ...(q.creativeId === undefined ? {} : { creativeId: q.creativeId }),
+    ...(q.cpmMin === undefined ? {} : { cpmMin: q.cpmMin }),
+    ...(q.cpmMax === undefined ? {} : { cpmMax: q.cpmMax }),
+  };
+}
+
+/**
+ * The old mode (`limit` rows) or, when `page` or `pageSize` is sent, a page. Defaults are set
+ * only here, after the mode is known, so today's `limit=100` query stays in the old mode.
+ */
+function rowsOf(q: StatsQueryString): Pick<StatsRequest, "limit" | "page"> {
+  if (q.page === undefined && q.pageSize === undefined) {
+    return { limit: q.limit ?? DEFAULT_STATS_LIMIT };
+  }
+  if (q.limit !== undefined) {
+    throw new InvalidStatsQueryError("limit cannot be used with page or pageSize");
+  }
+  const page = q.page ?? 1;
+  const pageSize = q.pageSize ?? DEFAULT_STATS_LIMIT;
+  if (page * pageSize > MAX_PAGED_ROWS) {
+    throw new InvalidStatsQueryError(`page × pageSize must not exceed ${MAX_PAGED_ROWS}`);
+  }
+  return { page, limit: pageSize };
 }
