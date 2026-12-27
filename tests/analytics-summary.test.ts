@@ -30,12 +30,21 @@ async function seedAt(name: string, ts: Date): Promise<void> {
   await seedMany([name], ts);
 }
 
-async function seedMany(names: string[], ts: Date): Promise<void> {
+/** `count` stored events of one name and adapter, now. */
+async function seedFrom(adapter: string, name: string, count: number): Promise<void> {
+  await seedMany(
+    Array.from({ length: count }, () => name),
+    new Date(),
+    adapter,
+  );
+}
+
+async function seedMany(names: string[], ts: Date, adapter = ""): Promise<void> {
   await app.prisma.analyticsEvent.createMany({
     data: names.map((event) => ({
       ts,
       event,
-      adapter: "",
+      adapter,
       adUnitCode: "",
       bidder: "",
       creativeId: "",
@@ -81,6 +90,28 @@ describe("audience summary route", () => {
       { pageViews: body.pageViews, auctions: body.auctions, bids: body.bids, wins: body.wins },
       { pageViews: 2, auctions: 1, bids: 3, wins: 2 },
     );
+  });
+
+  test("a win of the own ad server is a bid too: it never sends a bidResponse", async () => {
+    await seedFrom("prebid", "bidResponse", 2);
+    await seedFrom("adtell", "bidWon", 3);
+    await seedFrom("prebid", "bidWon", 1);
+    const body = (await summary()).json<AudienceSummary>();
+    assert.deepEqual({ bids: body.bids, wins: body.wins }, { bids: 5, wins: 4 });
+  });
+
+  test("Prebid wins whose bidResponse was lost still count as bids: never more wins than bids", async () => {
+    await seedFrom("prebid", "bidWon", 3);
+    await seedFrom("adtell", "bidWon", 2);
+    const body = (await summary()).json<AudienceSummary>();
+    assert.deepEqual({ bids: body.bids, wins: body.wins }, { bids: 5, wins: 5 });
+  });
+
+  test("a Prebid win is not a second bid when its bidResponse is stored", async () => {
+    await seedFrom("prebid", "bidResponse", 5);
+    await seedFrom("prebid", "bidWon", 2);
+    const body = (await summary()).json<AudienceSummary>();
+    assert.deepEqual({ bids: body.bids, wins: body.wins }, { bids: 5, wins: 2 });
   });
 
   test("an empty site is all zeros", async () => {

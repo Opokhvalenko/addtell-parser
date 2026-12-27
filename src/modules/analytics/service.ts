@@ -16,6 +16,7 @@ import {
 import {
   type AnalyticsRow,
   type AnalyticsStore,
+  BID_RESPONSE_EVENT,
   GROUP_KEYS,
   isTinybirdAuthFailure,
   METRIC_KEYS,
@@ -290,7 +291,7 @@ export type SummaryWindow = { from: Date; toExclusive: Date; fromDay: string; to
 const SUMMARY_EVENTS = {
   pageViews: "pageLoad",
   auctions: "auctionInit",
-  bids: "bidResponse",
+  bids: BID_RESPONSE_EVENT,
 } as const;
 
 const isoDay = (d: Date): string => d.toISOString().slice(0, 10);
@@ -313,7 +314,7 @@ export function summaryStatsRequest(window: SummaryWindow): StatsRequest {
     from: window.from,
     toExclusive: window.toExclusive,
     groupBy: ["event"],
-    metrics: ["count", "wins"],
+    metrics: ["count", "wins", "bids"],
     limit: events.length,
     events,
   };
@@ -328,14 +329,18 @@ function countOf(value: StatRow[string] | undefined): number {
 export function toAudienceSummary(rows: StatRow[], window: SummaryWindow): AudienceSummary {
   const countFor = (event: string) =>
     rows.reduce((sum, row) => (row.event === event ? sum + countOf(row.count) : sum), 0);
+  // The store's own win and bid definitions (WIN_EVENTS, the `bids` metric), not second ones here
+  const wins = rows.reduce((sum, row) => sum + countOf(row.wins), 0);
+  const bids = rows.reduce((sum, row) => sum + countOf(row.bids), 0);
   return {
     from: window.fromDay,
     to: window.toDay,
     pageViews: countFor(SUMMARY_EVENTS.pageViews),
     auctions: countFor(SUMMARY_EVENTS.auctions),
-    bids: countFor(SUMMARY_EVENTS.bids),
-    // The store's own win definition (WIN_EVENTS), not a second one here
-    wins: rows.reduce((sum, row) => sum + countOf(row.wins), 0),
+    // Each win proves a bid: a Prebid win whose bidResponse event was lost on the way still
+    // counts, so the page never shows more wins than bids. This also hides those lost events.
+    bids: Math.max(bids, wins),
+    wins,
   };
 }
 

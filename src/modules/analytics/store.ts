@@ -24,7 +24,7 @@ export type AnalyticsRow = {
 };
 
 export const GROUP_KEYS = ["day", "event", "adapter"] as const;
-export const METRIC_KEYS = ["count", "wins", "cpmAvg"] as const;
+export const METRIC_KEYS = ["count", "wins", "bids", "cpmAvg"] as const;
 export type GroupKey = (typeof GROUP_KEYS)[number];
 export type MetricKey = (typeof METRIC_KEYS)[number];
 
@@ -49,6 +49,13 @@ export interface AnalyticsStore {
 }
 
 export const WIN_EVENTS = ["bidWon", "win"] as const;
+/** A Prebid bid: the event the frontend relays for each bid an adapter returned. */
+export const BID_RESPONSE_EVENT = "bidResponse";
+/**
+ * `adapter` of the AdTell ad server's own ads (adtell-react-app `modules/ownAdServer.js`). They come
+ * from `/api/bid`, outside Prebid, so they never send a `bidResponse`: their win is their bid.
+ */
+export const OWN_AD_SERVER_ADAPTER = "adtell";
 
 /** MongoDB (the same Atlas database as the rest of the app); old events expire via a TTL index. */
 export function mongoStore(app: FastifyInstance): AnalyticsStore {
@@ -61,6 +68,12 @@ export function mongoStore(app: FastifyInstance): AnalyticsStore {
     countStored: () => countCollection(app.prisma, ANALYTICS_EVENT_COLLECTION),
     async stats(q) {
       const isWin: Prisma.InputJsonValue = { $in: ["$event", [...WIN_EVENTS]] };
+      const isBid: Prisma.InputJsonValue = {
+        $or: [
+          { $eq: ["$event", BID_RESPONSE_EVENT] },
+          { $and: [isWin, { $eq: ["$adapter", OWN_AD_SERVER_ADAPTER] }] },
+        ],
+      };
       const groupFields: Record<GroupKey, Prisma.InputJsonValue> = {
         day: { $dateToString: { format: "%Y-%m-%d", date: "$ts" } },
         event: "$event",
@@ -69,6 +82,7 @@ export function mongoStore(app: FastifyInstance): AnalyticsStore {
       const metricFields: Record<MetricKey, Prisma.InputJsonValue> = {
         count: { $sum: 1 },
         wins: { $sum: { $cond: [isWin, 1, 0] } },
+        bids: { $sum: { $cond: [isBid, 1, 0] } },
         // $avg skips nulls: only winning bids count towards the average CPM
         cpmAvg: { $avg: { $cond: [isWin, "$cpm", null] } },
       };
@@ -148,6 +162,8 @@ export function clickhouseStatsQuery(
   const metricExprs: Record<MetricKey, string> = {
     count: "count() AS count",
     wins: "countIf(event IN ('bidWon','win')) AS wins",
+    // Code constants, not input: safe in the text
+    bids: `countIf(event = '${BID_RESPONSE_EVENT}' OR (event IN ('bidWon','win') AND adapter = '${OWN_AD_SERVER_ADAPTER}')) AS bids`,
     cpmAvg: "avgIf(cpm, event IN ('bidWon','win')) AS cpmAvg",
   };
   const columns = [...q.groupBy.map((g) => groupExprs[g]), ...q.metrics.map((m) => metricExprs[m])];

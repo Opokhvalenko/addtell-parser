@@ -35,6 +35,8 @@ export const ANALYTICS_EVENTS = [
   "bidWon",
   "adRenderSucceeded",
   "adRenderFailed",
+  // the frontend's ad module (Prebid and the own ad server code) finished loading on a page
+  "adModuleLoad",
 ] as const;
 
 /**
