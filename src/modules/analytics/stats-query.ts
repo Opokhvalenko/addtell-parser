@@ -1,5 +1,5 @@
 import { MAX_STATS_RANGE_DAYS, type StatsQueryString } from "./schemas.js";
-import { GROUP_KEYS, METRIC_KEYS, type StatsRequest } from "./store.js";
+import { GROUP_KEYS, METRIC_KEYS, type StatsRequest } from "./stats-keys.js";
 
 export const DAY_MS = 86_400_000;
 const DEFAULT_STATS_LIMIT = 100;

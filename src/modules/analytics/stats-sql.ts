@@ -4,7 +4,7 @@ import {
   type MetricKey,
   OWN_AD_SERVER_ADAPTER,
   type StatsRequest,
-} from "./store.js";
+} from "./stats-keys.js";
 
 type QueryParam = string | number | string[];
 

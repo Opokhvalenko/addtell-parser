@@ -3,9 +3,22 @@ import type { FastifyInstance } from "fastify";
 import { countCollection } from "../../utils/mongo-count.js";
 import { ANALYTICS_EVENT_COLLECTION } from "../../utils/mongo-ttl.js";
 import { type ReadBudget, ReadBudgetExceededError, type ReadShare } from "./read-budget.js";
+import type { StatsRequest } from "./stats-keys.js";
 import { mongoStatsPipeline } from "./stats-mongo.js";
 import { clickhouseStatsQuery, formatQueryParam, toClickHouseDateTime } from "./stats-sql.js";
 import type { StatRow } from "./types.js";
+
+// Re-exported: the store is where the rest of the app reads them from
+export {
+  BID_RESPONSE_EVENT,
+  GROUP_KEYS,
+  type GroupKey,
+  METRIC_KEYS,
+  type MetricKey,
+  OWN_AD_SERVER_ADAPTER,
+  type StatsRequest,
+  WIN_EVENTS,
+} from "./stats-keys.js";
 
 /** One stored event; every field is filled, so both stores get the same shape. */
 export type AnalyticsRow = {
@@ -24,22 +37,6 @@ export type AnalyticsRow = {
   adomain: string[];
 };
 
-export const GROUP_KEYS = ["day", "event", "adapter"] as const;
-export const METRIC_KEYS = ["count", "wins", "bids", "cpmAvg"] as const;
-export type GroupKey = (typeof GROUP_KEYS)[number];
-export type MetricKey = (typeof METRIC_KEYS)[number];
-
-export type StatsRequest = {
-  from: Date;
-  /** Exclusive: the start of the day after the last requested day. */
-  toExclusive: Date;
-  groupBy: GroupKey[];
-  metrics: MetricKey[];
-  limit: number;
-  /** Only these event names; omitted = all. */
-  events?: readonly string[];
-};
-
 export interface AnalyticsStore {
   readonly name: "mongo" | "clickhouse" | "tinybird";
   insert(rows: AnalyticsRow[]): Promise<void>;
@@ -48,15 +45,6 @@ export interface AnalyticsStore {
   /** How many events the store holds; a store without it has no stored cap. */
   countStored?(): Promise<number>;
 }
-
-export const WIN_EVENTS = ["bidWon", "win"] as const;
-/** A Prebid bid: the event the frontend relays for each bid an adapter returned. */
-export const BID_RESPONSE_EVENT = "bidResponse";
-/**
- * `adapter` of the AdTell ad server's own ads (adtell-react-app `modules/ownAdServer.js`). They come
- * from `/api/bid`, outside Prebid, so they never send a `bidResponse`: their win is their bid.
- */
-export const OWN_AD_SERVER_ADAPTER = "adtell";
 
 /** MongoDB (the same Atlas database as the rest of the app); old events expire via a TTL index. */
 export function mongoStore(app: FastifyInstance): AnalyticsStore {
