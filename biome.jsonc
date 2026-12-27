@@ -11,6 +11,65 @@
       "complexity": { "noUselessCatch": "warn" }
     }
   },
+  "overrides": [
+    {
+      "includes": [
+        "**",
+        "!**/*.test.*",
+        "!**/*.spec.*",
+        "!**/e2e/**",
+        "!**/tests/**",
+        "!**/test/**"
+      ],
+      "linter": {
+        "rules": {
+          "complexity": {
+            "noExcessiveCognitiveComplexity": "error",
+            "noExcessiveLinesPerFunction": {
+              "level": "error",
+              "options": { "maxLines": 80, "skipBlankLines": true }
+            }
+          },
+          "style": {
+            "noExcessiveLinesPerFile": {
+              "level": "error",
+              "options": { "maxLines": 500, "skipBlankLines": true }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "scripts/lib/audit-allowlist.ts",
+        "scripts/lib/lowercase-emails.ts",
+        "src/config/analytics.ts",
+        "src/modules/adserver/demo-ads.ts",
+        "src/modules/adserver/ssr/templates/create-lineitem.html",
+        "src/modules/feed/articleExtract.ts",
+        "src/plugins/clickhouse.plugin.ts",
+        "src/plugins/security-headers.plugin.ts",
+        "src/telemetry/sanitize.ts",
+        "src/utils/retry.ts",
+        "src/utils/safe-fetch.ts",
+        "src/utils/write-budget.ts"
+      ],
+      "linter": { "rules": { "complexity": { "noExcessiveCognitiveComplexity": "off" } } }
+    },
+    {
+      "includes": [
+        "src/modules/adserver/routes.ts",
+        "src/modules/adserver/ssr/templates/create-lineitem.html",
+        "src/modules/analytics/routes.ts",
+        "src/modules/auth/routes.ts"
+      ],
+      "linter": { "rules": { "complexity": { "noExcessiveLinesPerFunction": "off" } } }
+    },
+    {
+      "includes": ["src/modules/adserver/ssr/templates/create-lineitem.html"],
+      "linter": { "rules": { "style": { "noExcessiveLinesPerFile": "off" } } }
+    }
+  ],
   "files": {
     "includes": [
       "**",
