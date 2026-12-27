@@ -74,7 +74,7 @@ export function edgeSecretDigests(secrets: ReadonlyArray<string | undefined>): E
 }
 
 /** Equal-length digests make the comparison constant-time whatever the header's length. */
-function matchesEdgeSecret(header: string | string[], digests: EdgeSecretDigests): boolean {
+export function matchesEdgeSecret(header: string | string[], digests: EdgeSecretDigests): boolean {
   if (typeof header !== "string") return false;
   const digest = sha256(header);
   return digests.some((expected) => timingSafeEqual(expected, digest));

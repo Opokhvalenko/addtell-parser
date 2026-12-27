@@ -2,8 +2,8 @@
 export type BidContext = {
   adType: string;
   size: string;
-  /** Upper-case country code; none keeps every item. */
-  geo?: string | undefined;
+  /** The visitor's upper-case country code, or `unknown` (see `visitor-country.ts`). */
+  country: string;
   floorCpm?: number | undefined;
   /** The visitor the frequency cap counts for. */
   uid: string;

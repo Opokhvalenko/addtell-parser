@@ -2,7 +2,9 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, before, beforeEach, describe, mock, test } from "node:test";
 import type { Prisma } from "@prisma/client";
 import type { FastifyInstance } from "fastify";
+import { EDGE_SECRET_HEADER } from "../src/utils/client-ip.js";
 import { FREQUENCY_COUNTER_COLLECTION } from "../src/utils/mongo-ttl.js";
+import { VISITOR_COUNTRY_HEADER } from "../src/utils/visitor-country.js";
 import {
   clearFrequencyCounters,
   closeTestApp,
@@ -14,6 +16,10 @@ import {
 
 let app: FastifyInstance;
 let owner = "";
+/** The site's edge secret (`EDGE_PROXY_SECRET`): only next to it is the country header read. */
+const EDGE_SECRET = "ab".repeat(32);
+/** The secret before a rotation (`EDGE_PROXY_SECRET_PREVIOUS`): still trusted. */
+const PREVIOUS_EDGE_SECRET = "cd".repeat(32);
 
 /** The operator account cannot be registered through the API; it is created in the database. */
 const signIn = (email: string) => signInAs(app, email);
@@ -55,6 +61,8 @@ describe("own ad server: GET /api/bid", () => {
     app = await createTestAppWithEnv({
       PUBLIC_AD_OWNER_EMAILS: "owner@example.com",
       AUTH_EMAIL_RATE_LIMIT_MAX: "1000",
+      EDGE_PROXY_SECRET: EDGE_SECRET,
+      EDGE_PROXY_SECRET_PREVIOUS: PREVIOUS_EDGE_SECRET,
     });
   });
   after(async () => {
@@ -102,10 +110,40 @@ describe("own ad server: GET /api/bid", () => {
     assert.equal(victimCounted, 1, "only the visitor's own bid is counted on the visitor's uid");
   });
 
-  test("geo targeting: only the listed countries get the line item", async () => {
-    await createLineItem({ geo: ["UA"] });
-    assert.equal((await bid("size=300x250&type=banner&geo=US")).statusCode, 204);
-    assert.equal((await bid("size=300x250&type=banner&geo=UA")).statusCode, 200);
+  test("country: from the site's header next to the edge secret, else unknown", async () => {
+    await createdId({ name: "UA only", geo: ["UA"], maxCpm: 2.6 });
+    await createdId({ name: "Anywhere", maxCpm: 1 });
+    /** The name of the served line item for this country header and secret. */
+    const servedFor = async (country: string | undefined, secret: string | undefined) => {
+      const res = await app.inject({
+        method: "GET",
+        url: "/api/bid?size=300x250&type=banner",
+        headers: {
+          ...(secret === undefined ? {} : { [EDGE_SECRET_HEADER]: secret }),
+          ...(country === undefined ? {} : { [VISITOR_COUNTRY_HEADER]: country }),
+        },
+      });
+      assert.equal(res.statusCode, 200, `country ${country}, secret ${secret}`);
+      const won = await app.prisma.lineItem.findUnique({ where: { id: res.json().lineItemId } });
+      return won?.name;
+    };
+    assert.equal(await servedFor("UA", EDGE_SECRET), "UA only", "trusted UA: the UA ad");
+    assert.equal(await servedFor("ua", EDGE_SECRET), "UA only", "lower case");
+    assert.equal(await servedFor("UA", PREVIOUS_EDGE_SECRET), "UA only", "previous secret");
+    assert.equal(await servedFor("DE", EDGE_SECRET), "Anywhere", "trusted DE: not the UA ad");
+    assert.equal(await servedFor("UA", "guess"), "Anywhere", "wrong secret: unknown");
+    assert.equal(await servedFor("UA", undefined), "Anywhere", "no secret: unknown");
+    assert.equal(await servedFor("UKR", EDGE_SECRET), "Anywhere", "not two letters: unknown");
+    assert.equal(await servedFor(undefined, EDGE_SECRET), "Anywhere", "no header: unknown");
+  });
+
+  test("country: a geo in the query is refused, whatever its value", async () => {
+    await createLineItem({});
+    for (const geo of ["UA", "us", "", "USA"]) {
+      const res = await bid(`size=300x250&type=banner&geo=${geo}`);
+      assert.equal(res.statusCode, 400, `geo=${geo}`);
+      assert.equal(res.json().error, "geo is set by the server", `geo=${geo}`);
+    }
   });
 
   test("floor: compared with the bid price (maxCpm, else minCpm, else 0)", async () => {
@@ -176,14 +214,6 @@ describe("own ad server: GET /api/bid", () => {
       assert.equal(res.statusCode, 400, `type=${type}`);
       assert.deepEqual(Object.keys(res.json()).sort(), ["error", "statusCode"], `type=${type}`);
     }
-  });
-
-  test("geo: a code that is not two letters is a 400; lower case still matches", async () => {
-    await createLineItem({ geo: ["US"] });
-    for (const geo of ["USA", "U1", "U", "1"]) {
-      assert.equal((await bid(`size=300x250&type=banner&geo=${geo}`)).statusCode, 400, geo);
-    }
-    assert.equal((await bid("size=300x250&type=banner&geo=us")).statusCode, 200);
   });
 
   test("a 200 sends every bid field (the response schema drops none)", async () => {

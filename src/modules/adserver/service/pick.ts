@@ -41,7 +41,7 @@ export async function pickLineItem(
   return pipeline.pick(candidates, {
     adType,
     size: query.size,
-    geo: query.geo?.toUpperCase(),
+    country: query.country,
     floorCpm: query.floorCpm,
     uid: query.uid ?? "anon",
   });

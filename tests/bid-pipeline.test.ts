@@ -14,7 +14,7 @@ import {
   createBidPipeline,
 } from "../src/modules/adserver/pipeline/pipeline.js";
 
-const CTX: BidContext = { adType: "banner", size: "300x250", uid: "u1" };
+const CTX: BidContext = { adType: "banner", size: "300x250", country: "unknown", uid: "u1" };
 
 type Item = { id: string };
 const items: Item[] = [{ id: "a" }, { id: "b" }, { id: "c" }];
@@ -114,28 +114,23 @@ describe("the bid filters", () => {
     assert.equal(sizeFilter.accepts({ sizes: ["728x90"] }, CTX), false, "not listed");
   });
 
-  test("geo: no country keeps every item", () => {
-    for (const geo of [undefined, ""]) {
-      const ctx = { ...CTX, geo };
-      assert.equal(geoFilter.accepts({ geo: ["UA"] }, ctx), true, `targeted, geo ${geo}`);
-      assert.equal(geoFilter.accepts({ geo: [] }, ctx), true, `empty, geo ${geo}`);
-      assert.equal(geoFilter.accepts({}, ctx), true, `unset, geo ${geo}`);
-      assert.equal(geoFilter.accepts({ geo: null }, ctx), true, `null, geo ${geo}`);
-    }
+  test("geo: an unknown country gets the untargeted items only", () => {
+    const unknown = { ...CTX, country: "unknown" };
+    assert.equal(geoFilter.accepts({ geo: ["UA"] }, unknown), false, "targeted");
+    assert.equal(geoFilter.accepts({ geo: [] }, unknown), true, "empty");
+    assert.equal(geoFilter.accepts({}, unknown), true, "unset");
+    assert.equal(geoFilter.accepts({ geo: null }, unknown), true, "null");
   });
 
   test("geo: a country keeps the items for it and the untargeted ones", () => {
-    const ua = { ...CTX, geo: "UA" };
-    const us = { ...CTX, geo: "US" };
+    const ua = { ...CTX, country: "UA" };
+    const us = { ...CTX, country: "US" };
     assert.equal(geoFilter.accepts({ geo: ["UA"] }, ua), true, "UA for UA");
+    assert.equal(geoFilter.accepts({ geo: ["DE", "UA"] }, ua), true, "UA among others");
     assert.equal(geoFilter.accepts({ geo: ["UA"] }, us), false, "UA for US");
     assert.equal(geoFilter.accepts({ geo: [] }, us), true, "untargeted for US");
     assert.equal(geoFilter.accepts({}, us), true, "unset for US");
     assert.equal(geoFilter.accepts({ geo: null }, us), true, "null for US");
-  });
-
-  test("geo: the match is case-sensitive, callers pass an upper-case code", () => {
-    assert.equal(geoFilter.accepts({ geo: ["UA"] }, { ...CTX, geo: "ua" }), false, "lower case");
   });
 
   test("floor: no floor keeps every item", () => {
@@ -204,7 +199,7 @@ describe("bidPipeline", () => {
       candidate("ok"),
       candidate("after"),
     ];
-    const winner = await pipeline.pick(list, { ...CTX, geo: "UA", floorCpm: 1.5 });
+    const winner = await pipeline.pick(list, { ...CTX, country: "UA", floorCpm: 1.5 });
     assert.equal(winner?.id, "ok", "the first item that passes everything");
     assert.deepEqual(counts, ["ok"], "no cap read for refused items or after the winner");
   });
