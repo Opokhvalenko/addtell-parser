@@ -11,9 +11,9 @@ import type { StatRow } from "./types.js";
  * Part of every Redis key. Bump it by hand when the shape or the aggregation of the stats rows
  * or of the summary changes, so a value of the old shape is never read as a new one.
  */
-export const REDIS_VALUE_VERSION = "v1";
+export const REDIS_VALUE_VERSION = "v2";
 
-/** `adtell:<NODE_ENV>:v1:<store>:<kind>`: a local run and prod, or two stores, never share a value. */
+/** `adtell:<NODE_ENV>:<version>:<store>:<kind>`: a local run and prod, or two stores, never share a value. */
 export function redisNamespace(nodeEnv: string, storeName: string, kind: "stats" | "summary") {
   return `adtell:${nodeEnv}:${REDIS_VALUE_VERSION}:${storeName}:${kind}`;
 }
