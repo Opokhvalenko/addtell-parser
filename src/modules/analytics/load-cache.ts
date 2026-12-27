@@ -1,7 +1,7 @@
 /**
  * A small in-memory cache of loads by key: the analytics reads (each Tinybird read counts
  * against a daily limit), the health check (a public route, one database ping per cache
- * time) and parsed articles (parsing blocks the server). Per process, emptied by a restart.
+ * time) and parsed articles (a parse takes seconds of CPU). Per process, emptied by a restart.
  */
 
 /** Longest time callers share one load in flight; after it a hung load no longer blocks the key. */

@@ -3,6 +3,7 @@ import { articleRateLimit } from "../../plugins/rate-limit.plugin.js";
 import { described, errorResponses } from "../../utils/api-docs.js";
 import { UnsafeUrlError, UpstreamError } from "../../utils/safe-fetch.js";
 import { createArticleCache } from "./articleCache.js";
+import { closeArticlePool, warmArticlePool } from "./articlePool.js";
 import { type ParsedArticle, parseArticleByUrl } from "./articleService.js";
 import { findServedItem, findServedItemByUrl, type ServedItem } from "./feedService.js";
 import { type ArticleParams, ArticleParamsSchema, ArticleQuerySchema } from "./schemas.js";
@@ -23,10 +24,15 @@ const ARTICLE = described(
 const routes: FastifyPluginAsync = async (app) => {
   app.log.info("Registering article routes");
   const allowedFeeds = allowedFeedUrls(app.config);
-  // Parses running now on this server: each may take 8 s and 2 MB, and the per-client limit
-  // does not bound the total
+  // Article loads in progress on this server (fetching, waiting for the worker or parsing): each
+  // may take seconds and megabytes, and the per-client limit does not bound the total
   let inFlight = 0;
   const articles = createArticleCache(app.config.ARTICLE_CACHE_MS);
+  // Before the server waits for its requests: a running parse ends with 502 instead of holding
+  // the shutdown (`onClose` runs after that wait)
+  app.addHook("preClose", () => closeArticlePool(app));
+  // Only a listening server: `inject` in tests does not start a worker for every app
+  app.addHook("onListen", () => warmArticlePool(app));
 
   async function parseCounted(link: string): Promise<ParsedArticle> {
     if (inFlight >= app.config.ARTICLE_MAX_IN_FLIGHT) throw app.httpErrors.serviceUnavailable(BUSY);
