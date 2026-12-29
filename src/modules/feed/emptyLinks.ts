@@ -1,5 +1,5 @@
-import { type Element, isTag, isText, type ParentNode } from "domhandler";
-import { descendantElements } from "../../utils/html-limits.js";
+import { type Element, isTag, isText } from "domhandler";
+import type { Fate } from "./articleFates.js";
 
 /**
  * Whether `el` shows something once its descendants are known: an image with a `src`, or a
@@ -14,20 +14,20 @@ function showsSomething(el: Element, showing: ReadonlySet<Element>): boolean {
 }
 
 /**
- * The links of a sanitized tree that have nothing to read or see (AFE-R94): no text and no
- * image left, as a GitHub heading anchor whose only child was a dropped `<svg>`. A `title` does
- * not count, since the link is still an invisible Tab stop. One pass in reverse document order,
- * so every element is checked after all its descendants. The tree is not changed.
+ * Changes the fate of the links (AFE-R94) and list items (ABE-R63) that will have nothing to
+ * read or see: no text and no image left, as a GitHub heading anchor whose only child is a
+ * dropped `<svg>`. A `title` does not count, since the link is still an invisible Tab stop. A
+ * link is unwrapped, not removed: a space or `<br>` inside it stays between the words.
+ * `elements` are in document order and already cleaned; they are read in reverse, so every
+ * element is checked after all its descendants.
  */
-export function findEmptyLinks(root: ParentNode): Set<Element> {
+export function removeEmptyElements(elements: readonly Element[], fates: Map<Element, Fate>): void {
   const showing = new Set<Element>();
-  const empty = new Set<Element>();
-  const elements = descendantElements(root);
   for (let index = elements.length - 1; index >= 0; index -= 1) {
     const el = elements[index];
-    if (el === undefined) continue;
+    if (el === undefined || fates.get(el) === "drop") continue;
     if (showsSomething(el, showing)) showing.add(el);
-    else if (el.name === "a") empty.add(el);
+    else if (el.name === "a") fates.set(el, "unwrap");
+    else if (el.name === "li") fates.set(el, "drop");
   }
-  return empty;
 }

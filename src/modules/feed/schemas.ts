@@ -4,6 +4,8 @@ import { Type } from "@sinclair/typebox";
 export const FeedQuerySchema = Type.Object(
   {
     url: Type.Optional(Type.String({ format: "uri" })),
+    // Fetch the feed now, at most once a minute per feed; any other value is a 400
+    force: Type.Optional(Type.Literal("1")),
   },
   { additionalProperties: false },
 );
@@ -32,6 +34,8 @@ export const FeedResponseSchema = Type.Object(
   {
     url: Type.String({ format: "uri" }),
     title: Type.Optional(Type.String()),
+    // When the feed was last collected; absent until its first sync has finished
+    updatedAt: Type.Optional(Type.String({ format: "date-time" })),
     items: Type.Array(FeedItemSchema),
   },
   { additionalProperties: false },

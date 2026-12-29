@@ -5,7 +5,6 @@ import Fastify, { type FastifyInstance } from "fastify";
 import fp from "fastify-plugin";
 import { createFeedRefresher, type FeedRefresher } from "../src/modules/feed/feedRefresh.js";
 import {
-  type FeedParser,
   NEVER_SYNCED,
   type ParsedFeed,
   readStoredFeed,
@@ -14,6 +13,7 @@ import {
 import { allowedFeedUrls } from "../src/modules/feed/sources.js";
 import schedulePlugin from "../src/plugins/schedule.plugin.js";
 import { UpstreamError } from "../src/utils/safe-fetch.js";
+import { fakeParser, gate, HANG_GUARD, items, recent, withAppRefresher } from "./feed-helpers.js";
 import {
   closeTestApp,
   createTestApp,
@@ -23,59 +23,14 @@ import {
   MINUTE_MS,
 } from "./setup.js";
 
-/** Runs `fn` with `refresher` in place of the app's own; restored afterwards. */
-async function withAppRefresher<T>(refresher: FeedRefresher, fn: () => Promise<T>): Promise<T> {
-  const real = { ...app.feedRefresher };
-  Object.assign(app.feedRefresher, refresher);
-  try {
-    return await fn();
-  } finally {
-    Object.assign(app.feedRefresher, real);
-  }
-}
-
-/** Upper bound for tests that would hang forever if a wait regressed. */
-const HANG_GUARD = { timeout: 5_000 };
 /** How long the idle() test waits before checking that idle() is still pending. */
 const SETTLE_MS = 50;
 
 const MONGO_MAX_DOCUMENT_BYTES = 16 * 1024 * 1024;
 
-/** A promise the test resolves itself, to hold a fake fetch open. */
-function gate() {
-  let release: () => void = () => {};
-  const opened = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  return { opened, release };
-}
-
-/** A parser that never touches the network and counts its calls per URL. */
-function fakeParser(feeds: (url: string) => ParsedFeed | Promise<ParsedFeed>) {
-  const calls = new Map<string, number>();
-  const parse: FeedParser = async (_app, url) => {
-    calls.set(url, (calls.get(url) ?? 0) + 1);
-    return feeds(url);
-  };
-  return { parse, calls };
-}
-
 /** A failure `withRetry` does not retry (4xx), so failing tests stay fast. */
 function notFound(): Error {
   return Object.assign(new Error("upstream 404"), { statusCode: 404 });
-}
-
-/** An hour ago: well inside `FEEDS_MAX_AGE_DAYS`, so the item is served and kept. */
-function recent(): Date {
-  return new Date(Date.now() - HOUR_MS);
-}
-
-function items(prefix: string, count: number, from: Date) {
-  return Array.from({ length: count }, (_, n) => ({
-    link: `https://example.com/${prefix}/${n}`,
-    title: `${prefix} ${n}`,
-    pubDate: new Date(from.getTime() + n * MINUTE_MS).toUTCString(),
-  }));
 }
 
 let app: FastifyInstance;
@@ -285,7 +240,7 @@ describe("Feed refresh", () => {
     const tooOld = new Date(Date.now() - (app.config.FEEDS_MAX_AGE_DAYS + 1) * DAY_MS);
     const { parse } = fakeParser(() => ({ items: items("stale", 2, tooOld) }));
 
-    const response = await withAppRefresher(createFeedRefresher(app, { parse }), () =>
+    const response = await withAppRefresher(app, createFeedRefresher(app, { parse }), () =>
       app.inject({ method: "GET", url: "/api/feed" }),
     );
 
@@ -376,7 +331,7 @@ describe("Feed refresh", () => {
         },
       };
       const sync = refresher.syncOnce(url); // the boot-time run, already fetching
-      const response = await withAppRefresher(watched, async () => {
+      const response = await withAppRefresher(app, watched, async () => {
         const pending = app.inject({ method: "GET", url: "/api/feed" });
         // A request that does not join answers at once (empty): then release anyway and fail below
         await Promise.race([joined.opened, pending]);
@@ -413,7 +368,7 @@ describe("Feed refresh", () => {
       },
     };
     const sync = refresher.syncOnce(url);
-    const response = await withAppRefresher(watched, async () => {
+    const response = await withAppRefresher(app, watched, async () => {
       const pending = app.inject({ method: "GET", url: "/api/feed" });
       await Promise.race([asked.opened, pending]);
       release();
@@ -457,14 +412,18 @@ describe("Feed refresh", () => {
       // An upstream failure the retry does not repeat (4xx), so the test stays fast
       Promise.reject(Object.assign(new UpstreamError("upstream down"), { statusCode: 404 })),
     );
-    const failed = await withAppRefresher(createFeedRefresher(app, { parse: down.parse }), () =>
-      app.inject({ method: "GET", url: "/api/feed" }),
+    const failed = await withAppRefresher(
+      app,
+      createFeedRefresher(app, { parse: down.parse }),
+      () => app.inject({ method: "GET", url: "/api/feed" }),
     );
     assert.equal(failed.statusCode, 502); // not an empty 200 that looks like a real feed
 
     const up = fakeParser(() => ({ items: items("retry", 1, recent()) }));
-    const recovered = await withAppRefresher(createFeedRefresher(app, { parse: up.parse }), () =>
-      app.inject({ method: "GET", url: "/api/feed" }),
+    const recovered = await withAppRefresher(
+      app,
+      createFeedRefresher(app, { parse: up.parse }),
+      () => app.inject({ method: "GET", url: "/api/feed" }),
     );
     assert.equal(recovered.statusCode, 200);
     const body = recovered.json() as { items: Array<{ title: string }> };
@@ -599,6 +558,7 @@ describe("Feed schedule", () => {
               return new Promise(() => {}); // a source that never answers
             },
             syncOnce: async () => {},
+            forceSync: async () => {},
             isSyncing: () => false,
             refreshIfStale: () => false,
             idle: async () => {},

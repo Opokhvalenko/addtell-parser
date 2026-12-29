@@ -1,12 +1,5 @@
 import { type Cheerio, type CheerioAPI, load } from "cheerio";
-import {
-  type AnyNode,
-  type ChildNode,
-  type Element,
-  hasChildren,
-  isTag,
-  type ParentNode,
-} from "domhandler";
+import { type AnyNode, type Element, hasChildren, isTag, type ParentNode, Text } from "domhandler";
 import { escapeHtml } from "../../utils/escape-html.js";
 import {
   descendantElements,
@@ -15,8 +8,19 @@ import {
   setChildren,
   topLevelElements,
 } from "../../utils/html-limits.js";
-import { findEmptyLinks } from "./emptyLinks.js";
-import { counted, MAX_ARTICLE_URL_CHARS, type UrlBudget, UrlBudgetError } from "./urlBudget.js";
+import { prepareBlocks, rebuildWithBreaks, standsApart, textWithBreaks } from "./articleBlocks.js";
+import { boilerplateIn } from "./articleBoilerplate.js";
+import {
+  type Absolutize,
+  absolutizeUrl,
+  CANONICAL_URL,
+  type Fate,
+  fateOf,
+  isDropped,
+} from "./articleFates.js";
+import { separateLinks } from "./articleLinks.js";
+import { removeEmptyElements } from "./emptyLinks.js";
+import { MAX_ARTICLE_URL_CHARS, UrlBudgetError } from "./urlBudget.js";
 
 // Main-container text shorter than this falls back to the page's paragraphs
 const MIN_CONTENT_LENGTH = 200;
@@ -24,40 +28,37 @@ const MIN_CONTENT_LENGTH = 200;
 const CLONE_ROOT_ID = "__root__";
 const CLONE_ROOT = `#${CLONE_ROOT_ID}`;
 
-/**
- * Never part of an article: code, styles, embeds, and `<template>`, which a browser never
- * renders and whose content the old selector walk left unsanitized (ABE-R46).
- */
-const DROPPED_TAGS = new Set(["script", "style", "noscript", "iframe", "svg", "template"]);
 // The fallback picks the longest of these when no MAIN_CONTAINER_SELECTORS match
 const FALLBACK_CONTAINER_TAGS = new Set(["article", "div"]);
 
-function isDropped(element: Element): boolean {
-  return DROPPED_TAGS.has(element.name.toLowerCase());
+/**
+ * Detaches the elements below `root` that pass `matches`, rebuilding each affected child list
+ * once. (cheerio's `remove()` on a list searches and splices the parent's children per element:
+ * quadratic for 49 000 sibling `<script>`, 6.6 s.) A removed block leaves a space, so
+ * that the words on both sides of it stay apart.
+ */
+function removeElements(root: AnyNode, matches: (element: Element) => boolean): void {
+  const removed = new Set(topLevelElements(root, matches));
+  const parents = new Set<ParentNode>();
+  for (const el of removed) if (el.parent) parents.add(el.parent);
+  for (const parent of parents) {
+    setChildren(
+      parent,
+      parent.children.flatMap((child) => {
+        if (!isTag(child) || !removed.has(child)) return [child];
+        return standsApart(child) ? [new Text(" ")] : [];
+      }),
+    );
+  }
+  for (const el of removed) {
+    el.parent = null;
+    el.prev = null;
+    el.next = null;
+  }
 }
 
-/**
- * Detaches every dropped element below the nodes of `sel`, rebuilding each affected child list
- * once. (cheerio's `remove()` on a list searches and splices the parent's children per element:
- * quadratic for 49 000 sibling `<script>`, 6.6 s.)
- */
 function removeDropped(sel: Cheerio<AnyNode>): void {
-  for (const root of sel.toArray()) {
-    const dropped = new Set(topLevelElements(root, isDropped));
-    const parents = new Set<ParentNode>();
-    for (const el of dropped) if (el.parent) parents.add(el.parent);
-    for (const parent of parents) {
-      setChildren(
-        parent,
-        parent.children.filter((child) => !(isTag(child) && dropped.has(child))),
-      );
-    }
-    for (const el of dropped) {
-      el.parent = null;
-      el.prev = null;
-      el.next = null;
-    }
-  }
+  for (const root of sel.toArray()) removeElements(root, isDropped);
 }
 
 /** The line the caller logs when a page is refused, without the page URL it adds. */
@@ -113,95 +114,19 @@ function firstNonEmpty(...vals: Array<string | undefined | null>): string | unde
 
 function textFromSelection(sel: Cheerio<AnyNode>): string {
   removeDropped(sel);
-  return sel.text().replace(/\s+/g, " ").trim();
+  return sel.toArray().map(textWithBreaks).join(" ");
 }
 
 function textFromDoc($: CheerioAPI): string {
   removeDropped($.root());
-  return $("body").text().replace(/\s+/g, " ").trim();
+  return $("body").toArray().map(textWithBreaks).join(" ");
 }
-
-/** Which URLs an output keeps (ABE-R49): the allowed schemes, and whether an in-page `#fragment` is. */
-type UrlRule = { schemes: ReadonlySet<string>; fragment: boolean };
-
-const WEB_SCHEMES: ReadonlySet<string> = new Set(["http:", "https:"]);
-/** `<a href>`: any other scheme removes the href. */
-const LINK_URL: UrlRule = { schemes: new Set([...WEB_SCHEMES, "mailto:", "tel:"]), fragment: true };
-/** `<img src>`: any other scheme drops the image; `#x` is kept as before. */
-const IMAGE_URL: UrlRule = { schemes: WEB_SCHEMES, fragment: true };
-/** `canonicalUrl`: an absolute web URL or nothing. */
-const CANONICAL_URL: UrlRule = { schemes: WEB_SCHEMES, fragment: false };
-/** Schemes returned as written (not normalized by `URL`), as before: the pinned output has them. */
-const VERBATIM_SCHEMES = /^(mailto:|tel:)/i;
-
-/**
- * `value` resolved against `base`, or undefined when it is empty, broken or not allowed by
- * `rule`. The scheme is read from the parsed URL, which has already dropped the spaces, tabs
- * and control characters that hide one (` java\tscript:`).
- */
-function absolutizeUrl(
-  base: URL,
-  value: string | null | undefined,
-  rule: UrlRule,
-): string | undefined {
-  // " " resolved to the page itself
-  if (!value?.trim()) return undefined;
-  if (value.startsWith("#")) return rule.fragment ? value : undefined;
-  try {
-    const url = new URL(value, base);
-    if (!rule.schemes.has(url.protocol)) return undefined;
-    return VERBATIM_SCHEMES.test(value) ? value : url.toString();
-  } catch {
-    return undefined;
-  }
-}
-
-const ALLOWED_TAGS = new Set([
-  "article",
-  "section",
-  "header",
-  "footer",
-  "main",
-  "h1",
-  "h2",
-  "h3",
-  "h4",
-  "h5",
-  "h6",
-  "p",
-  "br",
-  "hr",
-  "ul",
-  "ol",
-  "li",
-  "strong",
-  "b",
-  "em",
-  "i",
-  "code",
-  "pre",
-  "blockquote",
-  "figure",
-  "figcaption",
-  "img",
-  "a",
-]);
-
-const ALLOWED_ATTR: Record<string, Set<string>> = {
-  a: new Set(["href", "title"]),
-  img: new Set(["src", "alt", "title", "width", "height"]),
-  code: new Set(["class"]),
-  pre: new Set(["class"]),
-};
 
 /**
  * The longest `<base href>` used. Every relative link gets the base in full, so a 100 KB base
  * and 400 links made 40 MB of article HTML; real bases are a few hundred characters.
  */
 export const MAX_BASE_HREF_CHARS = 2048;
-
-/** Where an element's URLs resolve, and the article's URL budget. */
-type Absolutize = UrlBudget & { readonly base: URL; readonly hrefBase: URL };
 
 /**
  * `<base href>` of the clone, read once. A broken one counts as missing, as the page URL, and so
@@ -218,113 +143,22 @@ function linkBase($: CheerioAPI, base: URL): URL {
   }
 }
 
-/** What the sanitizer does with an element: remove it with its content, keep only its content, or keep it. */
-type Fate = "drop" | "unwrap" | "keep";
-
 /**
- * Cleans an element in place and returns its fate. Attributes are cleaned only on kept
- * elements; an image whose source cannot be resolved or is not http(s) is dropped, and a link
- * whose scheme is not allowed loses its href (ABE-R49). A link with an href gets
- * `target` and `rel` after the loop, so a `target` or `rel` of its own listed after `href` no
- * longer removes them (main lost `target="_blank"` on `<a href target>`).
- */
-function fateOf($: CheerioAPI, el: Element, ctx: Absolutize): Fate {
-  const name = el.name.toLowerCase();
-  if (isDropped(el)) return "drop";
-  if (!ALLOWED_TAGS.has(name)) return "unwrap";
-
-  let fate: Fate = "keep";
-  let opensOutside = false;
-  const allowed = ALLOWED_ATTR[name] ?? new Set<string>();
-  const attrs: Record<string, string> = el.attribs ?? {};
-  for (const attrName of Object.keys(attrs)) {
-    const low = attrName.toLowerCase();
-
-    if (low.startsWith("on")) {
-      $(el).removeAttr(attrName);
-      continue;
-    }
-    if (!allowed.has(low)) {
-      $(el).removeAttr(attrName);
-      continue;
-    }
-
-    if (name === "a" && low === "href") {
-      const abs = absolutizeUrl(ctx.hrefBase, attrs[attrName], LINK_URL);
-      if (!abs) {
-        $(el).removeAttr(attrName);
-      } else {
-        $(el).attr("href", counted(ctx, abs));
-        opensOutside = true;
-      }
-    }
-
-    if (name === "img" && low === "src") {
-      const abs = absolutizeUrl(ctx.base, attrs[attrName], IMAGE_URL);
-      if (!abs) fate = "drop";
-      else $(el).attr("src", counted(ctx, abs));
-    }
-  }
-  if (opensOutside) $(el).attr({ target: "_blank", rel: "noopener noreferrer nofollow" });
-  return fate;
-}
-
-/**
- * The children `parent` ends up with: dropped elements left out, unwrapped ones replaced by
- * their own children, recursively. Reads the parsed children, so the order the lists are
- * rebuilt in does not matter; each node is visited by its nearest kept ancestor only.
- */
-function keptChildren(parent: ParentNode, fates: ReadonlyMap<Element, Fate>): ChildNode[] {
-  const out: ChildNode[] = [];
-  const stack: ChildNode[] = [...parent.children].reverse();
-  for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
-    const fate = isTag(node) ? fates.get(node) : undefined;
-    if (fate === "drop") continue;
-    if (fate === "unwrap" && hasChildren(node)) {
-      for (let index = node.children.length - 1; index >= 0; index -= 1) {
-        const child = node.children[index];
-        if (child !== undefined) stack.push(child);
-      }
-      continue;
-    }
-    if (fate !== "unwrap") out.push(node);
-  }
-  return out;
-}
-
-/**
- * Unwraps the links left with nothing to read or see (AFE-R94), rebuilding the child lists once
- * more. Unwrapped, not removed: a space or `<br>` inside such a link stays between the words.
- */
-function unwrapEmptyLinks(container: ParentNode): void {
-  const empty = findEmptyLinks(container);
-  if (empty.size === 0) return;
-  const fates = new Map<Element, Fate>();
-  for (const link of empty) fates.set(link, "unwrap");
-  const parents: ParentNode[] = [container];
-  for (const el of descendantElements(container)) if (!empty.has(el)) parents.push(el);
-  for (const parent of parents) setChildren(parent, keptChildren(parent, fates));
-}
-
-/**
- * Sanitizes the content of `$container` in place. Two linear passes: decide every element's
- * fate, then rebuild the child lists once. (Unwrapping with cheerio's `replaceWith` moved
- * children one at a time: quadratic for an element with 100 000 children.) Links left empty
- * by it are unwrapped last, since a link's fate is decided before its children are cleaned.
+ * Sanitizes the content of `$container` in place, in linear passes: settle the tables and
+ * paragraphs, decide every element's fate, then rebuild the child lists once. (Unwrapping with cheerio's `replaceWith` moved
+ * children one at a time: quadratic for an element with 100 000 children.) Links and list items
+ * left empty are found from the fates, so the breaks are placed with them already gone.
  */
 function sanitizeAndAbsolutize($: CheerioAPI, $container: Cheerio<AnyNode>, base: URL) {
   const container = $container.get(0);
   if (container === undefined || !hasChildren(container)) return;
   const ctx: Absolutize = { base, hrefBase: linkBase($, base), urlChars: 0 };
+  const elements = descendantElements(container);
+  const layout = prepareBlocks(elements);
   const fates = new Map<Element, Fate>();
-  const parents: ParentNode[] = [container];
-  for (const el of descendantElements(container)) {
-    const fate = fateOf($, el, ctx);
-    fates.set(el, fate);
-    if (fate === "keep") parents.push(el);
-  }
-  for (const parent of parents) setChildren(parent, keptChildren(parent, fates));
-  unwrapEmptyLinks(container);
+  for (const el of elements) fates.set(el, layout.has(el) ? "unwrap" : fateOf($, el, ctx));
+  removeEmptyElements(elements, fates);
+  rebuildWithBreaks(container, fates);
 }
 
 /**
@@ -379,6 +213,16 @@ function pickMainContainer($: CheerioAPI): Cheerio<AnyNode> | null {
   return best;
 }
 
+/**
+ * The HTML the clone is made from. A table, or a part of one, goes with its own tag: without it
+ * the parser drops the rows and glues the cells.
+ */
+function containerHtml($: CheerioAPI, main: Cheerio<AnyNode>): string {
+  if (main.is("table")) return $.html(main);
+  if (main.is("thead, tbody, tfoot, tr")) return `<table>${$.html(main)}</table>`;
+  return main.html() ?? "";
+}
+
 type ArticleMeta = Omit<ParsedArticle, "url" | "html" | "content">;
 
 /** The story's metadata from the page's `<meta>` tags and markup; empty values are left out. */
@@ -429,7 +273,7 @@ function readContent($: CheerioAPI, baseUrl: URL): { html: string; content: stri
 
   if (main && main.length > 0) {
     // A reparse can nest deeper than its source (and `<template>` content is reparsed too)
-    const clone = sanitizedClone(main.html() ?? "", baseUrl);
+    const clone = sanitizedClone(containerHtml($, main), baseUrl);
     html = clone(CLONE_ROOT).html() ?? "";
     content = textFromSelection(clone(CLONE_ROOT));
   }
@@ -441,7 +285,7 @@ function readContent($: CheerioAPI, baseUrl: URL): { html: string; content: stri
     const root = $.root().get(0);
     const paragraphs = root === undefined ? [] : topLevelElements(root, (e) => e.name === "p");
     for (const p of paragraphs) {
-      const t = $(p).text().replace(/\s+/g, " ").trim();
+      const t = textWithBreaks(p);
       // Text, not markup: escaped tags in a paragraph stay text (ABE-R50)
       if (t) tmp += `<p>${escapeHtml(t)}</p>`;
     }
@@ -470,6 +314,12 @@ export function extractArticle(pageHtml: string, pageUrl: string): ExtractResult
   try {
     const $ = loadPage(pageHtml);
     const meta = readMeta($, baseUrl);
+    // Before the container is chosen, so the paragraph fallback does not bring it back
+    const root = $.root()[0];
+    if (root !== undefined) {
+      removeElements(root, boilerplateIn(root));
+      separateLinks(root);
+    }
     const { html, content } = readContent($, baseUrl);
     return { ok: true, article: { url: baseUrl.toString(), html, content, ...meta } };
   } catch (error) {

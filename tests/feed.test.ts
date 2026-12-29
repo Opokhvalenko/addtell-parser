@@ -274,48 +274,6 @@ describe("Feed module", () => {
     assert.equal(seen[0]?.getTime(), staleSince.getTime());
   });
 
-  test("GET /api/feed?force=1 no longer refreshes: the stored feed is served", async () => {
-    const url = app.config.DEFAULT_FEED_URL;
-    assert.ok(url);
-    const feed = await app.prisma.feed.create({ data: { url } });
-    await app.prisma.feedItem.create({
-      data: { feedId: feed.id, link: "https://example.com/a", title: "Stored story" },
-    });
-    // Every way to refresh is watched; the stale check keeps its real answer (fresh feed: false)
-    const refresher = app.feedRefresher;
-    const real = { ...refresher };
-    const started: string[] = [];
-    const staleAnswers: boolean[] = [];
-    refresher.refreshAll = async () => {
-      started.push("refreshAll");
-      return [];
-    };
-    refresher.syncOnce = async (target) => {
-      started.push(`syncOnce ${target}`);
-    };
-    refresher.refreshIfStale = (updatedAt) => {
-      const answer = real.refreshIfStale(updatedAt);
-      staleAnswers.push(answer);
-      return answer;
-    };
-    try {
-      // Unknown query keys are dropped app-wide (`removeAdditional: "all"`), so this is plain GET
-      const response = await app.inject({ method: "GET", url: "/api/feed?force=1" });
-      assert.equal(response.statusCode, 200);
-      const items = (response.json() as { items: Array<{ title: string }> }).items;
-      assert.deepEqual(
-        items.map((i) => i.title),
-        ["Stored story"],
-      );
-    } finally {
-      Object.assign(refresher, real);
-    }
-    assert.deepEqual(started, []);
-    assert.deepEqual(staleAnswers, [false]);
-    const after = await app.prisma.feed.findUniqueOrThrow({ where: { url } });
-    assert.equal(after.updatedAt.getTime(), feed.updatedAt.getTime());
-  });
-
   test("GET /api/feed rejects a malformed URL", async () => {
     const response = await app.inject({ method: "GET", url: "/api/feed?url=invalid-url" });
     assert.equal(response.statusCode, 400);

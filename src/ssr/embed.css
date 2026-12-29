@@ -32,6 +32,8 @@
   --app-surface: #ffffff;
   --app-surface-2: #eef0f4;
   --app-border: #e4e6eb;
+  /* Form fields: ≥ 3:1 on the surface */
+  --app-control-border: #7f8592;
   --app-fg: #0f1117;
   --app-muted: #5b6170;
   --app-accent: #6d4aff;
@@ -51,6 +53,7 @@
   --app-surface: #12151c;
   --app-surface-2: #1a1e28;
   --app-border: #232836;
+  --app-control-border: #656d7e;
   --app-fg: #e8eaf0;
   --app-muted: #9aa1af;
   --app-accent: #9b87ff;
@@ -76,6 +79,7 @@
   --color-surface: var(--app-surface);
   --color-surface-2: var(--app-surface-2);
   --color-border: var(--app-border);
+  --color-control: var(--app-control-border);
   --color-fg: var(--app-fg);
   --color-muted: var(--app-muted);
   --color-accent: var(--app-accent);
@@ -140,7 +144,7 @@
   }
   .field {
     @apply block w-full h-10 rounded-control px-3 text-sm
-           bg-surface text-fg placeholder:text-muted border border-border shadow-none
+           bg-surface text-fg placeholder:text-muted border border-control shadow-none
            focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent
            disabled:opacity-50 disabled:cursor-not-allowed;
   }

@@ -3,6 +3,7 @@ import type { FastifyInstance } from "fastify";
 import { normalizeError } from "../../utils/errors.js";
 import { getPrisma } from "../../utils/prisma.js";
 import { withRetry } from "../../utils/retry.js";
+import { UpstreamError } from "../../utils/safe-fetch.js";
 import { parseFeed } from "./feedParser.js";
 import { storyImageOf } from "./storyImage.js";
 
@@ -299,10 +300,16 @@ export async function syncFeed(
   app.log.info({ url, parsed: items.length, failed, expired, pruned }, "feed: synced");
 }
 
+/** Whether the feed was ever collected in full: a row is written before its items. */
+export function isSynced(feed: StoredFeed): boolean {
+  return feed.updatedAt.getTime() !== NEVER_SYNCED.getTime();
+}
+
 /**
  * The stored feed, or, the first time a feed is asked for, fetched and stored now (through the
  * refresher, so parallel first reads and the boot-time cron run share one fetch).
- * Later refreshes run in the background (see feedRefresh.ts), never inside a request.
+ * Later refreshes run in the background (see feedRefresh.ts); only `forceFeed` collects a feed
+ * that is already stored inside a request.
  */
 export async function getOrParseFeed(app: FastifyInstance, url: string): Promise<StoredFeed> {
   const stored = await readStoredFeed(app, url);
@@ -310,7 +317,7 @@ export async function getOrParseFeed(app: FastifyInstance, url: string): Promise
   // written before its items, so a read during the very first sync (the boot-time run after
   // Render wakes up) waits for that sync, and a row whose first sync failed counts as missing.
   // Items are written newest first, so a partly written feed already shows the newest ones
-  const synced = stored !== null && stored.updatedAt.getTime() !== NEVER_SYNCED.getTime();
+  const synced = stored !== null && isSynced(stored);
   if (stored && (stored.items.length > 0 || (synced && !app.feedRefresher.isSyncing(url)))) {
     return stored;
   }
@@ -326,4 +333,24 @@ export async function getOrParseFeed(app: FastifyInstance, url: string): Promise
   }
   const fresh = await readStoredFeed(app, url);
   return fresh ?? { title: null, updatedAt: new Date(), items: [] };
+}
+
+/**
+ * The feed after a forced sync, at most one a minute (see `FeedRefresher.forceSync`). When the
+ * source fails, or failed less than a minute ago, the stored items are served, as a plain read
+ * does; with nothing stored that is an upstream error.
+ */
+export async function forceFeed(app: FastifyInstance, url: string): Promise<StoredFeed> {
+  let failure: unknown = new UpstreamError(
+    "The feed could not be collected less than a minute ago",
+  );
+  try {
+    await app.feedRefresher.forceSync(url);
+  } catch (error: unknown) {
+    app.log.error({ url, err: normalizeError(error).message }, "feed: forced refresh failed");
+    failure = error;
+  }
+  const stored = await readStoredFeed(app, url);
+  if (stored && (stored.items.length > 0 || isSynced(stored))) return stored;
+  throw failure;
 }
