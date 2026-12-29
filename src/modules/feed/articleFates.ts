@@ -4,7 +4,7 @@ import { counted, type UrlBudget } from "./urlBudget.js";
 
 /**
  * What the article sanitizer does with one element: the allowed tags, attributes and URL
- * schemes. `articleExtract.ts` walks the page and rebuilds it from these decisions.
+ * schemes. `articleBlocks.ts` rebuilds the page from these decisions.
  */
 
 /**
@@ -81,6 +81,14 @@ const ALLOWED_TAGS = new Set([
   "figcaption",
   "img",
   "a",
+  "table",
+  "caption",
+  "thead",
+  "tbody",
+  "tfoot",
+  "tr",
+  "th",
+  "td",
 ]);
 
 const ALLOWED_ATTR: Record<string, Set<string>> = {
@@ -88,7 +96,18 @@ const ALLOWED_ATTR: Record<string, Set<string>> = {
   img: new Set(["src", "alt", "title", "width", "height"]),
   code: new Set(["class"]),
   pre: new Set(["class"]),
+  th: new Set(["colspan", "rowspan"]),
+  td: new Set(["colspan", "rowspan"]),
 };
+
+/** `colspan` and `rowspan`: 1 is the default, and a page may ask for a thousand empty columns. */
+const MIN_CELL_SPAN = 2;
+const MAX_CELL_SPAN = 100;
+
+function isCellSpan(value: string | undefined): boolean {
+  if (value === undefined || !/^\d{1,3}$/.test(value)) return false;
+  return Number(value) >= MIN_CELL_SPAN && Number(value) <= MAX_CELL_SPAN;
+}
 
 /** Where an element's URLs resolve, and the article's URL budget. */
 export type Absolutize = UrlBudget & { readonly base: URL; readonly hrefBase: URL };
@@ -132,6 +151,7 @@ export function fateOf($: CheerioAPI, el: Element, ctx: Absolutize): Fate {
   for (const attrName of Object.keys(el.attribs)) {
     const low = attrName.toLowerCase();
     if (!allowed?.has(low)) $(el).removeAttr(attrName);
+    else if (low.endsWith("span") && !isCellSpan(el.attribs[attrName])) $(el).removeAttr(attrName);
     else if (low === "href") opensOutside = cleanHref($, el, attrName, ctx);
     else if (low === "src" && !cleanSrc($, el, attrName, ctx)) fate = "drop";
   }

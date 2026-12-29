@@ -92,7 +92,8 @@ const FIXTURES = {
 } as const;
 
 // One deliberate difference from main: the first link keeps `target="_blank"` (main removed it
-// again when the link's own `target` came after `href`)
+// again when the link's own `target` came after `href`). Changed on purpose by ABE-R63: a space
+// at every block edge, and a text-only `<div>` is a paragraph
 const expected = (): Record<keyof typeof FIXTURES, { html: string; content: string }> => ({
   sanitized: {
     html: `<h2>Head line</h2>
@@ -103,22 +104,22 @@ const expected = (): Record<keyof typeof FIXTURES, { html: string; content: stri
 <section><p>in <b>div</b> and <em>section</em></p></section><!-- a comment -->
 
 <pre class="language-js"><code class="c">code()</code></pre>
-custom <i>text</i>cell
+custom <i>text</i> cell
 `,
-    content: `Head line ${LONG}rel target first js js2 mail frag bad in div and section code() custom textcell`,
+    content: `Head line ${LONG}rel target first js js2 mail frag bad in div and section code() custom text cell`,
   },
-  fallbackNested: { html: `short ${LONG}`, content: `short ${LONG_TRIMMED}` },
+  fallbackNested: { html: `short <p>${LONG}</p>`, content: `short ${LONG_TRIMMED}` },
   fallbackTie: { html: `${LONG}first`, content: `${LONG}first` },
   // Changed on purpose (ABE-R50): escaped tags in the text stay text, `main` made them <b>
   paragraphs: {
-    html: `<p>One ${LONG_TRIMMED}</p><p>Two &lt;b&gt;bold&lt;/b&gt; &amp; more</p>`,
-    content: `One ${LONG_TRIMMED}Two <b>bold</b> & more`,
+    html: `<p>One ${LONG_TRIMMED}</p> <p>Two &lt;b&gt;bold&lt;/b&gt; &amp; more</p>`,
+    content: `One ${LONG_TRIMMED} Two <b>bold</b> & more`,
   },
-  shortMain: { html: `<p>tiny</p><p>${LONG_TRIMMED}</p>`, content: `tiny` },
+  shortMain: { html: `<p>tiny</p> <p>${LONG_TRIMMED}</p>`, content: `tiny` },
   noBody: { html: ``, content: `` },
 });
 
-describe("article output is the same as on main, except `paragraphs` (ABE-R50)", () => {
+describe("article output is pinned (ABE-R50, ABE-R63)", () => {
   for (const name of Object.keys(FIXTURES) as Array<keyof typeof FIXTURES>) {
     test(name, async () => {
       const out = await parse(FIXTURES[name]);
@@ -356,9 +357,8 @@ describe("paragraph fallback keeps text (ABE-R50)", () => {
 
   test("a `<` in the text no longer swallows the rest of the paragraph", async () => {
     const out = await parse(paragraphsPage("if a &lt;b then c and d", "after"));
-    assert.equal(out.html, "<p>if a &lt;b then c and d</p><p>after</p>");
-    // Content joins paragraphs with no separator
-    assert.equal(out.content, "if a <b then c and dafter");
+    assert.equal(out.html, "<p>if a &lt;b then c and d</p> <p>after</p>");
+    assert.equal(out.content, "if a <b then c and d after");
   });
 
   const AS_TEXT: Array<{ name: string; source: string; html: string; content: string }> = [
@@ -421,8 +421,8 @@ describe("paragraph fallback keeps text (ABE-R50)", () => {
 
   test("empty paragraphs are skipped and the rest keep their count", async () => {
     const out = await parse(paragraphsPage("one", " &nbsp; ", "two", "three"));
-    assert.equal(out.html, "<p>one</p><p>two</p><p>three</p>");
-    assert.equal(out.content, "onetwothree");
+    assert.equal(out.html, "<p>one</p> <p>two</p> <p>three</p>");
+    assert.equal(out.content, "one two three");
   });
 });
 
@@ -490,7 +490,8 @@ describe("wide pages under the cap are read in linear time", () => {
     const { out, ms } = await timed(
       `<body><article>${"<p>x</p>".repeat(UNDER_CAP)}</article></body>`,
     );
-    assert.equal(out.content.length, UNDER_CAP);
+    // One letter per paragraph and a space between
+    assert.equal(out.content.length, 2 * UNDER_CAP - 1);
     assert.ok(ms < LINEAR_BOUND_MS, `${Math.round(ms)} ms`);
   });
 

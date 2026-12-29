@@ -222,7 +222,7 @@ export function setChildren(parent: ParentNode, children: ChildNode[]): void {
 }
 
 /** Pushes `nodes` last-first, so popping the stack visits them in document order. */
-function pushReversed(stack: AnyNode[], nodes: readonly AnyNode[]): AnyNode[] {
+export function pushReversed(stack: AnyNode[], nodes: readonly AnyNode[]): AnyNode[] {
   for (let index = nodes.length - 1; index >= 0; index -= 1) {
     const node = nodes[index];
     if (node !== undefined) stack.push(node);

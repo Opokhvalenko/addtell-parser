@@ -1,12 +1,5 @@
 import { type Cheerio, type CheerioAPI, load } from "cheerio";
-import {
-  type AnyNode,
-  type ChildNode,
-  type Element,
-  hasChildren,
-  isTag,
-  type ParentNode,
-} from "domhandler";
+import { type AnyNode, type Element, hasChildren, isTag, type ParentNode, Text } from "domhandler";
 import { escapeHtml } from "../../utils/escape-html.js";
 import {
   descendantElements,
@@ -15,6 +8,7 @@ import {
   setChildren,
   topLevelElements,
 } from "../../utils/html-limits.js";
+import { prepareBlocks, rebuildWithBreaks, startsLine, textWithBreaks } from "./articleBlocks.js";
 import { boilerplateIn } from "./articleBoilerplate.js";
 import {
   type Absolutize,
@@ -24,7 +18,7 @@ import {
   fateOf,
   isDropped,
 } from "./articleFates.js";
-import { emptyElementFates } from "./emptyLinks.js";
+import { removeEmptyElements } from "./emptyLinks.js";
 import { MAX_ARTICLE_URL_CHARS, UrlBudgetError } from "./urlBudget.js";
 
 // Main-container text shorter than this falls back to the page's paragraphs
@@ -39,7 +33,8 @@ const FALLBACK_CONTAINER_TAGS = new Set(["article", "div"]);
 /**
  * Detaches the elements below `root` that pass `matches`, rebuilding each affected child list
  * once. (cheerio's `remove()` on a list searches and splices the parent's children per element:
- * quadratic for 49 000 sibling `<script>`, 6.6 s.)
+ * quadratic for 49 000 sibling `<script>`, 6.6 s.) A removed block leaves a space, so
+ * that the words on both sides of it stay apart.
  */
 function removeElements(root: AnyNode, matches: (element: Element) => boolean): void {
   const removed = new Set(topLevelElements(root, matches));
@@ -48,7 +43,10 @@ function removeElements(root: AnyNode, matches: (element: Element) => boolean): 
   for (const parent of parents) {
     setChildren(
       parent,
-      parent.children.filter((child) => !(isTag(child) && removed.has(child))),
+      parent.children.flatMap((child) => {
+        if (!isTag(child) || !removed.has(child)) return [child];
+        return startsLine(child) ? [new Text(" ")] : [];
+      }),
     );
   }
   for (const el of removed) {
@@ -115,12 +113,12 @@ function firstNonEmpty(...vals: Array<string | undefined | null>): string | unde
 
 function textFromSelection(sel: Cheerio<AnyNode>): string {
   removeDropped(sel);
-  return sel.text().replace(/\s+/g, " ").trim();
+  return sel.toArray().map(textWithBreaks).join(" ");
 }
 
 function textFromDoc($: CheerioAPI): string {
   removeDropped($.root());
-  return $("body").text().replace(/\s+/g, " ").trim();
+  return $("body").toArray().map(textWithBreaks).join(" ");
 }
 
 /**
@@ -145,56 +143,21 @@ function linkBase($: CheerioAPI, base: URL): URL {
 }
 
 /**
- * The children `parent` ends up with: dropped elements left out, unwrapped ones replaced by
- * their own children, recursively. Reads the parsed children, so the order the lists are
- * rebuilt in does not matter; each node is visited by its nearest kept ancestor only.
- */
-function keptChildren(parent: ParentNode, fates: ReadonlyMap<Element, Fate>): ChildNode[] {
-  const out: ChildNode[] = [];
-  const stack: ChildNode[] = [...parent.children].reverse();
-  for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
-    const fate = isTag(node) ? fates.get(node) : undefined;
-    if (fate === "drop") continue;
-    if (fate === "unwrap" && hasChildren(node)) {
-      for (let index = node.children.length - 1; index >= 0; index -= 1) {
-        const child = node.children[index];
-        if (child !== undefined) stack.push(child);
-      }
-      continue;
-    }
-    if (fate !== "unwrap") out.push(node);
-  }
-  return out;
-}
-
-/** Takes out the links and list items left with nothing to read or see, rebuilding the lists once more. */
-function removeEmptyElements(container: ParentNode): void {
-  const fates = emptyElementFates(container);
-  if (fates.size === 0) return;
-  const parents: ParentNode[] = [container];
-  for (const el of descendantElements(container)) if (!fates.has(el)) parents.push(el);
-  for (const parent of parents) setChildren(parent, keptChildren(parent, fates));
-}
-
-/**
- * Sanitizes the content of `$container` in place. Two linear passes: decide every element's
- * fate, then rebuild the child lists once. (Unwrapping with cheerio's `replaceWith` moved
+ * Sanitizes the content of `$container` in place, in linear passes: settle the tables and
+ * paragraphs, decide every element's fate, then rebuild the child lists once. (Unwrapping with cheerio's `replaceWith` moved
  * children one at a time: quadratic for an element with 100 000 children.) Links and list items
- * left empty by it go last, since an element's fate is decided before its children are cleaned.
+ * left empty are found from the fates, so the breaks are placed with them already gone.
  */
 function sanitizeAndAbsolutize($: CheerioAPI, $container: Cheerio<AnyNode>, base: URL) {
   const container = $container.get(0);
   if (container === undefined || !hasChildren(container)) return;
   const ctx: Absolutize = { base, hrefBase: linkBase($, base), urlChars: 0 };
+  const elements = descendantElements(container);
+  const layout = prepareBlocks(elements);
   const fates = new Map<Element, Fate>();
-  const parents: ParentNode[] = [container];
-  for (const el of descendantElements(container)) {
-    const fate = fateOf($, el, ctx);
-    fates.set(el, fate);
-    if (fate === "keep") parents.push(el);
-  }
-  for (const parent of parents) setChildren(parent, keptChildren(parent, fates));
-  removeEmptyElements(container);
+  for (const el of elements) fates.set(el, layout.has(el) ? "unwrap" : fateOf($, el, ctx));
+  removeEmptyElements(elements, fates);
+  rebuildWithBreaks(container, fates);
 }
 
 /**
@@ -249,6 +212,16 @@ function pickMainContainer($: CheerioAPI): Cheerio<AnyNode> | null {
   return best;
 }
 
+/**
+ * The HTML the clone is made from. A table, or a part of one, goes with its own tag: without it
+ * the parser drops the rows and glues the cells.
+ */
+function containerHtml($: CheerioAPI, main: Cheerio<AnyNode>): string {
+  if (main.is("table")) return $.html(main);
+  if (main.is("thead, tbody, tfoot, tr")) return `<table>${$.html(main)}</table>`;
+  return main.html() ?? "";
+}
+
 type ArticleMeta = Omit<ParsedArticle, "url" | "html" | "content">;
 
 /** The story's metadata from the page's `<meta>` tags and markup; empty values are left out. */
@@ -299,7 +272,7 @@ function readContent($: CheerioAPI, baseUrl: URL): { html: string; content: stri
 
   if (main && main.length > 0) {
     // A reparse can nest deeper than its source (and `<template>` content is reparsed too)
-    const clone = sanitizedClone(main.html() ?? "", baseUrl);
+    const clone = sanitizedClone(containerHtml($, main), baseUrl);
     html = clone(CLONE_ROOT).html() ?? "";
     content = textFromSelection(clone(CLONE_ROOT));
   }
@@ -311,7 +284,7 @@ function readContent($: CheerioAPI, baseUrl: URL): { html: string; content: stri
     const root = $.root().get(0);
     const paragraphs = root === undefined ? [] : topLevelElements(root, (e) => e.name === "p");
     for (const p of paragraphs) {
-      const t = $(p).text().replace(/\s+/g, " ").trim();
+      const t = textWithBreaks(p);
       // Text, not markup: escaped tags in a paragraph stay text (ABE-R50)
       if (t) tmp += `<p>${escapeHtml(t)}</p>`;
     }

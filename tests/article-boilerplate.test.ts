@@ -171,13 +171,14 @@ describe("list items with nothing in them", () => {
     ["nothing", "<li></li>"],
     ["spaces", "<li> &nbsp; </li>"],
     ["an icon link", '<li><a href="/x"><svg></svg></a></li>'],
+    ["an icon that has a title", "<li><svg><title>icon</title></svg></li>"],
     ["an image without a source", '<li><img data-src="lazy.png" alt="i"></li>'],
     ["a list of empty items", "<li><ul><li></li></ul></li>"],
   ];
   for (const [name, item] of emptyItems) {
     test(`an item with ${name} is removed`, () => {
       const { html } = story(`<ul><li>one</li>${item}<li>two</li></ul>`);
-      assert.ok(html.endsWith("<ul><li>one</li><li>two</li></ul>"), html.slice(-120));
+      assert.ok(html.endsWith("<ul><li>one</li> <li>two</li></ul>"), html.slice(-120));
     });
   }
 

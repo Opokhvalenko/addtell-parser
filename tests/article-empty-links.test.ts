@@ -137,7 +137,7 @@ describe("empty links after sanitizing", () => {
   test("a line break inside an empty link stays in place", async () => {
     const out = await parseArticle('<p>line1<a href="/x"><br></a>line2</p>');
     assert.ok(out.html.includes("<p>line1<br>line2</p>"), out.html);
-    assert.ok(out.content.endsWith("line1line2"), out.content.slice(-40));
+    assert.ok(out.content.endsWith("line1 line2"), out.content.slice(-40));
   });
 
   test("tens of thousands of sibling empty links are unwrapped within the bound", async () => {
