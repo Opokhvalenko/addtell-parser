@@ -15,6 +15,7 @@ import {
   setChildren,
   topLevelElements,
 } from "../../utils/html-limits.js";
+import { boilerplateIn } from "./articleBoilerplate.js";
 import {
   type Absolutize,
   absolutizeUrl,
@@ -23,7 +24,7 @@ import {
   fateOf,
   isDropped,
 } from "./articleFates.js";
-import { findEmptyLinks } from "./emptyLinks.js";
+import { emptyElementFates } from "./emptyLinks.js";
 import { MAX_ARTICLE_URL_CHARS, UrlBudgetError } from "./urlBudget.js";
 
 // Main-container text shorter than this falls back to the page's paragraphs
@@ -36,27 +37,29 @@ const CLONE_ROOT = `#${CLONE_ROOT_ID}`;
 const FALLBACK_CONTAINER_TAGS = new Set(["article", "div"]);
 
 /**
- * Detaches every dropped element below the nodes of `sel`, rebuilding each affected child list
+ * Detaches the elements below `root` that pass `matches`, rebuilding each affected child list
  * once. (cheerio's `remove()` on a list searches and splices the parent's children per element:
  * quadratic for 49 000 sibling `<script>`, 6.6 s.)
  */
-function removeDropped(sel: Cheerio<AnyNode>): void {
-  for (const root of sel.toArray()) {
-    const dropped = new Set(topLevelElements(root, isDropped));
-    const parents = new Set<ParentNode>();
-    for (const el of dropped) if (el.parent) parents.add(el.parent);
-    for (const parent of parents) {
-      setChildren(
-        parent,
-        parent.children.filter((child) => !(isTag(child) && dropped.has(child))),
-      );
-    }
-    for (const el of dropped) {
-      el.parent = null;
-      el.prev = null;
-      el.next = null;
-    }
+function removeElements(root: AnyNode, matches: (element: Element) => boolean): void {
+  const removed = new Set(topLevelElements(root, matches));
+  const parents = new Set<ParentNode>();
+  for (const el of removed) if (el.parent) parents.add(el.parent);
+  for (const parent of parents) {
+    setChildren(
+      parent,
+      parent.children.filter((child) => !(isTag(child) && removed.has(child))),
+    );
   }
+  for (const el of removed) {
+    el.parent = null;
+    el.prev = null;
+    el.next = null;
+  }
+}
+
+function removeDropped(sel: Cheerio<AnyNode>): void {
+  for (const root of sel.toArray()) removeElements(root, isDropped);
 }
 
 /** The line the caller logs when a page is refused, without the page URL it adds. */
@@ -164,25 +167,20 @@ function keptChildren(parent: ParentNode, fates: ReadonlyMap<Element, Fate>): Ch
   return out;
 }
 
-/**
- * Unwraps the links left with nothing to read or see (AFE-R94), rebuilding the child lists once
- * more. Unwrapped, not removed: a space or `<br>` inside such a link stays between the words.
- */
-function unwrapEmptyLinks(container: ParentNode): void {
-  const empty = findEmptyLinks(container);
-  if (empty.size === 0) return;
-  const fates = new Map<Element, Fate>();
-  for (const link of empty) fates.set(link, "unwrap");
+/** Takes out the links and list items left with nothing to read or see, rebuilding the lists once more. */
+function removeEmptyElements(container: ParentNode): void {
+  const fates = emptyElementFates(container);
+  if (fates.size === 0) return;
   const parents: ParentNode[] = [container];
-  for (const el of descendantElements(container)) if (!empty.has(el)) parents.push(el);
+  for (const el of descendantElements(container)) if (!fates.has(el)) parents.push(el);
   for (const parent of parents) setChildren(parent, keptChildren(parent, fates));
 }
 
 /**
  * Sanitizes the content of `$container` in place. Two linear passes: decide every element's
  * fate, then rebuild the child lists once. (Unwrapping with cheerio's `replaceWith` moved
- * children one at a time: quadratic for an element with 100 000 children.) Links left empty
- * by it are unwrapped last, since a link's fate is decided before its children are cleaned.
+ * children one at a time: quadratic for an element with 100 000 children.) Links and list items
+ * left empty by it go last, since an element's fate is decided before its children are cleaned.
  */
 function sanitizeAndAbsolutize($: CheerioAPI, $container: Cheerio<AnyNode>, base: URL) {
   const container = $container.get(0);
@@ -196,7 +194,7 @@ function sanitizeAndAbsolutize($: CheerioAPI, $container: Cheerio<AnyNode>, base
     if (fate === "keep") parents.push(el);
   }
   for (const parent of parents) setChildren(parent, keptChildren(parent, fates));
-  unwrapEmptyLinks(container);
+  removeEmptyElements(container);
 }
 
 /**
@@ -342,6 +340,9 @@ export function extractArticle(pageHtml: string, pageUrl: string): ExtractResult
   try {
     const $ = loadPage(pageHtml);
     const meta = readMeta($, baseUrl);
+    // Before the container is chosen, so the paragraph fallback does not bring it back
+    const root = $.root()[0];
+    if (root !== undefined) removeElements(root, boilerplateIn(root));
     const { html, content } = readContent($, baseUrl);
     return { ok: true, article: { url: baseUrl.toString(), html, content, ...meta } };
   } catch (error) {
