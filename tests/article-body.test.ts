@@ -134,6 +134,10 @@ describe("the pieces around a story's body go", () => {
     ["loose text", "Quokka"],
     ["a long link", `<a href="/x">Quokka ${letters(120)}.</a>`],
     ["a long sentence of links", `<p><a href="/x">Quokka ${letters(120)}</a> and more words.</p>`],
+    [
+      "a sentence with exactly half of it in a link",
+      `<p><a href="/x">Quokka${letters(54)}</a>${letters(59)}.</p>`,
+    ],
     ["a sentence inside a link card", `<a href="/x"><p>Quokka ${letters(120)}.</p></a>`],
     ["a long aside", `<aside><p>Quokka ${letters(120)}.</p></aside>`],
     ["a related block", `<div class="x Related"><p>Quokka ${letters(120)}.</p></div>`],
@@ -185,6 +189,20 @@ describe("the story outside its body stays", () => {
       '<p>The <i>Zebra</i> went to the river <img src="/smile.png"> and drank for an hour.</p>',
       "<i>Zebra</i>",
     ],
+    [
+      "a sentence with a little less than half of it in a link",
+      `<p><a href="/x">Zebra${letters(54)}</a>${letters(60)}.</p>`,
+      "Zebra",
+    ],
+    [
+      "a block of another class with «related» in it",
+      '<div class="unrelated"><p>A long word after another makes this Zebra line.</p></div>',
+      "Zebra",
+    ],
+    ["a short definition list", "<dl><dt>Zebra</dt><dd>An animal</dd></dl>", "Zebra"],
+    ["a sentence with a double quote at the end", `<p>"Zebra${letters(34)}."</p>`, "Zebra"],
+    ["a sentence with an apostrophe at the end", `<p>‘Zebra${letters(34)}.’</p>`, "Zebra"],
+    ["a sentence in brackets", `<p>(Zebra${letters(34)}.)</p>`, "Zebra"],
     ["a sentence with a short link", `<p>Zebra ${letters(60)} <a href="/x">here</a>.</p>`, "here"],
     [
       "a sentence that starts with a link",
@@ -241,6 +259,23 @@ describe("the story outside its body stays", () => {
   for (const level of [2, 3, 6]) {
     test(`a short h${level} before the body stays`, () => {
       assertKept(story(`${JUNK}<div><h${level}>Zebra</h${level}></div>${BODY}`), "Zebra");
+    });
+  }
+
+  test("a short <p class=subtitle> before the body stays, after it goes", () => {
+    const subtitle = '<p class="post-meta subtitle">How a Zebra drinks</p>';
+    assertKept(story(`${JUNK}<div>${subtitle}</div>${BODY}`), "How a Zebra drinks");
+    assertGone(story(`${BODY}<div>${subtitle}</div>`), "Zebra");
+  });
+
+  const notSubtitles: Array<[string, string]> = [
+    ["another class with «subtitle» in it", '<p class="newsletter-subtitle">Zebra by mail</p>'],
+    ["another element", '<div class="subtitle">Zebra by mail</div>'],
+    ["one mostly in links", '<p class="subtitle"><a href="/x">Zebra by</a> mail</p>'],
+  ];
+  for (const [name, markup] of notSubtitles) {
+    test(`the subtitle rule does not keep ${name}`, () => {
+      assertGone(story(`${markup}${BODY}`), "Zebra");
     });
   }
 

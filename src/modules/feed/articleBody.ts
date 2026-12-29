@@ -243,12 +243,18 @@ class Narrowing {
     if (this.outer.has(node)) return "open";
     if (!isTag(node) || isAside(node)) return "drop";
     if (KEPT_TAGS.has(node.name)) return "keep";
-    if (/^h[2-6]$/.test(node.name) && this.page.isBefore(node, this.body)) return "keep";
+    if (this.page.isBefore(node, this.body) && this.isSubtitle(node)) return "keep";
     if (LIST_TAGS.has(node.name)) return this.isStoryList(node) ? "keep" : "drop";
     const own = LINE_TAGS.has(node.name) ? 1 : 0;
     if (this.page.count(node, "lines") > own) return "open";
     if (this.isSentence([node])) return "keep";
     return this.page.count(node, "images") > 0 ? "open" : "drop";
+  }
+
+  private isSubtitle(el: Element): boolean {
+    if (/^h[2-6]$/.test(el.name)) return true;
+    const named = el.name === "p" && /(^|\s)subtitle(\s|$)/.test(el.attribs.class ?? "");
+    return named && this.hasFewLinks([el]);
   }
 
   private isStoryList(list: Element): boolean {

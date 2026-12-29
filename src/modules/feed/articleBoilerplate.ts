@@ -72,7 +72,10 @@ function isBreadcrumb(el: Element): boolean {
  */
 function belongsToText(el: Element): boolean {
   if (el.parent && isTag(el.parent) && /^h[1-6]$/.test(el.parent.name)) return true;
-  return [el.prev, el.next].some((node) => node && isText(node) && /\p{L}/u.test(node.data));
+  // Only the text next to it: links nested in each other all look at the same neighbours
+  const before = el.prev && isText(el.prev) ? el.prev.data.slice(-MAX_READ_CHARS) : "";
+  const after = el.next && isText(el.next) ? el.next.data.slice(0, MAX_READ_CHARS) : "";
+  return /\p{L}/u.test(before) || /\p{L}/u.test(after);
 }
 
 function isEditLink(el: Element): boolean {

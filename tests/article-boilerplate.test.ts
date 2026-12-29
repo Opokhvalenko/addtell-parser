@@ -201,6 +201,12 @@ test("text inside an <svg> is not part of the story", () => {
 });
 
 describe("wide and deep pages stay within the bound", () => {
+  test("500 nested reply links next to a million characters without a letter", () => {
+    const open = '<span href="reply?1">'.repeat(500);
+    const page = `<body><div>${open}reply${"</span>".repeat(500)}${"\u0300".repeat(1_000_000)}z</div></body>`;
+    withinBound(page);
+  });
+
   test("tens of thousands of empty list items", () => {
     const { html } = withinBound(
       `<body><article><p>${LONG}</p><ul>${"<li></li>".repeat(WIDE)}</ul></article></body>`,
@@ -275,6 +281,7 @@ describe("diagram sources and reply links leave the story", () => {
     ["«reply» with another address", '<li><a href="/reference/reply">reply</a></li>', "reply"],
     ["a longer link text", '<p><a href="reply?id=1">reply to Ann</a></p>', "reply to Ann"],
     ["«reply» inside a sentence", '<p>You can <a href="reply?id=1">reply</a> here</p>', "reply"],
+    ["«reply» at the end of a quote", '<p>“You can <a href="reply?id=1">reply</a></p>', "reply"],
     [
       "a wrapped «reply» inside a sentence",
       '<p>You can <u><a href="reply?id=1">reply</a></u> here</p>',
