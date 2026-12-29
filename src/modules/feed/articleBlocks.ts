@@ -29,7 +29,7 @@ const BLOCK_TAGS = new Set(
   ).split(" "),
 );
 /** The blocks that take a line of their own: a `<div>` with one is not a paragraph, code breaks at one. */
-const LINE_TAGS = new Set([...BLOCK_TAGS].filter((tag) => tag !== "button"));
+export const LINE_TAGS = new Set([...BLOCK_TAGS].filter((tag) => tag !== "button"));
 const TABLE_PARTS = new Set(["table", "caption", "thead", "tbody", "tfoot", "tr", "th", "td"]);
 const CELL_TAGS = new Set(["th", "td"]);
 const LAYOUT_ROLES = new Set(["presentation", "none"]);
