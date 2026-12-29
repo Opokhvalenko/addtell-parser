@@ -8,7 +8,7 @@ import {
   setChildren,
   topLevelElements,
 } from "../../utils/html-limits.js";
-import { prepareBlocks, rebuildWithBreaks, startsLine, textWithBreaks } from "./articleBlocks.js";
+import { prepareBlocks, rebuildWithBreaks, standsApart, textWithBreaks } from "./articleBlocks.js";
 import { boilerplateIn } from "./articleBoilerplate.js";
 import {
   type Absolutize,
@@ -18,6 +18,7 @@ import {
   fateOf,
   isDropped,
 } from "./articleFates.js";
+import { separateLinks } from "./articleLinks.js";
 import { removeEmptyElements } from "./emptyLinks.js";
 import { MAX_ARTICLE_URL_CHARS, UrlBudgetError } from "./urlBudget.js";
 
@@ -45,7 +46,7 @@ function removeElements(root: AnyNode, matches: (element: Element) => boolean): 
       parent,
       parent.children.flatMap((child) => {
         if (!isTag(child) || !removed.has(child)) return [child];
-        return startsLine(child) ? [new Text(" ")] : [];
+        return standsApart(child) ? [new Text(" ")] : [];
       }),
     );
   }
@@ -315,7 +316,10 @@ export function extractArticle(pageHtml: string, pageUrl: string): ExtractResult
     const meta = readMeta($, baseUrl);
     // Before the container is chosen, so the paragraph fallback does not bring it back
     const root = $.root()[0];
-    if (root !== undefined) removeElements(root, boilerplateIn(root));
+    if (root !== undefined) {
+      removeElements(root, boilerplateIn(root));
+      separateLinks(root);
+    }
     const { html, content } = readContent($, baseUrl);
     return { ok: true, article: { url: baseUrl.toString(), html, content, ...meta } };
   } catch (error) {

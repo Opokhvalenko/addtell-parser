@@ -17,14 +17,19 @@ import { type Fate, isDropped } from "./articleFates.js";
  * so that no two words are glued together. Every pass is linear and none recurses.
  */
 
-/** Elements that start on a new line; `<br>` is handled apart, since it is a break itself. */
+/**
+ * Elements that stand apart from the text around them; `<br>` is handled apart, since it is a
+ * break itself. A `<button>` stays on the line, but it is a box: its words touch no others.
+ */
 const BLOCK_TAGS = new Set(
   (
-    "address article aside blockquote caption center dd details dialog dir div dl dt fieldset " +
+    "address article aside blockquote button caption center dd details dialog dir div dl dt fieldset " +
     "figcaption figure footer form h1 h2 h3 h4 h5 h6 header hgroup hr legend li main menu nav " +
     "ol p pre search section summary table tbody td tfoot th thead tr ul"
   ).split(" "),
 );
+/** The blocks that take a line of their own: a `<div>` with one is not a paragraph, code breaks at one. */
+const LINE_TAGS = new Set([...BLOCK_TAGS].filter((tag) => tag !== "button"));
 const TABLE_PARTS = new Set(["table", "caption", "thead", "tbody", "tfoot", "tr", "th", "td"]);
 const CELL_TAGS = new Set(["th", "td"]);
 const LAYOUT_ROLES = new Set(["presentation", "none"]);
@@ -76,7 +81,7 @@ function hasOwnText(el: Element): boolean {
   return el.children.some((child) => isText(child) && child.data.trim() !== "");
 }
 
-/** The `<div>` elements that hold readable text and no block, from the innermost out. */
+/** The `<div>` elements that hold readable text and no block but buttons, from the innermost out. */
 function textOnlyDivs(elements: readonly Element[]): Set<Element> {
   const withText = new Set<AnyNode>();
   const withBlock = new Set<AnyNode>();
@@ -88,7 +93,7 @@ function textOnlyDivs(elements: readonly Element[]): Set<Element> {
     const holdsBlock = withBlock.has(el);
     if (el.name === "div" && text && !holdsBlock) divs.add(el);
     if (el.parent && text) withText.add(el.parent);
-    if (el.parent && (holdsBlock || BLOCK_TAGS.has(el.name))) withBlock.add(el.parent);
+    if (el.parent && (holdsBlock || LINE_TAGS.has(el.name))) withBlock.add(el.parent);
   }
   return divs;
 }
@@ -175,6 +180,11 @@ type Frame = {
   readonly block: boolean;
 };
 
+/** Whether a break stands at the edges of `el`: a button in code stays a part of its line. */
+function breaksAt(el: Element, inCode: boolean): boolean {
+  return (inCode ? LINE_TAGS : BLOCK_TAGS).has(el.name);
+}
+
 /** An unwrapped element's frame continues its parent's list, a kept one's starts its own. */
 function frameOf(el: Element, at: Frame, unwrapped: boolean): Frame {
   return {
@@ -184,7 +194,7 @@ function frameOf(el: Element, at: Frame, unwrapped: boolean): Frame {
     list: unwrapped ? at.list : [],
     inCode: at.inCode || (!unwrapped && el.name === "pre"),
     unwrapped,
-    block: BLOCK_TAGS.has(el.name),
+    block: breaksAt(el, at.inCode),
   };
 }
 
@@ -197,7 +207,7 @@ function closeFrame(done: Frame, outer: Frame | undefined, breaks: Breaks): void
 
 /** Puts `el` where its fate says and returns the frame of its children, if it stays at all. */
 function openElement(el: Element, at: Frame, fate: Fate, breaks: Breaks): Frame | undefined {
-  if (BLOCK_TAGS.has(el.name)) breaks.request(at.list, at.inCode);
+  if (breaksAt(el, at.inCode)) breaks.request(at.list, at.inCode);
   if (fate === "drop") return undefined;
   if (el.name === "br") breaks.text("\n");
   if (fate === "keep") at.list.push(el);
@@ -237,8 +247,8 @@ export function rebuildWithBreaks(container: ParentNode, fates: ReadonlyMap<Elem
   }
 }
 
-/** Whether the text before `node` and the text after it are on different lines. */
-export function startsLine(node: AnyNode): boolean {
+/** Whether the text before `node` and the text after it stand apart. */
+export function standsApart(node: AnyNode): boolean {
   return isTag(node) && (node.name === "br" || BLOCK_TAGS.has(node.name));
 }
 
@@ -249,7 +259,7 @@ export function textWithBreaks(root: AnyNode): string {
   for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
     if (isText(node)) text += node.data;
     if (!hasChildren(node)) continue;
-    if (startsLine(node)) {
+    if (standsApart(node)) {
       text += " ";
       stack.push(new Text(" "));
     }

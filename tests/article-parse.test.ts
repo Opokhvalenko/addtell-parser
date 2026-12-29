@@ -188,7 +188,7 @@ describe("changes from main, on purpose", () => {
     const out = await parse(`<body><article><p>${LONG}
       <a href="javascript:x()" target="_self" rel="opener">js</a><a target="_top" rel="x">none</a>
       </p></article></body>`);
-    assert.ok(out.html.includes("<a>js</a><a>none</a>"), out.html.slice(-80));
+    assert.ok(out.html.includes("<a>js</a> <a>none</a>"), out.html.slice(-80));
   });
 
   test("a broken <base href> counts as missing (main threw on it: 500)", async () => {

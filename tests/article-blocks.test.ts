@@ -283,6 +283,99 @@ describe("a break stands at every block edge", () => {
   });
 });
 
+describe("buttons and links that touch are kept apart", () => {
+  const link = (text: string) =>
+    `<a href="https://site.example/" target="_blank" rel="noopener noreferrer nofollow">${text}</a>`;
+
+  checkTails([
+    [
+      "buttons",
+      "<p><button>Post</button><button>Copy <b>link</b></button></p>",
+      "<p>Post Copy <b>link</b></p>",
+    ],
+    ["a button and the text around it", "<p>a<button>b</button>c</p>", "<p>a b c</p>"],
+    [
+      "a <div> with text and a button is still a paragraph",
+      "<div>a<button>b</button></div>c",
+      "<p>a b</p> c",
+    ],
+    [
+      "links",
+      `<p><a href="/">Post</a><a href="/">Email</a></p>`,
+      `<p>${link("Post")} ${link("Email")}</p>`,
+    ],
+    ["three links", "<p><a>a</a><a>b</a><a>c</a></p>", "<p><a>a</a> <a>b</a> <a>c</a></p>"],
+    [
+      "links that end and start with a digit",
+      "<p><a>1</a><a>2</a></p>",
+      "<p><a>1</a> <a>2</a></p>",
+    ],
+    [
+      "links in another script",
+      "<p><a>привіт</a><a>їжак</a></p>",
+      "<p><a>привіт</a> <a>їжак</a></p>",
+    ],
+    [
+      "a letter written as two characters",
+      "<p><a>cafe\u0301</a><a>b</a></p>",
+      "<p><a>cafe\u0301</a> <a>b</a></p>",
+    ],
+    [
+      "a letter outside the basic plane",
+      "<p><a>\u{20000}</a><a>\u{20000}</a></p>",
+      "<p><a>\u{20000}</a> <a>\u{20000}</a></p>",
+    ],
+    [
+      "links with markup inside and around them",
+      "<p><i><a><b>a</b></a></i><span><a><b>b</b></a></span></p>",
+      "<p><i><a><b>a</b></a></i> <a><b>b</b></a></p>",
+    ],
+    [
+      "links with only invisible elements between them",
+      "<p><a>a</a><svg><title>x</title></svg><!-- c --><a></a><a>b</a></p>",
+      "<p><a>a</a><!-- c --> <a>b</a></p>",
+    ],
+    [
+      "links with an image that is removed between them",
+      '<p><a>a</a><img src="data:x"><a>b</a></p>',
+      "<p><a>a</a> <a>b</a></p>",
+    ],
+  ]);
+
+  for (const [name, source] of [
+    ["a link inside a word", "<p>сло<a>во</a>м</p>"],
+    ["a link after a word", "<p>слово<a>ми</a></p>"],
+    ["other inline elements", "<p><b>a</b><i>b</i><code>c</code></p>"],
+    ["a link next to another inline element", "<p><a>a</a><b>b</b><a>c</a></p>"],
+    ["text between two links", "<p><a>a</a>b<a>c</a></p>"],
+    ["whitespace inside the first link", "<p><a>a </a><a>b</a></p>"],
+    ["whitespace inside the second link", "<p><a>a</a><a> b</a></p>"],
+    ["whitespace between the links", "<p><a>a</a>\n<a>b</a></p>"],
+    ["a line break between the links", "<p><a>a</a><br><a>b</a></p>"],
+    ["punctuation at the end of the first link", "<p><a>a/</a><a>b</a></p>"],
+    ["punctuation at the start of the second link", "<p><a>a</a><a>(b)</a></p>"],
+    ["one link in several parts", "<p><a>a<b>b</b>c</a></p>"],
+    ["links in code", "<pre><a>a</a><a>b</a></pre>"],
+  ] as const) {
+    test(`no space: ${name}`, () => assert.equal(tail(source), source));
+  }
+
+  test("the text of the story has the same spaces", () => {
+    assert.equal(contentTail("<button>a</button><button>b</button><a>c</a><a>d</a>"), "a b c d");
+  });
+
+  test("links with an icon before the word are apart in the text", () => {
+    assert.equal(contentTail('<a><img src="/a.png">a</a><a><img src="/b.png">b</a>'), "a b");
+  });
+
+  test("the paragraph fallback has them too", () => {
+    const { html } = extract(
+      "<body><section><p><a>a</a><a>b</a><button>c</button>d</p></section></body>",
+    );
+    assert.equal(html, "<p>a b c d</p>");
+  });
+});
+
 describe("code keeps its lines", () => {
   checkTails([
     [
@@ -311,6 +404,11 @@ describe("code keeps its lines", () => {
       "<pre><div>a<br></div><div>b</div><br><div>c</div></pre>",
       "<pre>a<br>b<br>c</pre>",
     ],
+    [
+      "a button does not break its line",
+      "<pre><code>const <button>x</button> = <button>1</button>;</code></pre>",
+      "<pre><code>const x = 1;</code></pre>",
+    ],
     ["plain code is unchanged", "<pre>a\n\n  <b>b</b>c\n</pre>", "<pre>a\n\n  <b>b</b>c\n</pre>"],
   ]);
 });
@@ -327,6 +425,11 @@ describe("wide pages stay within the bound", () => {
   test("tens of thousands of cells", () => {
     const { html, content } = wide(`<table><tr>${"<td>x</td>".repeat(WIDE)}</tr></table>`);
     assert.equal(html.split("<td>").length - 1, WIDE);
+    assert.equal(content.length, LONG.length + 2 * WIDE - 1);
+  });
+
+  test("tens of thousands of links that touch", () => {
+    const { content } = wide(`<p>${"<a>x</a>".repeat(WIDE)}</p>`);
     assert.equal(content.length, LONG.length + 2 * WIDE - 1);
   });
 
