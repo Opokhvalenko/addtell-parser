@@ -15,8 +15,16 @@ import {
   setChildren,
   topLevelElements,
 } from "../../utils/html-limits.js";
+import {
+  type Absolutize,
+  absolutizeUrl,
+  CANONICAL_URL,
+  type Fate,
+  fateOf,
+  isDropped,
+} from "./articleFates.js";
 import { findEmptyLinks } from "./emptyLinks.js";
-import { counted, MAX_ARTICLE_URL_CHARS, type UrlBudget, UrlBudgetError } from "./urlBudget.js";
+import { MAX_ARTICLE_URL_CHARS, UrlBudgetError } from "./urlBudget.js";
 
 // Main-container text shorter than this falls back to the page's paragraphs
 const MIN_CONTENT_LENGTH = 200;
@@ -24,17 +32,8 @@ const MIN_CONTENT_LENGTH = 200;
 const CLONE_ROOT_ID = "__root__";
 const CLONE_ROOT = `#${CLONE_ROOT_ID}`;
 
-/**
- * Never part of an article: code, styles, embeds, and `<template>`, which a browser never
- * renders and whose content the old selector walk left unsanitized (ABE-R46).
- */
-const DROPPED_TAGS = new Set(["script", "style", "noscript", "iframe", "svg", "template"]);
 // The fallback picks the longest of these when no MAIN_CONTAINER_SELECTORS match
 const FALLBACK_CONTAINER_TAGS = new Set(["article", "div"]);
-
-function isDropped(element: Element): boolean {
-  return DROPPED_TAGS.has(element.name.toLowerCase());
-}
 
 /**
  * Detaches every dropped element below the nodes of `sel`, rebuilding each affected child list
@@ -121,87 +120,11 @@ function textFromDoc($: CheerioAPI): string {
   return $("body").text().replace(/\s+/g, " ").trim();
 }
 
-/** Which URLs an output keeps (ABE-R49): the allowed schemes, and whether an in-page `#fragment` is. */
-type UrlRule = { schemes: ReadonlySet<string>; fragment: boolean };
-
-const WEB_SCHEMES: ReadonlySet<string> = new Set(["http:", "https:"]);
-/** `<a href>`: any other scheme removes the href. */
-const LINK_URL: UrlRule = { schemes: new Set([...WEB_SCHEMES, "mailto:", "tel:"]), fragment: true };
-/** `<img src>`: any other scheme drops the image; `#x` is kept as before. */
-const IMAGE_URL: UrlRule = { schemes: WEB_SCHEMES, fragment: true };
-/** `canonicalUrl`: an absolute web URL or nothing. */
-const CANONICAL_URL: UrlRule = { schemes: WEB_SCHEMES, fragment: false };
-/** Schemes returned as written (not normalized by `URL`), as before: the pinned output has them. */
-const VERBATIM_SCHEMES = /^(mailto:|tel:)/i;
-
-/**
- * `value` resolved against `base`, or undefined when it is empty, broken or not allowed by
- * `rule`. The scheme is read from the parsed URL, which has already dropped the spaces, tabs
- * and control characters that hide one (` java\tscript:`).
- */
-function absolutizeUrl(
-  base: URL,
-  value: string | null | undefined,
-  rule: UrlRule,
-): string | undefined {
-  // " " resolved to the page itself
-  if (!value?.trim()) return undefined;
-  if (value.startsWith("#")) return rule.fragment ? value : undefined;
-  try {
-    const url = new URL(value, base);
-    if (!rule.schemes.has(url.protocol)) return undefined;
-    return VERBATIM_SCHEMES.test(value) ? value : url.toString();
-  } catch {
-    return undefined;
-  }
-}
-
-const ALLOWED_TAGS = new Set([
-  "article",
-  "section",
-  "header",
-  "footer",
-  "main",
-  "h1",
-  "h2",
-  "h3",
-  "h4",
-  "h5",
-  "h6",
-  "p",
-  "br",
-  "hr",
-  "ul",
-  "ol",
-  "li",
-  "strong",
-  "b",
-  "em",
-  "i",
-  "code",
-  "pre",
-  "blockquote",
-  "figure",
-  "figcaption",
-  "img",
-  "a",
-]);
-
-const ALLOWED_ATTR: Record<string, Set<string>> = {
-  a: new Set(["href", "title"]),
-  img: new Set(["src", "alt", "title", "width", "height"]),
-  code: new Set(["class"]),
-  pre: new Set(["class"]),
-};
-
 /**
  * The longest `<base href>` used. Every relative link gets the base in full, so a 100 KB base
  * and 400 links made 40 MB of article HTML; real bases are a few hundred characters.
  */
 export const MAX_BASE_HREF_CHARS = 2048;
-
-/** Where an element's URLs resolve, and the article's URL budget. */
-type Absolutize = UrlBudget & { readonly base: URL; readonly hrefBase: URL };
 
 /**
  * `<base href>` of the clone, read once. A broken one counts as missing, as the page URL, and so
@@ -216,57 +139,6 @@ function linkBase($: CheerioAPI, base: URL): URL {
   } catch {
     return base;
   }
-}
-
-/** What the sanitizer does with an element: remove it with its content, keep only its content, or keep it. */
-type Fate = "drop" | "unwrap" | "keep";
-
-/**
- * Cleans an element in place and returns its fate. Attributes are cleaned only on kept
- * elements; an image whose source cannot be resolved or is not http(s) is dropped, and a link
- * whose scheme is not allowed loses its href (ABE-R49). A link with an href gets
- * `target` and `rel` after the loop, so a `target` or `rel` of its own listed after `href` no
- * longer removes them (main lost `target="_blank"` on `<a href target>`).
- */
-function fateOf($: CheerioAPI, el: Element, ctx: Absolutize): Fate {
-  const name = el.name.toLowerCase();
-  if (isDropped(el)) return "drop";
-  if (!ALLOWED_TAGS.has(name)) return "unwrap";
-
-  let fate: Fate = "keep";
-  let opensOutside = false;
-  const allowed = ALLOWED_ATTR[name] ?? new Set<string>();
-  const attrs: Record<string, string> = el.attribs ?? {};
-  for (const attrName of Object.keys(attrs)) {
-    const low = attrName.toLowerCase();
-
-    if (low.startsWith("on")) {
-      $(el).removeAttr(attrName);
-      continue;
-    }
-    if (!allowed.has(low)) {
-      $(el).removeAttr(attrName);
-      continue;
-    }
-
-    if (name === "a" && low === "href") {
-      const abs = absolutizeUrl(ctx.hrefBase, attrs[attrName], LINK_URL);
-      if (!abs) {
-        $(el).removeAttr(attrName);
-      } else {
-        $(el).attr("href", counted(ctx, abs));
-        opensOutside = true;
-      }
-    }
-
-    if (name === "img" && low === "src") {
-      const abs = absolutizeUrl(ctx.base, attrs[attrName], IMAGE_URL);
-      if (!abs) fate = "drop";
-      else $(el).attr("src", counted(ctx, abs));
-    }
-  }
-  if (opensOutside) $(el).attr({ target: "_blank", rel: "noopener noreferrer nofollow" });
-  return fate;
 }
 
 /**
