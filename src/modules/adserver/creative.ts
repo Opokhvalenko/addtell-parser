@@ -48,7 +48,7 @@ export const MAX_CREATIVE_HTML_LENGTH = 20_000;
 
 /**
  * The most nodes the user's markup may parse into: elements, text, comments and the doctype.
- * Real ads have a dozen (the demo and house ads 8 to 12). DOMPurify unwraps a disallowed tag by
+ * Real ads have a dozen (the demo and house ads 10 to 12). DOMPurify unwraps a disallowed tag by
  * moving its children one by one, at a cost that grows with the square of their number, and
  * text and comments count as much as elements: 20 000 characters of `<x>` and `a<!>` took
  * 7–32 s on a Mac core. On one fifth of a CPU, as on the host, the worst ad of 500 nodes took

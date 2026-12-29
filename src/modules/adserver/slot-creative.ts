@@ -5,7 +5,7 @@ import { firstSize } from "./service/create.js";
 export type HexColor = `#${string}`;
 
 /**
- * A text card filling one slot: headline, an optional tagline and a label (a button look for
+ * A text card filling one slot: headline, a tagline and a label (a button look for
  * the demo set, plain text for the house ads). Plain HTML, no links or images.
  */
 export type SlotCreativeSpec = {
@@ -22,7 +22,7 @@ export type SlotCreativeSpec = {
    * Shown only when the slot is taller than the tagline threshold. A list is drawn as lines
    * joined by `<br>`, each escaped on its own, to break the text where it reads well.
    */
-  tagline?: string | readonly [string, ...string[]];
+  tagline: string | readonly [string, ...string[]];
   label: string;
   /** Inline style of the label span. */
   labelStyle: string;
@@ -49,9 +49,9 @@ function layoutOf(height: number): { flex: string; headlinePx: number } {
   };
 }
 
-/** The tagline span, or nothing when there is none or the slot is too short for it. */
+/** The tagline span, or nothing when the slot is too short for it. */
 function taglineHtml(tagline: SlotCreativeSpec["tagline"], height: number): string {
-  if (tagline === undefined || height <= TAGLINE_MIN_HEIGHT) return "";
+  if (height <= TAGLINE_MIN_HEIGHT) return "";
   const lines = [tagline].flat().map(escapeHtml);
   return `<span style="font-size:${TAGLINE_FONT_PX}px">${lines.join("<br>")}</span>`;
 }
