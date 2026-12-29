@@ -7,19 +7,33 @@ import { createLimiter, LOOKUP_CONCURRENCY, type LookupContext } from "./imageLo
 import { allowedFeedUrls } from "./sources.js";
 
 const MS_PER_MINUTE = 60_000;
+/**
+ * `?force=1` readers and background refreshes together fetch a feed at most once in this time.
+ * Only a plain first read of a feed with nothing stored does not wait for it.
+ */
+const SYNC_PAUSE_MS = MS_PER_MINUTE;
 /** On shutdown, how long to wait for a running refresh before Prisma disconnects anyway. */
 export const SHUTDOWN_WAIT_MS = 5_000;
 
 export type FeedRefreshResult = { url: string; ok: boolean };
 
 export type FeedRefresher = {
-  /** Refreshes every configured feed, one after another. A call during a run joins that run. */
+  /**
+   * Refreshes every configured feed, one after another. A call during a run joins that run. A
+   * feed whose last sync started less than a minute ago is skipped and left out of the results.
+   */
   refreshAll(): Promise<FeedRefreshResult[]>;
   /**
    * Fetches and stores one feed; a call while the same URL is syncing (a parallel first read,
    * the boot-time run) joins that sync. Rejects when the source fails.
    */
   syncOnce(url: string): Promise<void>;
+  /**
+   * `syncOnce`, but at most once a minute per feed for all callers together: a sync that is
+   * running is joined, and after one started less than a minute ago, successful or not, nothing
+   * is fetched. `url` must be a configured feed.
+   */
+  forceSync(url: string): Promise<void>;
   /** True while `syncOnce(url)` is fetching or writing this feed. */
   isSyncing(url: string): boolean;
   /**
@@ -42,6 +56,22 @@ export type LookupImages = (url: string, ctx: LookupContext) => Promise<unknown>
 
 type RefresherDeps = { parse?: FeedParser; now?: () => number; lookupImages?: LookupImages };
 
+/** Remembers when the last sync of each feed started, successful or not (configured feeds only). */
+function createPause(now: () => number) {
+  const startedAt = new Map<string, number>();
+  return {
+    start(url: string): Date {
+      const at = now();
+      startedAt.set(url, at);
+      return new Date(at);
+    },
+    /** True for a minute after the start. */
+    isOn(url: string): boolean {
+      return now() - (startedAt.get(url) ?? Number.NEGATIVE_INFINITY) < SYNC_PAUSE_MS;
+    },
+  };
+}
+
 // The default: tests that build a refresher without a lookup make no page request
 const noLookup: LookupImages = async () => undefined;
 
@@ -58,6 +88,7 @@ export function createFeedRefresher(
   let lastStartedAt = Number.NEGATIVE_INFINITY;
   let closing = false;
   const syncing = new Map<string, Promise<void>>();
+  const pause = createPause(now);
   const looking = new Map<string, Promise<void>>();
   // One limiter for every feed: at most LOOKUP_CONCURRENCY page fetches in the process
   const limiter = createLimiter(LOOKUP_CONCURRENCY);
@@ -90,7 +121,7 @@ export function createFeedRefresher(
     const current = syncing.get(url);
     if (current) return current;
     // The promise is the sync only: a first `/api/feed` read never waits for the lookup
-    const started = syncFeed(app, url, parse, new Date(now()))
+    const started = syncFeed(app, url, parse, pause.start(url))
       .then(() => {
         startLookup(url);
       })
@@ -101,10 +132,18 @@ export function createFeedRefresher(
     return started;
   }
 
+  /** The feed was fetched within the last minute, and that sync is over: there is none to join. */
+  const isPaused = (url: string): boolean => !syncing.has(url) && pause.isOn(url);
+
+  async function forceSync(url: string): Promise<void> {
+    if (!isPaused(url)) await syncOnce(url);
+  }
+
   async function run(): Promise<FeedRefreshResult[]> {
     const results: FeedRefreshResult[] = [];
     try {
       for (const url of allowedFeedUrls(app.config)) {
+        if (isPaused(url)) continue;
         try {
           await syncOnce(url);
           results.push({ url, ok: true });
@@ -137,6 +176,8 @@ export function createFeedRefresher(
     if (running) return false;
     if (current - updatedAt.getTime() < staleMs) return false;
     if (current - lastStartedAt < staleMs) return false;
+    // A run that would skip every feed must not count as the refresh of this stale window
+    if ([...allowedFeedUrls(app.config)].every(isPaused)) return false;
     // Not awaited: the visitor gets the stored items now
     void refreshAll();
     return true;
@@ -160,6 +201,7 @@ export function createFeedRefresher(
   return {
     refreshAll,
     syncOnce,
+    forceSync,
     isSyncing: (url) => syncing.has(url),
     refreshIfStale,
     idle,

@@ -4,7 +4,7 @@ import type { FastifyPluginAsync } from "fastify";
 import { errorResponses } from "../../utils/api-docs.js";
 import { normalizeError } from "../../utils/errors.js";
 import { UpstreamError } from "../../utils/safe-fetch.js";
-import { getOrParseFeed } from "./feedService.js";
+import { forceFeed, getOrParseFeed, isSynced, type StoredFeed } from "./feedService.js";
 import articleRoutes from "./routes.article.js";
 import {
   type FeedItemResponse,
@@ -34,6 +34,13 @@ export function toFeedItemResponse(item: FeedItem): FeedItemResponse {
   return out;
 }
 
+function toFeedResponse(url: string, feed: StoredFeed): FeedResponse {
+  const body: FeedResponse = { url, items: feed.items.map(toFeedItemResponse) };
+  if (feed.title) body.title = feed.title;
+  if (isSynced(feed)) body.updatedAt = feed.updatedAt.toISOString();
+  return body;
+}
+
 const feedRoutes: FastifyPluginAsync = async (app) => {
   app.register(articleRoutes);
   const allowedFeeds = allowedFeedUrls(app.config);
@@ -44,7 +51,8 @@ const feedRoutes: FastifyPluginAsync = async (app) => {
       config: { public: true },
       schema: {
         tags: ["feed"],
-        summary: "The stored items of a configured news feed (the default one if no url)",
+        summary:
+          "The stored items of a configured news feed (the default one if no url); force=1 collects it now",
         querystring: FeedQuerySchema,
         response: { 200: FeedResponseSchema, ...errorResponses(400, 429, 502) },
       },
@@ -60,13 +68,12 @@ const feedRoutes: FastifyPluginAsync = async (app) => {
       }
 
       try {
-        const feed = await getOrParseFeed(app, url);
-        // Stored items now; a stale feed is refreshed in the background for the next reader
-        app.feedRefresher.refreshIfStale(feed.updatedAt);
-
-        const body: FeedResponse = { url, items: feed.items.map(toFeedItemResponse) };
-        if (feed.title) body.title = feed.title;
-        return body;
+        const forced = req.query.force !== undefined;
+        const feed = forced ? await forceFeed(app, url) : await getOrParseFeed(app, url);
+        // Stored items now; a stale feed is refreshed in the background for the next reader. Not
+        // after a forced read: it would fetch a source that has just failed again
+        if (!forced) app.feedRefresher.refreshIfStale(feed.updatedAt);
+        return toFeedResponse(url, feed);
       } catch (e: unknown) {
         const err = normalizeError(e);
         app.log.error({ url, errName: err.name, errMsg: err.message }, "GET /feed: failed");
