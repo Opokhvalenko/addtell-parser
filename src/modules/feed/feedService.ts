@@ -308,7 +308,8 @@ export function isSynced(feed: StoredFeed): boolean {
 /**
  * The stored feed, or, the first time a feed is asked for, fetched and stored now (through the
  * refresher, so parallel first reads and the boot-time cron run share one fetch).
- * Later refreshes run in the background (see feedRefresh.ts), never inside a request.
+ * Later refreshes run in the background (see feedRefresh.ts); only `forceFeed` collects a feed
+ * that is already stored inside a request.
  */
 export async function getOrParseFeed(app: FastifyInstance, url: string): Promise<StoredFeed> {
   const stored = await readStoredFeed(app, url);

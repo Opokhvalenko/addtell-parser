@@ -78,7 +78,7 @@ const noLookup: LookupImages = async () => undefined;
 /**
  * The free Render instance sleeps after ~15 minutes idle, and a sleeping instance runs no cron.
  * So the cron job and the first read after waking both refresh, through this one object, which
- * makes sure only one refresh runs at a time.
+ * makes sure only one `refreshAll` runs at a time, and only one sync per feed.
  */
 export function createFeedRefresher(
   app: FastifyInstance,
