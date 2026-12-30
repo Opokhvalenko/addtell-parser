@@ -51,7 +51,24 @@ describe("isPublicAddress", () => {
     "2002:c0a8:0101::1", // 6to4 of 192.168.1.1
     "2002:ffff:ffff:ffff:ffff:ffff:ffff:ffff", // last 6to4 address
     "2001:0:4136:e378:8000:63bf:3fff:fdd2", // Teredo
-    "2001:0:ffff:ffff:ffff:ffff:ffff:ffff", // last Teredo address
+    "2001::", // first of 2001::/23 (special uses)
+    "2001:2::1", // benchmarking, inside 2001::/23
+    "2001:10::1", // ORCHID, inside 2001::/23
+    "2001:1ff:ffff:ffff:ffff:ffff:ffff:ffff", // last of 2001::/23
+    "2001:db8::", // first of the documentation range 2001:db8::/32
+    "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff", // last of it
+    "2002::", // first 6to4 address
+    "3fff::", // first of the documentation range 3fff::/20
+    "3fff:fff:ffff:ffff:ffff:ffff:ffff:ffff", // last of it
+    "1fff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", // just before 2000::/3
+    "4000::", // just past 2000::/3
+    "64:ff9b::a9fe:a9fe", // NAT64 of 169.254.169.254
+    "64:ff9b:1::a9fe:a9fe", // the same in the local NAT64 range
+    "fec0::1", // site-local, deprecated
+    "100::1", // discard-only
+    "5f00::1", // segment routing
+    "fe00::1", // not given out
+    "ff02::1", // multicast
     "::7f00:1", // IPv4-compatible 127.0.0.1
     "::fffe:ffff", // near the end of ::/96 (::ffff:… would take the IPv4-mapped path instead)
     "not-an-ip",
@@ -62,9 +79,17 @@ describe("isPublicAddress", () => {
     "1.1.1.1",
     "::ffff:8.8.8.8",
     "2606:4700:4700::1111",
-    "2001:4860:4860::8888", // in 2001::/16 but outside Teredo's 2001::/32
-    "2001:1::1", // just past Teredo's 2001::/32
-    "2003::1", // just past 6to4's 2002::/16
+    "2001:4860:4860::8888",
+    "2000::", // first of 2000::/3
+    "2000:ffff:ffff:ffff:ffff:ffff:ffff:ffff", // just before 2001::/23
+    "2001:200::", // just past 2001::/23
+    "2001:db7:ffff:ffff:ffff:ffff:ffff:ffff", // just before 2001:db8::/32
+    "2001:db9::", // just past it
+    "2001:ffff:ffff:ffff:ffff:ffff:ffff:ffff", // just before 6to4's 2002::/16
+    "2003::", // just past it
+    "3ffe:ffff:ffff:ffff:ffff:ffff:ffff:ffff", // just before 3fff::/20
+    "3fff:1000::", // just past it
+    "3fff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", // last of 2000::/3
   ];
 
   for (const address of blocked) {

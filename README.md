@@ -180,8 +180,8 @@ JSON request bodies: a text that becomes an infinite number in a number field (`
 
 - `POST /api/auth/register` — create user (Argon2 hash)
 - `POST /api/auth/login` — login (JWT in HttpOnly cookie)
-- `POST /api/auth/refresh` — new access and refresh tokens from the refresh cookie (valid 7 days, stored as a hash, rotated on every use; a reused old token revokes every session of the user, but one revoked less than 30 s ago, as a rule by another tab, answers 409 and leaves the cookies alone); no body; 401 without a valid refresh token
-- `POST /api/auth/logout` — revoke the refresh token and clear the session cookies
+- `POST /api/auth/refresh` — new access and refresh tokens from the refresh cookie (valid 7 days, stored as a hash, rotated on every use; a reused old token revokes every session of the user, but one revoked less than 30 s ago, as a rule by another tab, answers 409 and leaves the cookies alone); no body; 401 without a valid refresh token; 403 when a page of another site sent it (`Sec-Fetch-Site: cross-site`), the cookies stay
+- `POST /api/auth/logout` — revoke the refresh token and clear the session cookies; the same 403 for another site
 - `POST /api/auth/demo` — session of the `DEMO_ACCOUNT_EMAIL` account (404 when not configured): an access token only, valid 2 hours, no refresh token and nothing stored; after 2 hours the visitor presses the demo button again; each sign-in puts back the demo account's 5 sample ads (one per slot size, one paused) and removes visitor ads older than 2 hours
 - `GET /api/auth/me` — current user (requires auth)
 

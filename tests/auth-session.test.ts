@@ -242,6 +242,44 @@ describe("auth session", () => {
     assert.deepEqual(late.cookies, [], "no session comes back");
   });
 
+  // A form with enctype="text/plain" on another site reaches both routes. Its cookies stay behind
+  // (SameSite=Lax), so the answer used to clear the session cookies of the visitor
+  const fromSite = (path: string, site: string, jar: Jar = {}) =>
+    app.inject({
+      method: "POST",
+      url: `/api/auth/${path}`,
+      headers: {
+        cookie: cookieHeader(jar),
+        "content-type": "text/plain",
+        "sec-fetch-site": site,
+      },
+      payload: "a=1",
+    });
+
+  for (const path of ["logout", "refresh"]) {
+    test(`${path} from another site is a 403 that leaves the session alone`, async () => {
+      const { jar } = await register();
+      for (const [label, sent] of Object.entries({ "no cookies": {}, "the session": jar })) {
+        const res = await fromSite(path, "cross-site", sent);
+        assert.equal(res.statusCode, 403, label);
+        assert.equal(res.headers["set-cookie"], undefined, `${label}: no cookie is touched`);
+        assert.deepEqual(Object.keys(res.json()).sort(), ["error", "statusCode"], label);
+      }
+      assert.equal((await refresh(jar)).statusCode, 200, "the refresh token still works");
+    });
+  }
+
+  test("logout and refresh work from the own site and from the address bar", async () => {
+    for (const site of ["same-origin", "same-site", "none"]) {
+      const { jar } = await register(`${site}@example.com`);
+      const renewed = await fromSite("refresh", site, jar);
+      assert.equal(renewed.statusCode, 200, `refresh, ${site}`);
+      const out = await fromSite("logout", site, cookiesFrom(renewed));
+      assert.equal(out.statusCode, 200, `logout, ${site}`);
+      assert.deepEqual(cookiesFrom(out), CLEARED, `logout, ${site}`);
+    }
+  });
+
   test("CORS allows only the exact configured origins", async () => {
     const preflight = (origin: string) =>
       app.inject({
@@ -254,6 +292,25 @@ describe("auth session", () => {
     const own = await preflight("http://localhost:5173");
     assert.equal(own.headers["access-control-allow-origin"], "http://localhost:5173");
   });
+});
+
+test("refused requests from another site count against the refresh limit", async () => {
+  const limit = 2;
+  const limitedApp = await createTestAppWithEnv({ AUTH_RATE_LIMIT_MAX: String(limit) });
+  try {
+    const statuses: number[] = [];
+    for (let i = 0; i <= limit; i++) {
+      const res = await limitedApp.inject({
+        method: "POST",
+        url: "/api/auth/refresh",
+        headers: { "sec-fetch-site": "cross-site" },
+      });
+      statuses.push(res.statusCode);
+    }
+    assert.deepEqual(statuses, [403, 403, 429]);
+  } finally {
+    await closeTestApp(limitedApp);
+  }
 });
 
 /**
