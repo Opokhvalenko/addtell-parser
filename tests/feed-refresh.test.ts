@@ -442,7 +442,7 @@ describe("Feed refresh", () => {
     const { parse } = fakeParser(() => ({
       items: items("down", 2, recent()).map((item) => ({
         ...item,
-        content: tooLarge,
+        title: tooLarge,
       })),
     }));
 

@@ -5,10 +5,13 @@ import { getPrisma } from "../../utils/prisma.js";
 import { withRetry } from "../../utils/retry.js";
 import { UpstreamError } from "../../utils/safe-fetch.js";
 import { parseFeed } from "./feedParser.js";
+import { feedTextHtml } from "./feedText.js";
 import { storyImageOf } from "./storyImage.js";
 
 const PARSE_RETRIES = 3;
 const PARSE_RETRY_MIN_TIMEOUT_MS = 700;
+/** Checked before `URL` parses a link: a host of 20 000 non-ASCII characters took 0.7 s of CPU. */
+const MAX_LINK_LENGTH = 2048;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
 /** What a feed parser returns; `parseFeed` (rss-parser output) fits this shape. */
@@ -130,6 +133,13 @@ export async function findServedItemByUrl(
   return items.find((item) => canonicalHref(item.link) === wanted) ?? null;
 }
 
+/** Only an `http` or `https` address: the site shows it as a link and the article is read from it. */
+function isWebLink(value: string): boolean {
+  if (value.length > MAX_LINK_LENGTH) return false;
+  const href = canonicalHref(value);
+  return href !== null && /^https?:/.test(href);
+}
+
 /** A date from the feed, or null when it is missing or not a date ("Invalid Date" breaks the write). */
 function toValidDate(value: string | undefined): Date | null {
   if (!value) return null;
@@ -150,9 +160,10 @@ function byNewest(a: FeedItemData, b: FeedItemData): number {
 }
 
 /**
- * Items worth storing: with a link, once per link (the first one wins, as the stored row is
- * keyed by link), not dated before `cutoff`, at most `keep`, newest first. A large feed (up to
- * the 2 MB fetch limit) would otherwise be written in full and then mostly pruned.
+ * Items worth storing: with an `http` or `https` link, once per link (the first one wins, as the
+ * stored row is keyed by link), not dated before `cutoff`, at most `keep`, newest first. A large
+ * feed (up to the 2 MB fetch limit) would otherwise be written in full and then mostly pruned.
+ * Only what is left after that cut has its content cleaned, which costs CPU.
  */
 export function toItemData(
   raw: ParsedFeed,
@@ -163,7 +174,7 @@ export function toItemData(
   const out: FeedItemData[] = [];
   const seen = new Set<string>();
   for (const item of raw.items ?? []) {
-    if (!item.link || seen.has(item.link)) continue;
+    if (!item.link || seen.has(item.link) || !isWebLink(item.link)) continue;
     seen.add(item.link);
     const pubDate = toValidDate(item.pubDate);
     if (pubDate && pubDate < cutoff) continue; // too old to serve, so not stored
@@ -177,7 +188,10 @@ export function toItemData(
       image: storyImageOf(item, feedUrl),
     });
   }
-  return out.sort(byNewest).slice(0, keep);
+  return out
+    .sort(byNewest)
+    .slice(0, keep)
+    .map((item) => ({ ...item, content: feedTextHtml(item.content) }));
 }
 
 /**
