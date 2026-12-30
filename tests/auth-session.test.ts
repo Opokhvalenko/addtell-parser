@@ -294,24 +294,29 @@ describe("auth session", () => {
   });
 });
 
-test("refused requests from another site count against the refresh limit", async () => {
-  const limit = 2;
-  const limitedApp = await createTestAppWithEnv({ AUTH_RATE_LIMIT_MAX: String(limit) });
-  try {
-    const statuses: number[] = [];
-    for (let i = 0; i <= limit; i++) {
-      const res = await limitedApp.inject({
-        method: "POST",
-        url: "/api/auth/refresh",
-        headers: { "sec-fetch-site": "cross-site" },
-      });
-      statuses.push(res.statusCode);
+for (const [url, setting] of [
+  ["/api/auth/refresh", "AUTH_RATE_LIMIT_MAX"],
+  ["/api/auth/logout", "RATE_LIMIT_MAX"],
+] as const) {
+  test(`refused requests from another site count against the limit of ${url}`, async () => {
+    const limit = 2;
+    const limitedApp = await createTestAppWithEnv({ [setting]: String(limit) });
+    try {
+      const statuses: number[] = [];
+      for (let i = 0; i <= limit; i++) {
+        const res = await limitedApp.inject({
+          method: "POST",
+          url,
+          headers: { "sec-fetch-site": "cross-site" },
+        });
+        statuses.push(res.statusCode);
+      }
+      assert.deepEqual(statuses, [403, 403, 429]);
+    } finally {
+      await closeTestApp(limitedApp);
     }
-    assert.deepEqual(statuses, [403, 403, 429]);
-  } finally {
-    await closeTestApp(limitedApp);
-  }
-});
+  });
+}
 
 /**
  * ABE-R32: an email finds only the account stored under exactly that (normalized) email.

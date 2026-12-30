@@ -1,6 +1,7 @@
 import { load } from "cheerio";
 import { escapeHtml } from "../../utils/escape-html.js";
 import { HtmlLimitError, type HtmlLimits, parseBoundedHtml } from "../../utils/html-limits.js";
+import { LINE_TAGS } from "./articleBlocks.js";
 
 /** The longest item text that is read; the longest live one had 941 characters (30.12.2026). */
 const MAX_FEED_CONTENT_LENGTH = 20_000;
@@ -18,7 +19,7 @@ const FEED_CONTENT_LIMITS: HtmlLimits = {
 
 // The parser keeps the markup inside the last three as text, for browsers without frames
 const CODE_TAGS = "script, style, noscript, template, iframe, noembed, noframes";
-const LINE_TAGS = "p, br, li, div, ul, ol, blockquote, pre, tr, td, th, h1, h2, h3, h4, h5, h6";
+const LINE_SELECTOR = [...LINE_TAGS, "br"].join(", ");
 
 /**
  * The text of a feed item as HTML that is safe to insert anywhere: one `<p>` per line, all of it
@@ -43,7 +44,7 @@ function plainText(html: string): string | null {
   try {
     const $ = load(parseBoundedHtml(html, FEED_CONTENT_LIMITS));
     $(CODE_TAGS).remove();
-    $(LINE_TAGS).before("\n").after("\n");
+    $(LINE_SELECTOR).before("\n").after("\n");
     return $("body").text();
   } catch (error: unknown) {
     if (error instanceof HtmlLimitError) return null;

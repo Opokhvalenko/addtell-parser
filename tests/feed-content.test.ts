@@ -166,10 +166,25 @@ describe("content of stored feed items", () => {
       "<h2>News</h2>a<blockquote>b</blockquote>c<table><tr><td>d</td><td>e</td></tr></table>",
       "<p>News</p><p>a</p><p>b</p><p>c</p><p>d</p><p>e</p>",
     ],
+    ["noembed goes with its text", "ok<noembed><b>x</b></noembed>", "<p>ok</p>"],
+    ["noframes goes with its text", "ok<noframes><b>x</b></noframes>", "<p>ok</p>"],
+    [
+      "a table title ends its line",
+      "<table><caption>Total</caption></table>after",
+      "<p>Total</p><p>after</p>",
+    ],
+    ["a rule parts two lines", "one<hr>two", "<p>one</p><p>two</p>"],
     ["spaces", "<p>  a \u00a0 b\t</p><p> </p>", "<p>a b</p>"],
     ["unicode", "<p>Привіт 👋🏽</p>", "<p>Привіт 👋🏽</p>"],
   ] as const) {
     test(name, () => assert.equal(stored(html), expected));
+  }
+
+  const BLOCKS =
+    "p div blockquote pre h1 h2 h3 h4 h5 h6 ul ol li dl dt dd section article aside header footer figure figcaption address details summary main nav form fieldset legend center";
+  for (const tag of BLOCKS.split(" ")) {
+    test(`<${tag}> starts and ends a line`, () =>
+      assert.equal(stored(`a<${tag}>b</${tag}>c`), "<p>a</p><p>b</p><p>c</p>"));
   }
 
   test("a Hacker News item keeps its four lines", () => {

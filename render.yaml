@@ -15,7 +15,8 @@ services:
     # Same as the dashboard setting: deploy a push to main only after its GitHub checks pass
     autoDeployTrigger: checksPass
 
-    # The variables production sets (names only; meaning and defaults in src/config/schema.ts).
+    # The variables production sets (names only; meaning and defaults in
+    # src/config/schema.ts, those of OTEL_* in the README, Observability).
     # NODE_ENV comes from the Dockerfile.
     envVars:
       # Secrets
