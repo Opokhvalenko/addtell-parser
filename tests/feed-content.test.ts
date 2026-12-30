@@ -159,12 +159,14 @@ describe("content of stored feed items", () => {
   });
 
   // rss-parser hands over an object for an empty element with an attribute
-  test("a feed element that is not text: stored without content", async () => {
-    const xml = `<rss version="2.0"><channel><title>t</title>
-      <item><link>${LINK}</link><content:encoded a="b"/></item></channel></rss>`;
-    const [item] = toItemData(await parseFeedXml(xml), KEEP, NO_CUTOFF);
-    assert.equal(item?.link, LINK);
-    assert.equal(item?.content, null);
+  test("a content:encoded that is not text counts as missing", async () => {
+    const contentOf = async (description: string) => {
+      const xml = `<rss version="2.0"><channel><title>t</title>
+        <item><link>${LINK}</link>${description}<content:encoded a="b"/></item></channel></rss>`;
+      return toItemData(await parseFeedXml(xml), KEEP, NO_CUTOFF).map((item) => item.content);
+    };
+    assert.deepEqual(await contentOf(""), [null]);
+    assert.deepEqual(await contentOf("<description>short</description>"), ["<p>short</p>"]);
   });
 });
 

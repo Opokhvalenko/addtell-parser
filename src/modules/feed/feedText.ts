@@ -22,11 +22,11 @@ const LINE_TAGS = "p, br, li, div, ul, ol, blockquote, pre, tr, td, th, h1, h2, 
 
 /**
  * The text of a feed item as HTML that is safe to insert anywhere: one `<p>` per line, all of it
- * escaped, no attributes, links or pictures. Null when there is no text, when the item is over a
- * limit, or when it is not a string (rss-parser gives an object for some elements).
+ * escaped, no attributes, links or pictures. Null when there is no text or the item is over a
+ * limit.
  */
-export function feedTextHtml(content: unknown): string | null {
-  if (typeof content !== "string" || content.length > MAX_FEED_CONTENT_LENGTH) return null;
+export function feedTextHtml(content: string | null): string | null {
+  if (content === null || content.length > MAX_FEED_CONTENT_LENGTH) return null;
   // In HTML a line break of the source is only a space; tags alone make the lines
   const text = plainText(content.replace(/\s+/g, " "));
   if (text === null) return null;
