@@ -168,10 +168,10 @@ export const EnvSchema = {
     MAX_LINE_ITEM_CPM: { type: "number", exclusiveMinimum: 0, maximum: 10000, default: 100 },
     MAX_LINE_ITEMS_PER_USER: { type: "integer", minimum: 1, maximum: 1000, default: 20 },
     MAX_CREATIVES_PER_USER: { type: "integer", minimum: 1, maximum: 1000, default: 20 },
-    // Creatives of all accounts together. The heaviest take about 240 KB (HTML full of &nbsp;; a
-    // picture 205 KB): 240 MB at the default and 360 MB at the maximum, of the free 512 MB that
-    // also hold counters, stories and sessions
-    MAX_STORED_CREATIVES: { type: "integer", minimum: 1, maximum: 1500, default: 1000 },
+    // Creatives of all accounts together. The heaviest take about 355 KB (HTML full of &nbsp;,
+    // with an attribute the parser copies into every paragraph; a picture 205 KB): 355 MB of the
+    // free 512 MB, which also hold counters, stories and sessions. 1500 would not fit
+    MAX_STORED_CREATIVES: { type: "integer", minimum: 1, maximum: 1000, default: 1000 },
     // Largest uploaded image in bytes: images are stored in the database (free Atlas tier, 512 MB)
     // Saved views (stats slice templates) per account; at least the 2 demo sample views
     MAX_SAVED_VIEWS_PER_USER: {

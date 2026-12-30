@@ -195,9 +195,9 @@ describe("MAX_STORED_CREATIVES", () => {
     }
   });
 
-  test("above 1500 the server does not start", async () => {
+  test("above 1000 the server does not start", async () => {
     await assert.rejects(
-      createTestAppWithEnv({ MAX_STORED_CREATIVES: "1501" }),
+      createTestAppWithEnv({ MAX_STORED_CREATIVES: "1001" }),
       /MAX_STORED_CREATIVES/,
     );
   });
