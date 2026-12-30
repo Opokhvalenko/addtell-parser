@@ -1,4 +1,4 @@
-import type { FastifyPluginAsync, FastifyReply } from "fastify";
+import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import {
   authGlobalLimit,
   authRateLimit,
@@ -39,6 +39,17 @@ import {
 /** A hash takes a fraction of a second: a queue that was full is free again by then. */
 const HASH_BUSY_RETRY_SECONDS = 1;
 const TAGS = ["auth"];
+
+/**
+ * For logout and refresh: a form on another site can post to them (as text/plain). It comes
+ * without the visitor's cookies (SameSite=Lax), yet the answer would clear them. The browser
+ * sets this header itself, a page cannot change it.
+ */
+async function refuseOtherSites(req: FastifyRequest): Promise<void> {
+  if (req.headers["sec-fetch-site"] === "cross-site") {
+    throw req.server.httpErrors.forbidden("Requests from other sites are not allowed");
+  }
+}
 
 const routes: FastifyPluginAsync = async (app) => {
   await warmUpLoginTiming();
@@ -148,10 +159,11 @@ const routes: FastifyPluginAsync = async (app) => {
     "/refresh",
     {
       config: { public: true, rateLimit: authLimit },
+      preHandler: refuseOtherSites,
       schema: {
         tags: TAGS,
         summary: "Renew the session from the refresh cookie",
-        response: { 200: SessionUserSchema, ...errorResponses(401, 409, 429) },
+        response: { 200: SessionUserSchema, ...errorResponses(401, 403, 409, 429) },
       },
     },
     async (req, reply) => {
@@ -187,10 +199,11 @@ const routes: FastifyPluginAsync = async (app) => {
     "/logout",
     {
       config: { public: true },
+      preHandler: refuseOtherSites,
       schema: {
         tags: TAGS,
         summary: "End the session and clear the session cookies",
-        response: { 200: described("`{ ok: true }`"), ...errorResponses(429) },
+        response: { 200: described("`{ ok: true }`"), ...errorResponses(403, 429) },
       },
     },
     async (req, reply) => {

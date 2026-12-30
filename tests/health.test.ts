@@ -1,8 +1,14 @@
 import { strict as assert } from "node:assert";
-import { test } from "node:test";
+import { before, test } from "node:test";
 import Fastify, { type FastifyInstance } from "fastify";
 import { makeLogger } from "../src/app.js";
-import { healthRouteOptions } from "../src/plugins/health.plugin.js";
+import healthPlugin, { healthRouteOptions } from "../src/plugins/health.plugin.js";
+import {
+  ensureTtlIndexAtStart,
+  FREQUENCY_COUNTER_TTL,
+  REFRESH_TOKEN_TTL,
+  type TtlIndexSpec,
+} from "../src/utils/mongo-ttl.js";
 import { closeTestApp, createTestApp, createTestAppWithEnv, stubQuery } from "./setup.js";
 
 let app: FastifyInstance;
@@ -149,6 +155,8 @@ test("Health Endpoints - platform checks write no access log line, failures stil
 /** Short, so the test waits for it; production keeps the default 2 s. */
 const TEST_HEALTH_CACHE_MS = 300;
 const BURST = 20;
+/** Far past the time limit its test sets. */
+const SLOW_PING_MS = 1_000;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 test("Health Endpoints - a burst of checks pings the database once per cache time", async () => {
@@ -203,5 +211,223 @@ test("Health Endpoints - a failed check is kept for the cache time too (no retry
   } finally {
     restore();
     await closeTestApp(app);
+  }
+});
+
+test("Health Endpoints - /health/db says only whether the database answers", async () => {
+  app = await createTestApp();
+  try {
+    const res = await app.inject({ method: "GET", url: "/health/db" });
+    assert.strictEqual(res.statusCode, 200);
+    const { timestamp, ...rest } = res.json();
+    assert.deepStrictEqual(rest, { status: "ok" });
+    assert.ok(!Number.isNaN(Date.parse(timestamp)), "timestamp is a date");
+    // One address: /health has a copy under /api for the platform, this one has none
+    assert.strictEqual(
+      (await app.inject({ method: "GET", url: "/api/health/db" })).statusCode,
+      404,
+    );
+  } finally {
+    await closeTestApp(app);
+  }
+});
+
+test("Health Endpoints - /health/db is 503 without the error text when the ping fails", async () => {
+  app = await createTestApp();
+  const restore = stubQuery(app.prisma, "$runCommandRaw", () =>
+    Promise.reject(new Error("connect ECONNREFUSED mongo-internal:27017")),
+  );
+  try {
+    const res = await app.inject({ method: "GET", url: "/health/db" });
+    assert.strictEqual(res.statusCode, 503);
+    const { timestamp, ...rest } = res.json();
+    assert.deepStrictEqual(rest, { status: "down" });
+    assert.ok(timestamp, "timestamp");
+  } finally {
+    restore();
+    await closeTestApp(app);
+  }
+});
+
+test("Health Endpoints - a database slower than the time limit is down", async () => {
+  app = await createTestAppWithEnv({ HEALTH_TIMEOUT_MS: "100" });
+  const restore = stubQuery(app.prisma, "$runCommandRaw", async () => {
+    await sleep(SLOW_PING_MS);
+    return { ok: 1 };
+  });
+  try {
+    const res = await app.inject({ method: "GET", url: "/health/db" });
+    assert.strictEqual(res.statusCode, 503);
+    assert.strictEqual(res.json().status, "down");
+  } finally {
+    restore();
+    await closeTestApp(app);
+  }
+});
+
+test("Health Endpoints - /health/db follows the database, not the other checks", async () => {
+  app = await createTestAppWithEnv({ HEALTH_CACHE_MS: "0" });
+  // A second dependency, as on Tinybird: the whole report is then "degraded", not "down"
+  let writes = true;
+  let database = true;
+  app.config.ANALYTICS_STORE = "tinybird";
+  app.analyticsWriteHealth = { ok: () => writes, record: () => {} };
+  const restore = stubQuery(app.prisma, "$runCommandRaw", async () => {
+    if (!database) throw new Error("down");
+    return { ok: 1 };
+  });
+  const answers = async () => {
+    const [all, db] = [
+      await app.inject({ method: "GET", url: "/health" }),
+      await app.inject({ method: "GET", url: "/health/db" }),
+    ];
+    return [all.statusCode, all.json().status, db.statusCode, db.json().status];
+  };
+  try {
+    writes = false;
+    assert.deepStrictEqual(await answers(), [200, "degraded", 200, "ok"]);
+    writes = true;
+    database = false;
+    assert.deepStrictEqual(await answers(), [200, "degraded", 503, "down"]);
+  } finally {
+    restore();
+    await closeTestApp(app);
+  }
+});
+
+test("Health Endpoints - 20 calls of /health/db and /health share one ping, no limit", async () => {
+  app = await createTestAppWithEnv({ RATE_LIMIT_MAX: "5", HEALTH_CACHE_MS: "60000" });
+  let pings = 0;
+  const restore = stubQuery(app.prisma, "$runCommandRaw", async () => {
+    pings++;
+    return { ok: 1 };
+  });
+  try {
+    for (let i = 0; i < BURST; i++) {
+      const res = await app.inject({ method: "GET", url: i % 4 ? "/health/db" : "/health" });
+      assert.strictEqual(res.statusCode, 200, `call ${i}`);
+    }
+    assert.strictEqual(pings, 1);
+  } finally {
+    restore();
+    await closeTestApp(app);
+  }
+});
+
+/** Same field under another name: MongoDB then refuses the TTL index the app wants. */
+const CONFLICTING_NAME = "made_by_hand";
+const EVENTS_TTL: TtlIndexSpec = { collection: "AnalyticsEvent", field: "ts", seconds: 1 };
+
+async function putConflictingIndex(on: FastifyInstance, spec: TtlIndexSpec): Promise<void> {
+  await on.prisma.$runCommandRaw({ dropIndexes: spec.collection, index: `${spec.field}_ttl` });
+  await on.prisma.$runCommandRaw({
+    createIndexes: spec.collection,
+    indexes: [{ key: { [spec.field]: 1 }, name: CONFLICTING_NAME }],
+  });
+}
+
+const dropConflictingIndex = (on: FastifyInstance, spec: TtlIndexSpec) =>
+  on.prisma.$runCommandRaw({ dropIndexes: spec.collection, index: CONFLICTING_NAME });
+
+// A run stopped halfway leaves its index in the shared test database, and every later start there
+// would be "degraded"
+before(async () => {
+  const cleaner = await createTestApp();
+  for (const spec of [REFRESH_TOKEN_TTL, FREQUENCY_COUNTER_TTL, EVENTS_TTL]) {
+    await dropConflictingIndex(cleaner, spec).catch(() => {});
+  }
+  await closeTestApp(cleaner);
+});
+
+test("Health Endpoints - an expiry index that could not be made is degraded, still 200", async () => {
+  const first = await createTestApp();
+  try {
+    const usual = await first.inject({ method: "GET", url: "/health" });
+    assert.deepStrictEqual(usual.json().checks, { db: { ok: true } }, "an ordinary start");
+
+    // Each of the three start-up places reports its own failure
+    for (const spec of [REFRESH_TOKEN_TTL, FREQUENCY_COUNTER_TTL, EVENTS_TTL]) {
+      let opened: FastifyInstance | undefined;
+      try {
+        await putConflictingIndex(first, spec);
+        const second = await createTestAppWithEnv({ HEALTH_CACHE_MS: "0" });
+        opened = second;
+        for (const url of ["/health", "/api/health"]) {
+          const res = await second.inject({ method: "GET", url });
+          assert.strictEqual(res.statusCode, 200, `${spec.collection} ${url}`);
+          const body = res.json();
+          assert.strictEqual(body.status, "degraded", `${spec.collection} ${url}`);
+          assert.deepStrictEqual(
+            body.checks,
+            { db: { ok: true }, ttl: { ok: false } },
+            `${spec.collection} ${url}`,
+          );
+        }
+        const db = await second.inject({ method: "GET", url: "/health/db" });
+        assert.strictEqual(db.json().status, "ok", "the database itself answers");
+
+        // Nothing works any more: the missing index must not turn "down" into "degraded"
+        const restore = stubQuery(second.prisma, "$runCommandRaw", async () => {
+          throw new Error("down");
+        });
+        const down = await second.inject({ method: "GET", url: "/health" });
+        restore();
+        assert.strictEqual(down.statusCode, 503, "down with a missing index");
+        assert.strictEqual(down.json().status, "down");
+      } finally {
+        if (opened) await closeTestApp(opened);
+        await dropConflictingIndex(first, spec).catch(() => {});
+      }
+    }
+  } finally {
+    await closeTestApp(first);
+  }
+});
+
+test("Health Endpoints - a missing expiry index is logged once, at the start", async () => {
+  const main = await createTestApp();
+  const lines: string[] = [];
+  const logged = Fastify({
+    logger: {
+      ...makeLogger(false),
+      level: "info",
+      stream: { write: (line: string) => void lines.push(line) },
+    },
+  });
+  try {
+    await putConflictingIndex(main, REFRESH_TOKEN_TTL);
+    logged.decorate("config", { ...main.config, HEALTH_CACHE_MS: 0 });
+    logged.decorate("prisma", main.prisma);
+    await logged.register(healthPlugin);
+    ensureTtlIndexAtStart(logged, REFRESH_TOKEN_TTL);
+    await logged.ready();
+    const errors = lines.filter((line) => line.includes("could not ensure the TTL index"));
+    assert.strictEqual(errors.length, 1, lines.join(""));
+    assert.match(errors[0] ?? "", /"collection":"RefreshToken"/);
+
+    const before = lines.length;
+    for (let i = 0; i < 30; i++) {
+      const res = await logged.inject({ method: "GET", url: i % 2 ? "/health" : "/health/db" });
+      assert.strictEqual(res.statusCode, 200);
+    }
+    assert.strictEqual(lines.length, before, lines.slice(before).join(""));
+
+    // Control: a database that does not answer is still logged at each check, on both addresses
+    const restore = stubQuery(main.prisma, "$runCommandRaw", async () => {
+      throw new Error("ping refused");
+    });
+    await logged.inject({ method: "GET", url: "/health" });
+    await logged.inject({ method: "GET", url: "/health/db" });
+    restore();
+    const failed = lines.slice(before);
+    assert.strictEqual(failed.length, 2, failed.join(""));
+    for (const line of failed) {
+      assert.match(line, /ping refused/);
+      assert.doesNotMatch(line, /"ttl"/, "the index is not repeated");
+    }
+  } finally {
+    await logged.close();
+    await dropConflictingIndex(main, REFRESH_TOKEN_TTL).catch(() => {});
+    await closeTestApp(main);
   }
 });

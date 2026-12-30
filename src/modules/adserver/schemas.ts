@@ -88,4 +88,9 @@ export const OwnLineItem = Type.Object({
   createdAt: Type.String({ format: "date-time" }),
   preview: OwnLineItemPreview,
 });
-export const OwnLineItemList = Type.Object({ items: Type.Array(OwnLineItem) });
+export const OwnLineItemList = Type.Object({
+  items: Type.Array(OwnLineItem),
+  limit: Type.Integer({
+    description: "Ads per account when each has its own creative: the lower of the two caps",
+  }),
+});

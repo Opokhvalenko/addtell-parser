@@ -4,23 +4,31 @@ import { normalizeError } from "../../utils/errors.js";
 import { getPrisma } from "../../utils/prisma.js";
 import { withRetry } from "../../utils/retry.js";
 import { UpstreamError } from "../../utils/safe-fetch.js";
+import { hasLoneSurrogate } from "../../utils/unicode.js";
 import { parseFeed } from "./feedParser.js";
+import { feedTextHtml } from "./feedText.js";
 import { storyImageOf } from "./storyImage.js";
 
 const PARSE_RETRIES = 3;
 const PARSE_RETRY_MIN_TIMEOUT_MS = 700;
+/** Checked before `URL` parses a link: a host of 20 000 non-ASCII characters took 0.7 s of CPU. */
+const MAX_LINK_LENGTH = 2048;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
-/** What a feed parser returns; `parseFeed` (rss-parser output) fits this shape. */
+/**
+ * What a feed parser returns; `parseFeed` (rss-parser output) fits this shape. The text
+ * fields are read through `textOf`: rss-parser gives an object for an empty element with an
+ * attribute.
+ */
 export type ParsedFeed = {
-  title?: string;
+  title?: unknown;
   items?: Array<{
-    link?: string;
-    title?: string;
-    content?: string;
-    "content:encoded"?: string;
-    pubDate?: string;
-    guid?: string;
+    link?: unknown;
+    title?: unknown;
+    content?: unknown;
+    "content:encoded"?: unknown;
+    pubDate?: unknown;
+    guid?: unknown;
     // rss-parser shapes, read only by `storyImageOf`
     mediaContent?: unknown;
     mediaThumbnail?: unknown;
@@ -130,8 +138,23 @@ export async function findServedItemByUrl(
   return items.find((item) => canonicalHref(item.link) === wanted) ?? null;
 }
 
+/** Only an `http` or `https` address: the site shows it as a link and the article is read from it. */
+function isWebLink(value: string): boolean {
+  if (value.length > MAX_LINK_LENGTH) return false;
+  const href = canonicalHref(value);
+  return href !== null && /^https?:/.test(href);
+}
+
+/**
+ * The text of a feed element; one that is not text counts as missing, and so does one with half of
+ * a surrogate pair: Prisma refuses to store it, and one such value could stop the whole feed.
+ */
+function textOf(value: unknown): string | null {
+  return typeof value === "string" && !hasLoneSurrogate(value) ? value : null;
+}
+
 /** A date from the feed, or null when it is missing or not a date ("Invalid Date" breaks the write). */
-function toValidDate(value: string | undefined): Date | null {
+function toValidDate(value: string | null): Date | null {
   if (!value) return null;
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? null : date;
@@ -150,9 +173,10 @@ function byNewest(a: FeedItemData, b: FeedItemData): number {
 }
 
 /**
- * Items worth storing: with a link, once per link (the first one wins, as the stored row is
- * keyed by link), not dated before `cutoff`, at most `keep`, newest first. A large feed (up to
- * the 2 MB fetch limit) would otherwise be written in full and then mostly pruned.
+ * Items worth storing: with an `http` or `https` link, once per link (the first one wins, as the
+ * stored row is keyed by link), not dated before `cutoff`, at most `keep`, newest first. A large
+ * feed (up to the 2 MB fetch limit) would otherwise be written in full and then mostly pruned.
+ * Only what is left after that cut has its content cleaned, which costs CPU.
  */
 export function toItemData(
   raw: ParsedFeed,
@@ -163,21 +187,25 @@ export function toItemData(
   const out: FeedItemData[] = [];
   const seen = new Set<string>();
   for (const item of raw.items ?? []) {
-    if (!item.link || seen.has(item.link)) continue;
-    seen.add(item.link);
-    const pubDate = toValidDate(item.pubDate);
+    const link = textOf(item.link);
+    if (!link || seen.has(link) || !isWebLink(link)) continue;
+    seen.add(link);
+    const pubDate = toValidDate(textOf(item.pubDate));
     if (pubDate && pubDate < cutoff) continue; // too old to serve, so not stored
     out.push({
-      link: item.link,
-      title: item.title ?? null,
-      content: item["content:encoded"] ?? item.content ?? null,
+      link,
+      title: textOf(item.title),
+      content: textOf(item["content:encoded"]) ?? textOf(item.content),
       pubDate,
-      guid: item.guid ?? null,
+      guid: textOf(item.guid),
       // Relative media URLs resolve against the feed URL; without one they are refused
       image: storyImageOf(item, feedUrl),
     });
   }
-  return out.sort(byNewest).slice(0, keep);
+  return out
+    .sort(byNewest)
+    .slice(0, keep)
+    .map((item) => ({ ...item, content: feedTextHtml(item.content) }));
 }
 
 /**
@@ -289,11 +317,12 @@ export async function syncFeed(
     where: { feedId: feed.id, link: { notIn: listedUndated }, ...itemsByAge(cutoff, "lt") },
   });
 
+  const title = textOf(raw.title);
   await prisma.feed.update({
     where: { id: feed.id },
     // Set explicitly: the stale check reads it even when nothing else changed.
-    // A fetch without a <title> keeps the stored one
-    data: { updatedAt: new Date(), ...(raw.title ? { title: raw.title } : {}) },
+    // A fetch without a readable <title> keeps the stored one
+    data: { updatedAt: new Date(), ...(title ? { title } : {}) },
   });
 
   const pruned = await pruneFeed(prisma, feed.id, keep);

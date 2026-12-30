@@ -1,7 +1,8 @@
 import { strict as assert } from "node:assert";
 import { execFile } from "node:child_process";
+import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:net";
+import { connect, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -204,27 +205,65 @@ describe("signal handlers", () => {
     assert.equal(output.split("shutting down").length - 1, 1, output);
   });
 
-  test("a collector that never answers does not hold up the shutdown or fail it", async () => {
-    // Accepts connections and never replies: the exporter waits for its own timeout
-    const sockets: import("node:net").Socket[] = [];
-    const silent = createServer((socket) => {
-      sockets.push(socket);
-    });
-    await new Promise<void>((resolve) => silent.listen(0, "127.0.0.1", resolve));
-    const address = silent.address();
-    const collector = typeof address === "object" && address ? address.port : 0;
-    try {
-      const { code, output, ms } = await stopAfterStart({
-        OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${collector}`,
-        OTEL_EXPORTER_OTLP_TIMEOUT: String(COLLECTOR_TIMEOUT_MS),
-        OTEL_METRICS_EXPORTER: "none",
+  // The second time without the exporter's own limit (10 s): the limit of index.ts must do it
+  for (const [name, limit, byServer] of [
+    ["its exporter gives up", { OTEL_EXPORTER_OTLP_TIMEOUT: String(COLLECTOR_TIMEOUT_MS) }, false],
+    ["index.ts gives up", {}, true],
+  ] as const) {
+    test(`a silent collector does not hold up the shutdown or fail it: ${name}`, async () => {
+      // Accepts connections and never replies: the exporter waits for its own timeout
+      const sockets: Socket[] = [];
+      const silent = createServer((socket) => {
+        sockets.push(socket);
       });
-      assert.equal(code, 0, output);
+      await new Promise<void>((resolve) => silent.listen(0, "127.0.0.1", resolve));
+      const address = silent.address();
+      const collector = typeof address === "object" && address ? address.port : 0;
+      try {
+        const { code, output, ms } = await stopAfterStart({
+          OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${collector}`,
+          ...limit,
+          OTEL_METRICS_EXPORTER: "none",
+        });
+        assert.equal(code, 0, output);
+        assert.ok(ms < SHUTDOWN_BUDGET_MS, `took ${ms} ms\n${output}`);
+        assert.ok(sockets.length > 0, "the exporter tried to reach the collector");
+        assert.equal(
+          output.includes("error while stopping telemetry: timed out"),
+          byServer,
+          output,
+        );
+      } finally {
+        for (const socket of sockets) socket.destroy();
+        await new Promise<void>((resolve) => silent.close(() => resolve()));
+      }
+    });
+  }
+
+  test("a request that never ends does not hold up the shutdown, which then exits 1", async () => {
+    let client: Socket | undefined;
+    try {
+      const { code, output, ms } = await stopAfterStart(
+        { OTEL_SDK_DISABLED: "true" },
+        async (base) => {
+          const socket = connect(Number(new URL(base).port), "127.0.0.1");
+          client = socket;
+          socket.on("error", () => {});
+          await once(socket, "connect");
+          // A body of 100 bytes is announced, none comes. Node answers «100 Continue» once it has
+          // read the headers, so the request is open when the signal comes
+          socket.write(
+            "POST /api/auth/login HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 100\r\nExpect: 100-continue\r\n\r\n",
+          );
+          const [answer] = await once(socket, "data");
+          assert.match(String(answer), /^HTTP\/1\.1 100 /);
+        },
+      );
+      assert.equal(code, 1, output);
+      assert.match(output, /error while closing the server/);
       assert.ok(ms < SHUTDOWN_BUDGET_MS, `took ${ms} ms\n${output}`);
-      assert.ok(sockets.length > 0, "the exporter tried to reach the collector");
     } finally {
-      for (const socket of sockets) socket.destroy();
-      await new Promise<void>((resolve) => silent.close(() => resolve()));
+      client?.destroy();
     }
   });
 

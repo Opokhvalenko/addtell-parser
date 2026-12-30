@@ -16,23 +16,24 @@ type Spec = { tags?: Array<{ name: string }>; paths: Record<string, Record<strin
 /** The codes each operation documents: the plan's responses table (feat/api-docs-tags, step 1). */
 const EXPECTED: Record<string, number[]> = {
   "GET /health": [200, 503],
+  "GET /health/db": [200, 503],
   "GET /api/health": [200, 503],
   "POST /api/auth/register": [201, 400, 409, 429, 503],
   "POST /api/auth/login": [200, 400, 401, 429, 503],
   "POST /api/auth/demo": [200, 400, 404, 429],
-  "POST /api/auth/refresh": [200, 401, 409, 429],
+  "POST /api/auth/refresh": [200, 401, 403, 409, 429],
   "GET /api/auth/me": [200, 401, 429],
-  "POST /api/auth/logout": [200, 429],
+  "POST /api/auth/logout": [200, 403, 429],
   "GET /api/analytics/stats": [200, 400, 401, 429, 503],
   "GET /api/analytics/stats/export": [200, 400, 401, 429, 503],
   "GET /api/analytics/summary": [200, 400, 429, 503],
   "POST /api/analytics/events": [204, 400, 413, 429],
   "GET /api/bid": [200, 204, 400, 429],
   "GET /api/adserver/line-items": [200, 401, 429],
-  "POST /api/adserver/line-items": [201, 400, 401, 404, 409, 429],
+  "POST /api/adserver/line-items": [201, 400, 401, 404, 409, 429, 503],
   "PATCH /api/adserver/line-items/{id}": [200, 400, 401, 404, 429],
   "DELETE /api/adserver/line-items/{id}": [204, 400, 401, 404, 429],
-  "POST /api/ads/lineitems": [201, 400, 401, 404, 409, 413, 429],
+  "POST /api/ads/lineitems": [201, 400, 401, 404, 409, 413, 429, 503],
   "GET /api/creative-images/{key}": [200, 404, 429],
   "GET /api/feed": [200, 400, 429, 502],
   "GET /api/article/{id}": [200, 400, 404, 429, 502, 503],
@@ -45,7 +46,7 @@ const EXPECTED: Record<string, number[]> = {
 };
 
 /** Health answers 503 with its own report, so its 503 is not the error body. */
-const NOT_ERROR_BODY = new Set(["GET /health 503", "GET /api/health 503"]);
+const NOT_ERROR_BODY = new Set(["GET /health 503", "GET /health/db 503", "GET /api/health 503"]);
 
 describe("API docs: tags, summaries and response codes", () => {
   let app: FastifyInstance;

@@ -11,7 +11,7 @@ import Fastify, {
 import configPlugin, { loadConfig } from "./config/index.js";
 import type { Config } from "./config/schema.js";
 import { pathOf } from "./telemetry/labels.js";
-import { EDGE_SECRET_HEADER } from "./utils/client-ip.js";
+import { EDGE_SECRET_HEADER, networkOf } from "./utils/client-ip.js";
 import { forwardedShape } from "./utils/forwarded-shape.js";
 import { isPublicAddress } from "./utils/safe-fetch.js";
 
@@ -21,7 +21,8 @@ export type AppOptions = Partial<FastifyServerOptions>;
 
 /**
  * Fastify's request log fields plus `clientIp`: `remoteAddress` is Render's internal hop, the
- * same for every request; `clientIp` is the address rate limits count (`client-ip.ts`).
+ * same for every request; `clientIp` is the address rate limits count (`client-ip.ts`). Of both
+ * only the network is logged, not the full address.
  * `forwardedShape` shows the forwarding headers as address classes, never addresses. The URL
  * goes without its query string: queries may carry tokens or personal data (`?url=`, `?email=`).
  */
@@ -34,9 +35,9 @@ function serializeRequest(request: FastifyRequest): Record<string, string | numb
     url: pathOf(request.url),
     ...(typeof version === "string" ? { version } : {}),
     host: request.host,
-    remoteAddress: request.ip,
+    remoteAddress: networkOf(request.ip),
     ...(port === undefined ? {} : { remotePort: port }),
-    clientIp: request.clientIp,
+    clientIp: networkOf(request.clientIp),
     forwardedShape: forwardedShape(request),
   };
 }

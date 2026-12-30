@@ -3,11 +3,13 @@ import { after, before, beforeEach, describe, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import Fastify, { type FastifyInstance } from "fastify";
 import fp from "fastify-plugin";
+import { parseFeedXml } from "../src/modules/feed/feedParser.js";
 import { createFeedRefresher, type FeedRefresher } from "../src/modules/feed/feedRefresh.js";
 import {
   NEVER_SYNCED,
   type ParsedFeed,
   readStoredFeed,
+  syncFeed,
   toItemData,
 } from "../src/modules/feed/feedService.js";
 import { allowedFeedUrls } from "../src/modules/feed/sources.js";
@@ -92,6 +94,154 @@ describe("Feed refresh", () => {
     const stored = await app.prisma.feed.findUniqueOrThrow({ where: { url } });
     assert.equal(stored.title, "Hacker News");
     assert.ok(stored.updatedAt.getTime() > feed.updatedAt.getTime());
+  });
+
+  // rss-parser hands over an object for an empty element with an attribute
+  describe("a feed element that is not text counts as missing", () => {
+    const good = `<item><title>Good</title><link>https://news.example/good</link><guid>g</guid></item>`;
+    const bad = {
+      title: "Bad",
+      link: "https://news.example/bad",
+      guid: "b",
+      pubDate: null as Date | null,
+    };
+
+    /** Collects `item` and a good story, which must be stored whatever `item` is. */
+    async function collect(item: string, channelTitle = "<title>News</title>") {
+      const url = "https://feeds.example/rss";
+      const xml = `<rss version="2.0"><channel>${channelTitle}${item}${good}</channel></rss>`;
+      await syncFeed(app, url, () => parseFeedXml(xml));
+      const feed = await app.prisma.feed.findUniqueOrThrow({
+        where: { url },
+        include: { items: { orderBy: { link: "asc" } } },
+      });
+      assert.notEqual(feed.updatedAt.getTime(), NEVER_SYNCED.getTime(), "the feed is synced");
+      const stories = feed.items.map(({ title, link, guid, pubDate }) => ({
+        title,
+        link,
+        guid,
+        pubDate,
+      }));
+      assert.deepEqual(stories.at(-1), {
+        title: "Good",
+        link: "https://news.example/good",
+        guid: "g",
+        pubDate: null,
+      });
+      return { title: feed.title, others: stories.slice(0, -1) };
+    }
+
+    const link = `<link>${bad.link}</link>`;
+
+    test("pubDate: the story is stored without a date", async () => {
+      const { others } = await collect(
+        `<item><title>Bad</title>${link}<guid>b</guid><pubDate a="b"/></item>`,
+      );
+      assert.deepEqual(others, [bad]);
+    });
+
+    test("link: only that story is left out", async () => {
+      const { others } = await collect(
+        `<item><title>Bad</title><link a="b"/><guid>b</guid></item>`,
+      );
+      assert.deepEqual(others, []);
+    });
+
+    test("title: the story is stored without a title", async () => {
+      const { others } = await collect(`<item><title a="b"/>${link}<guid>b</guid></item>`);
+      assert.deepEqual(others, [{ ...bad, title: null }]);
+    });
+
+    test("guid: the story is stored without a guid", async () => {
+      const { others } = await collect(`<item><title>Bad</title>${link}<guid a="b"/></item>`);
+      assert.deepEqual(others, [{ ...bad, guid: null }]);
+    });
+
+    test("title of the feed: synced, and a stored title stays", async () => {
+      assert.equal((await collect("", `<title a="b"/>`)).title, null);
+      assert.equal((await collect("")).title, "News");
+      assert.equal((await collect("", `<title a="b"/>`)).title, "News");
+    });
+  });
+
+  test("an undated story whose link has half a character is left out, the rest is stored", async () => {
+    const url = "https://feeds.example/rss";
+    const xml = `<rss version="2.0"><channel><title>News</title>
+      <item><title>Bad</title><link>https://news.example/a&#xD800;b</link></item>
+      <item><title>Good</title><link>https://news.example/good</link></item></channel></rss>`;
+    await syncFeed(app, url, () => parseFeedXml(xml));
+    const feed = await app.prisma.feed.findUniqueOrThrow({
+      where: { url },
+      include: { items: true },
+    });
+    assert.notEqual(feed.updatedAt.getTime(), NEVER_SYNCED.getTime(), "the feed is synced");
+    assert.deepEqual(
+      feed.items.map((item) => item.title),
+      ["Good"],
+    );
+  });
+
+  test("half a character in the title of the feed: synced, and a stored title stays", async () => {
+    const url = "https://feeds.example/rss";
+    const collect = async (title: string) => {
+      const xml = `<rss version="2.0"><channel><title>${title}</title>
+        <item><title>Good</title><link>https://news.example/good</link></item></channel></rss>`;
+      await syncFeed(app, url, () => parseFeedXml(xml));
+      return app.prisma.feed.findUniqueOrThrow({ where: { url }, include: { items: true } });
+    };
+
+    const first = await collect("Ne&#xD800;ws");
+    assert.equal(first.title, null, "an unreadable title counts as missing");
+    assert.notEqual(first.updatedAt.getTime(), NEVER_SYNCED.getTime(), "the feed is synced");
+    assert.equal(first.items.length, 1);
+
+    assert.equal((await collect("News 😀")).title, "News 😀");
+    await app.prisma.feed.update({ where: { url }, data: { updatedAt: NEVER_SYNCED } });
+    const later = await collect("Ne&#xD800;ws");
+    assert.equal(later.title, "News 😀", "the stored title stays");
+    assert.notEqual(later.updatedAt.getTime(), NEVER_SYNCED.getTime(), "the time is updated");
+  });
+
+  test("half a character in the title, guid and text of every story: all are stored", async () => {
+    const url = "https://feeds.example/rss";
+    const story = (n: number) => `<item><title>a&#xD800;b</title><guid>g&#xDC00;</guid>
+      <link>https://news.example/${n}</link><description>t&#xD800;</description></item>`;
+    const xml = `<rss version="2.0"><channel><title>News</title>${story(1)}${story(2)}
+      </channel></rss>`;
+    await syncFeed(app, url, () => parseFeedXml(xml));
+    const feed = await app.prisma.feed.findUniqueOrThrow({
+      where: { url },
+      include: { items: { orderBy: { link: "asc" } } },
+    });
+    assert.notEqual(feed.updatedAt.getTime(), NEVER_SYNCED.getTime(), "the feed is synced");
+    assert.deepEqual(
+      feed.items.map(({ link, title, guid, content }) => ({ link, title, guid, content })),
+      [1, 2].map((n) => ({
+        link: `https://news.example/${n}`,
+        title: null,
+        guid: null,
+        content: null,
+      })),
+    );
+  });
+
+  test("half a character written twice escaped, or as an HTML entity, is stored as text", async () => {
+    const url = "https://feeds.example/rss";
+    // Still plain letters after the XML is read: the HTML parser is what turns them into characters
+    const xml = `<rss version="2.0"><channel><title>News</title>
+      <item><title>One</title><link>https://news.example/1</link>
+        <description>a&amp;#xD800;b &amp;#55296; &amp;#xDC00; 😀</description></item>
+      <item><title>Two</title><link>https://news.example/2</link>
+        <description>a&amp;amp;#xD800;b</description></item></channel></rss>`;
+    await syncFeed(app, url, () => parseFeedXml(xml));
+    const feed = await app.prisma.feed.findUniqueOrThrow({
+      where: { url },
+      include: { items: { orderBy: { link: "asc" } } },
+    });
+    assert.deepEqual(
+      feed.items.map((item) => item.content),
+      ["<p>a\uFFFDb \uFFFD \uFFFD 😀</p>", "<p>a&amp;#xD800;b</p>"],
+    );
   });
 
   test("only the newest `keep` items of a large feed are written, undated ones last", () => {
@@ -442,7 +592,7 @@ describe("Feed refresh", () => {
     const { parse } = fakeParser(() => ({
       items: items("down", 2, recent()).map((item) => ({
         ...item,
-        content: tooLarge,
+        title: tooLarge,
       })),
     }));
 

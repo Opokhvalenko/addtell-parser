@@ -4,6 +4,7 @@ import { type TSchema, Type } from "@sinclair/typebox";
 const ERROR_DESCRIPTIONS = {
   400: "Invalid request",
   401: "Not signed in, or the session has expired",
+  403: "Refused: a page of another site sent the request",
   404: "Not found",
   409: "Conflict",
   413: "Request body too large",

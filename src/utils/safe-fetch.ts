@@ -102,21 +102,17 @@ for (const [network, prefix] of [
   blocked.addSubnet(network, prefix, "ipv4");
 }
 for (const [network, prefix] of [
-  ["::", 128], // unspecified
-  ["::1", 128], // loopback
-  ["fc00::", 7], // unique local
-  ["fe80::", 10], // link-local
-  ["ff00::", 8], // multicast
+  ["2001::", 23], // special uses, Teredo (embeds an obfuscated client IPv4) among them
   ["2001:db8::", 32], // documentation
-  ["64:ff9b::", 96], // NAT64 (embeds an IPv4 address)
-  // Transition forms that embed an IPv4 address the IPv4 list above never sees: through a relay
-  // the request could reach a private IPv4 target
-  ["2002::", 16], // 6to4 (2002:AABB:CCDD::/48 embeds IPv4 AA.BB.CC.DD)
-  ["2001::", 32], // Teredo (embeds the server and an obfuscated client IPv4)
-  ["::", 96], // IPv4-compatible, deprecated (::7f00:1 is 127.0.0.1); also covers :: and ::1
+  ["2002::", 16], // 6to4: embeds an IPv4 address the IPv4 list above never sees
+  ["3fff::", 20], // documentation
 ] as const) {
   blocked.addSubnet(network, prefix, "ipv6");
 }
+
+/** The addresses given out to hosts on the internet; all others, NAT64 too, are refused. */
+const globalIpv6 = new BlockList();
+globalIpv6.addSubnet("2000::", 3, "ipv6");
 
 const IPV4_MAPPED_PREFIX = "::ffff:";
 
@@ -127,7 +123,8 @@ export function isPublicAddress(address: string): boolean {
   if (family === 6 && address.toLowerCase().startsWith(IPV4_MAPPED_PREFIX)) {
     return isPublicAddress(address.slice(IPV4_MAPPED_PREFIX.length));
   }
-  return !blocked.check(address, family === 4 ? "ipv4" : "ipv6");
+  if (family === 4) return !blocked.check(address, "ipv4");
+  return globalIpv6.check(address, "ipv6") && !blocked.check(address, "ipv6");
 }
 
 /**

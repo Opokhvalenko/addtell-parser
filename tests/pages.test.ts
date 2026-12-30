@@ -211,13 +211,13 @@ describe("server-rendered line-item form", () => {
   });
 });
 
-describe("the limit named by the form", () => {
+describe("the limit named by the form and by the list of own ads", () => {
   // Every form submit makes an ad and a creative, so whichever cap is lower stops it first
   for (const [ads, creatives, lower] of [
     ["7", "3", "3"],
-    ["3", "7", "3"],
+    ["4", "9", "4"],
   ] as const) {
-    test(`ads cap ${ads}, creatives cap ${creatives} → the form names ${lower}`, async () => {
+    test(`ads cap ${ads}, creatives cap ${creatives} → both name ${lower}`, async () => {
       // createTestApp starts from an empty database
       const capped = await createTestAppWithEnv({
         MAX_LINE_ITEMS_PER_USER: ads,
@@ -237,6 +237,14 @@ describe("the limit named by the form", () => {
         });
         assert.equal(res.statusCode, 200);
         assert.ok(res.body.includes(`data-ad-limit="${lower}"`), `the form names ${lower}`);
+
+        const list = await capped.inject({
+          method: "GET",
+          url: "/api/adserver/line-items",
+          headers: { cookie: `token=${token}` },
+        });
+        assert.equal(list.statusCode, 200);
+        assert.deepEqual(list.json(), { items: [], limit: Number(lower) });
       } finally {
         await closeTestApp(capped);
       }

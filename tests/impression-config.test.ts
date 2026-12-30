@@ -3,7 +3,7 @@ import { describe, test } from "node:test";
 import { EnvSchema } from "../src/config/schema.js";
 import { closeTestApp, createTestAppWithEnv } from "./setup.js";
 
-// Its own file: each case boots an app, and `config.test.ts` is close to the 20 s file timeout
+// Its own file: each case boots an app, and `config.test.ts` is long already
 describe("impression bounds (ABE-R37)", () => {
   const { properties } = EnvSchema;
 

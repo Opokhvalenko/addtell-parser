@@ -15,7 +15,8 @@ services:
     # Same as the dashboard setting: deploy a push to main only after its GitHub checks pass
     autoDeployTrigger: checksPass
 
-    # The variables production sets (names only; meaning and defaults in src/config/schema.ts).
+    # The variables production sets (names only; meaning and defaults in
+    # src/config/schema.ts, those of OTEL_* in the README, Observability).
     # NODE_ENV comes from the Dockerfile.
     envVars:
       # Secrets
@@ -53,4 +54,36 @@ services:
         sync: false
       # The fallback feed when FEEDS_SOURCES is empty (the schema default is a placeholder)
       - key: DEFAULT_FEED_URL
+        sync: false
+      # Analytics on Tinybird: the store, its two tokens and the write budget (README)
+      - key: ANALYTICS_STORE
+        sync: false
+      - key: TINYBIRD_APPEND_TOKEN
+        sync: false
+      - key: TINYBIRD_READ_TOKEN
+        sync: false
+      - key: ANALYTICS_GLOBAL_EVENTS_PER_MINUTE
+        sync: false
+      - key: ANALYTICS_FLUSH_MS
+        sync: false
+      # Upstash, the second cache level of the Tinybird reads
+      - key: REDIS_URL
+        sync: false
+      # The API docs, off in production unless "true"
+      - key: SWAGGER_ENABLE
+        sync: false
+      - key: SWAGGER_UI
+        sync: false
+      # Export to Grafana Cloud (the headers hold a write-only token)
+      - key: OTEL_EXPORTER_OTLP_ENDPOINT
+        sync: false
+      - key: OTEL_EXPORTER_OTLP_HEADERS
+        sync: false
+      - key: OTEL_EXPORTER_OTLP_PROTOCOL
+        sync: false
+      - key: OTEL_EXPORTER_OTLP_TIMEOUT
+        sync: false
+      - key: OTEL_METRIC_EXPORT_INTERVAL
+        sync: false
+      - key: OTEL_SERVICE_NAME
         sync: false

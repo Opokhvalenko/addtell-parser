@@ -1,10 +1,12 @@
 # AdTell Backend — Ad Server & News API
 
+[![CI](https://github.com/Opokhvalenko/addtell-parser/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Opokhvalenko/addtell-parser/actions/workflows/ci.yml)
+
 Backend service for a news platform with programmatic ad serving, real-time analytics, and full observability. Handles RSS feed aggregation, header bidding auctions, user authentication, and event tracking.
 
 ## Demo
 
-- [Live site](https://adtell-react-app.vercel.app) (the frontend that uses this API): press **Try the demo account** to sign in to a shared demo account, no password; the session lasts 2 hours (see `POST /api/auth/demo` under [Auth](#auth)).
+- [Live site](https://adtell-react-app.vercel.app) (the frontend that uses this API, [its repository](https://github.com/Opokhvalenko/Adtell-react-app)): press **Try the demo account** to sign in to a shared demo account, no password; the session lasts 2 hours (see `POST /api/auth/demo` under [Auth](#auth)).
 - [API Docs (Swagger)](https://adtell-api.onrender.com/docs)
 
 The API runs on Render's free plan and sleeps after 15 idle minutes: the first request after that can take about a minute.
@@ -143,8 +145,10 @@ that send their own. The key is, in this order:
 3. **Otherwise** (local runs, health checks, an odd chain): the peer, as before.
 
 `TRUST_PROXY_HOPS` stays 1: with 2 the peer becomes the Cloudflare egress and step 2 falls back to
-it. IPv6 addresses are counted per /64. The request log shows `remoteAddress`, `clientIp` and
-`forwardedShape` (the chain as address classes, no addresses). A header that came but was not used
+it. IPv6 addresses are counted per /64. The request log shows `remoteAddress` and `clientIp` cut
+to their network (IPv4 to its /24, `203.0.113.0`; IPv6 to its /48), enough to see one network behind a
+flood, not one person, and `forwardedShape` (the chain as address classes, no addresses). The limits
+count the full address. A header that came but was not used
 (no secret set here, a wrong one, a bad visitor header, `cf-connecting-ip` with a chain of another
 shape) is logged as a warning at most once an hour per reason, with `rejectedSinceLastWarning`:
 after a drift that count is large.
@@ -174,31 +178,34 @@ JSON request bodies: a text that becomes an infinite number in a number field (`
 
 ### Health
 
-- `GET /health` and `GET /api/health` — one handler: server and database status (Render probes `/api/health`; the Docker `HEALTHCHECK` and the FE deploy check use `/health`); on Tinybird `checks.tinybird` comes from the app's own writes (a failed write marks it down until the next success or 15 min), never from a call to Tinybird
+- `GET /health` and `GET /api/health` — one handler: server and database status (Render probes `/api/health`; the Docker `HEALTHCHECK` and the FE deploy check use `/health`); on Tinybird `checks.tinybird` comes from the app's own writes (a failed write marks it down until the next success or 15 min), never from a call to Tinybird. `checks.ttl` is there only when a TTL index (the automatic deletion of old rows) could not be made or checked at the start: `status` is then `degraded`, still 200. The reason is one ERROR line in the log of that start, and it stays until the next start
+- `GET /health/db` — the database only: `{ status, timestamp }`, 200 or 503. `/health` stays 200 (`degraded`) while anything else works; this one does not. Both read one result, kept `HEALTH_CACHE_MS` (2 s), so calls do not ping the database more often
 
 ### Auth
 
 - `POST /api/auth/register` — create user (Argon2 hash)
 - `POST /api/auth/login` — login (JWT in HttpOnly cookie)
-- `POST /api/auth/refresh` — new access and refresh tokens from the refresh cookie (valid 7 days, stored as a hash, rotated on every use; a reused old token revokes every session of the user, but one revoked less than 30 s ago, as a rule by another tab, answers 409 and leaves the cookies alone); no body; 401 without a valid refresh token
-- `POST /api/auth/logout` — revoke the refresh token and clear the session cookies
+- `POST /api/auth/refresh` — new access and refresh tokens from the refresh cookie (valid 7 days, stored as a hash, rotated on every use; a reused old token revokes every session of the user, but one revoked less than 30 s ago, as a rule by another tab, answers 409 and leaves the cookies alone); no body; 401 without a valid refresh token; 403 when a page of another site sent it (`Sec-Fetch-Site: cross-site`), the cookies stay
+- `POST /api/auth/logout` — revoke the refresh token and clear the session cookies; the same 403 for another site
 - `POST /api/auth/demo` — session of the `DEMO_ACCOUNT_EMAIL` account (404 when not configured): an access token only, valid 2 hours, no refresh token and nothing stored; after 2 hours the visitor presses the demo button again; each sign-in puts back the demo account's 5 sample ads (one per slot size, one paused) and removes visitor ads older than 2 hours
 - `GET /api/auth/me` — current user (requires auth)
 
 ### Feed
 
-- `GET /api/feed` — news feed (cached, RSS parsed). `updatedAt` is when the feed was last collected (absent until the first collection has finished). `?force=1` collects the feed now instead of reading the stored items, at most once a minute per feed for all callers and the cron job together: parallel calls share one fetch, and inside the minute, or when the source fails, the answer is the stored items with their old `updatedAt` (502 when nothing is stored). A plain read of a feed with nothing stored collects it whatever the minute. Any other `force` is a 400. Every item has `image`: an absolute `https` URL of the story's picture (≤ 2048 characters, no credentials), or `null`. The picture comes from the RSS item (`media:content`, `media:thumbnail`, an image `enclosure`) or, when it has none, from a background image lookup after each sync: up to `FEED_IMAGE_LOOKUPS` story pages per feed per refresh (default 20, `0` = off), 3 at a time, through the same SSRF-guarded fetch as articles, reading only the `<head>` (≤ 512 KB, 5 s) for `og:image`, `og:image:secure_url` or `twitter:image`. The lookup never delays an answer: pictures show up on a later read. A failed page is tried again no sooner than 1 hour later, at most 3 times; the server never downloads the image itself
+- `GET /api/feed` — news feed (cached, RSS parsed). `updatedAt` is when the feed was last collected (absent until the first collection has finished). `?force=1` collects the feed now instead of reading the stored items, at most once a minute per feed for all callers and the cron job together: parallel calls share one fetch, and inside the minute, or when the source fails, the answer is the stored items with their old `updatedAt` (502 when nothing is stored). A plain read of a feed with nothing stored collects it whatever the minute. Any other `force` is a 400. Only items with an `http` or `https` link of at most 2048 characters are stored, and `content` is text only: HTML with one `<p>` per line, escaped, without attributes, links or pictures (`feedText.ts`); it is absent when the item has no text or is over 20 000 characters, 500 elements, 1000 nodes, 500 attributes or 64 levels. Every item has `image`: an absolute `https` URL of the story's picture (≤ 2048 characters, no credentials), or `null`. The picture comes from the RSS item (`media:content`, `media:thumbnail`, an image `enclosure`) or, when it has none, from a background image lookup after each sync: up to `FEED_IMAGE_LOOKUPS` story pages per feed per refresh (default 20, `0` = off), 3 at a time, through the same SSRF-guarded fetch as articles, reading only the `<head>` (≤ 512 KB, 5 s) for `og:image`, `og:image:secure_url` or `twitter:image`. The lookup never delays an answer: pictures show up on a later read. A failed page is tried again no sooner than 1 hour later, at most 3 times; the server never downloads the image itself
 - `GET /api/article/:id` — public: the article of a feed item with sanitized HTML. The HTML keeps headings, paragraphs, lists, quotes, code, images, links and data tables (`th` and `td` with `colspan` / `rowspan` from 2 to 100); a layout table is unwrapped, a `div` with text only becomes a paragraph, and navigation, short breadcrumbs, "Edit this page" links, diagram sources, Hacker News "reply" links and empty list items are left out. When the page names one element as the text of its story (`itemprop="articleBody"` or a class such as `prose`, `entry-content`) and it holds at least 200 characters and 75 % of the text, the short pieces, asides, link lists and small pictures around it are left out too; headings and a `<p class="subtitle">` before it, pictures, tables, code and whole sentences stay (`articleBody.ts`). Whitespace stands at every block and button edge and between two links that touch with a letter or digit on both sides (not inside `<pre>`), so words are not glued together (`articleFates.ts`, `articleBoilerplate.ts`, `articleBlocks.ts`, `articleLinks.ts`). Only items the feed serves (fresh, from a configured source); the server fetches the item's stored link, never a URL from the caller. A parsed article is kept in memory for `ARTICLE_CACHE_MS` (default 10 min; at most 20 stories, none over 500 000 characters), and readers who open one story at the same time share one parse, because a parse takes seconds of CPU on a small instance. The parse runs in one worker thread (`src/modules/feed/articlePool.ts`), loaded when the server starts listening, one story at a time, so it does not block other requests; a parse past 20 s or over the worker's 256 MB heap fails with 502 and the worker is replaced. A failed site is not kept. 400 bad id or unsafe link, 404 not a feed article, 429 over `ARTICLE_RATE_LIMIT_MAX` per minute (default 30), 503 over `ARTICLE_MAX_IN_FLIGHT` parses at once (default 8), 502 the site failed, answered something other than HTML (`content-type` not `text/html` / `application/xhtml+xml`; none counts as HTML), or sent a page over the parse limits: 50 000 elements or 512 levels of nesting (`src/utils/html-limits.ts`; real pages have under 17 000 and 40). The story-image lookup applies the same limits and finds no picture past them
-- `GET /api/article?url=...` — the same for signed-in users by URL; only the link of a served feed item (404 otherwise), with the same limits (own per-client counter, shared parse cap and article cache). Kept until the site uses `/article/:id`
+- `GET /api/article?url=...` — the same for signed-in users by URL; only the link of a served feed item (404 otherwise), with the same limits (own per-client counter, shared parse cap and article cache). The site no longer uses it: it reads `/api/article/:id`
 
 ### Ad Server
 
 - `POST /api/adserver/line-items` — create a line item (JSON, requires auth)
-- `GET /api/adserver/line-items` — `{ items }`: the caller's own line items, newest first (ties by id), at most 1000 (requires auth)
+- `GET /api/adserver/line-items` — `{ items, limit }`: the caller's own line items, newest first (ties by id), at most 1000, and how many ads an account can have when each has its own creative, as the form makes them: the lower of `MAX_LINE_ITEMS_PER_USER` and `MAX_CREATIVES_PER_USER` (requires auth)
 - `PATCH /api/adserver/line-items/:id` — body `{ active }`: pause or resume one of the caller's line items (requires auth)
 - `DELETE /api/adserver/line-items/:id` — delete one of the caller's line items → `204` (requires auth). For both: another user's id, an unknown id and a malformed id all get the same `404`
+- `GET /api/creative-images/:key` — public: a stored picture of an ad by its random key (404 when unknown); the ad markup points at it
 - `POST /api/ads/lineitems` — the same from the "Create ad" form (multipart, optional image, requires auth)
   - HTML creatives: at most 20 000 characters, sanitized by DOMPurify to a small allowlist of tags. Before that the markup is parsed as DOMPurify's jsdom parses it (scripts off) and refused with 400 past 500 nodes (elements, text and comments), 64 levels of nesting, 500 attributes or 40 000 attribute characters (`MAX_CREATIVE_NODES`, `MAX_CREATIVE_DEPTH`, `MAX_CREATIVE_ATTRS`, `MAX_CREATIVE_ATTR_CHARS` in `src/modules/adserver/creative.ts`): the HTML spec re-creates open formatting elements in every new paragraph, so 11 KB of markup could otherwise build 157 000 elements, and DOMPurify's cost of unwrapping a disallowed tag grows with the square of its children, text and comments included (20 000 characters of `<x>` and `a<!>` took 7 s or more). The check runs before the line item cap, so a refused request never prunes the demo account's ads
+  - Caps: `MAX_LINE_ITEMS_PER_USER` and `MAX_CREATIVES_PER_USER` (20 each) per account → `409`; `MAX_STORED_CREATIVES` (1000) for all accounts together → `503`, because pictures are stored in the free 512 MB database and accounts are free to open. The demo account is held by its own caps only: its oldest ads make room. Delete ads through the API, not as rows in the database: MongoDB does not remove their pictures, and pictures whose creative is gone take space and count once pictures outnumber creatives (`npm run prune:legacy-images -- --apply` removes them; `--yes` too for a remote database)
 - `GET /api/bid?size=300x250&type=banner` — public: the best line item for a slot (filtering pipeline, country from the site's edge header, frequency cap per visitor). A `geo` in the query is a 400 `geo is set by the server`. With `floorCpm` (≥ 0) only line items whose bid price reaches the floor take part; the bid price is the `cpm` of the answer: `maxCpm`, else `minCpm`, else 0 (so `floorCpm=0.5` serves a 1.2–2.4 item at 2.4, `floorCpm=2.41` does not). Frequency cap: a line item with `frequencyPerDay` N is served to one visitor (the signed `uid` cookie) at most N times per window of `FREQUENCY_WINDOW_HOURS` counted from the Unix epoch (24 h, the default, is a UTC day: a cap-1 ad seen at 23:59 UTC can be seen again at 00:01). Each served bid raises one counter document `FrequencyCounter` `{ _id: "<uid>:<lineItemId>:<window>", n, expiresAt }` in one conditional update (`n < N`), so parallel bids of one visitor never pass the cap; the counter expires at its window end (TTL index on `expiresAt`). Uncapped line items read and write nothing. A budget across all visitors bounds only new counters: `IMPRESSION_GLOBAL_PER_MINUTE` (600) a minute and `IMPRESSION_MAX_STORED` stored (200 000 ≈ 43 MB). A visitor already at the cap stays capped whatever the budget; parallel first bids of one visitor each take a unit of the budget, though one creates the counter, and those the budget refuses are served uncounted; beyond the budget a new visitor is served uncounted, so the cap is best-effort until there is room again. While the stored count cannot be read no counter is created, the skips count as `stored_cap` and `adserver: could not count frequency counters, none created` is logged. A failed counter update or read serves the ad uncounted (skip `error`, `adserver: frequency counter failed, ad served uncounted` logged at most once a minute). Budget skips are logged at most once a minute (`adserver: impressions served but not counted`); all skips are counted in `adserver_impressions_skipped_total{reason}` (`rate`, `stored_cap`, `error`)
 - `GET /create-lineitem` — the server-rendered "Create ad" form (requires auth)
 
@@ -316,7 +323,7 @@ headers and cookies, user agents, database queries and their values, error messa
 values, URLs or addresses (only the error class and the call sites stay, also for messages logged
 as plain strings), the path of outgoing calls (only scheme and host: the URL may be one a user
 chose), host, OS and process details of the server, spans of health checks (`/health`,
-`/api/health`) and of `/metrics`, traces of queries outside a request (startup, cron). Email and IP
+`/health/db`, `/api/health`) and of `/metrics`, traces of queries outside a request (startup, cron). Email and IP
 addresses (`name@domain.tld`) quoted in any other log string are replaced too; such strings are cut
 to 2048 characters first. Field names are not rewritten. The rules live in
 `src/telemetry/sanitize.ts` and run in front of every exporter.
@@ -338,8 +345,8 @@ included. A span is marked failed only when the client gets a 5xx (a 409 conflic
 
 Health checks also write no access line to Render's log: the route logs at `warn`, so a failed
 check still shows. `/metrics` exists only with `METRICS_TOKEN` (off in production); a scrape
-writes access lines and log records like any request. Render's own log keeps the full lines otherwise (with the client IP, without
-the query string).
+writes access lines and log records like any request. Render's own log keeps the full lines otherwise (the client's network only,
+without the query string).
 
 Production settings (Render, values never in git): `OTEL_EXPORTER_OTLP_ENDPOINT`,
 `OTEL_EXPORTER_OTLP_HEADERS` (a write-only token), `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`
@@ -357,8 +364,8 @@ To switch the export off in production, remove `OTEL_EXPORTER_OTLP_ENDPOINT` and
 the three metrics above. Panels: **Requests / s**, **5xx share**, **p95 latency**, **RSS now**,
 **Requests / s by status code**, **Latency p50 / p95 / p99**, **Top routes**,
 **Slowest routes (p95)**, **Memory**. **Top routes** hides routes with no requests in the range
-(an `increase()` below 0.5 rounds to 0, so it is hidden too). Health checks and the scrape (`/health`, `/api/health`,
-`/metrics`) are left out of every HTTP panel. Metrics are pushed every 60 s, so rates use at least
+(an `increase()` below 0.5 rounds to 0, so it is hidden too). Health checks and the scrape (`/health`, `/health/db`,
+`/api/health`, `/metrics`) are left out of every HTTP panel. Metrics are pushed every 60 s, so rates use at least
 a 5-minute window; data appears a few minutes after the first requests. Colours: p95 latency
 turns orange at 500 ms and red at 1000 ms, RSS at 300 MiB and 400 MiB, 5xx share at 1 % and 5 %.
 
@@ -396,8 +403,8 @@ without them `docker compose` stops with `set-in-.env`. MongoDB applies the pass
 `mongo_data` volume. Ports are published on `127.0.0.1` only.
 
 ```bash
-docker compose up -d                      # ClickHouse and backend
-docker compose --profile local-db up -d   # the same plus MongoDB (replica set)
+docker compose up -d clickhouse                        # ClickHouse only
+docker compose --profile local-db up -d clickhouse mongo-setup   # the same plus MongoDB (replica set)
 ```
 
 MongoDB and its keyfile / replica-set setup run only with `--profile local-db`. The `backend` service takes
@@ -413,6 +420,7 @@ npm run dev:db         # Local Mongo replica set for development (port 27018, da
 npm run build          # TypeScript + Tailwind CSS, from an empty dist/
 npm start              # Production server
 npm test               # Run tests (Node.js test runner)
+npm run test:coverage  # The same without the timed tests; fails below 95 % of lines or 90 % of branches
 npm run lint           # Biome check
 npm run audit:prod     # npm audit of production deps against audit-allowlist.json (CI gate)
 npm run prisma:generate # Generate Prisma client

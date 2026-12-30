@@ -19,6 +19,7 @@ import { getAdMarkup, getCreativeSize, resolveCpm } from "./service/bid-response
 import { createLineItem } from "./service/create.js";
 import { deleteOwnLineItem, listOwnLineItems, setLineItemActive } from "./service/manage.js";
 import { pickLineItem } from "./service/pick.js";
+import { ownAdLimit } from "./service/quota.js";
 import type { SizeKey } from "./types.js";
 import {
   assertMatches,
@@ -173,11 +174,14 @@ const routes: FastifyPluginAsync = async (app) => {
     {
       schema: {
         tags: TAGS,
-        summary: "The signed-in user's line items",
+        summary: "The signed-in user's line items and the limit of ads per account",
         response: { 200: OwnLineItemList, ...errorResponses(401, 429) },
       },
     },
-    async (req) => ({ items: await listOwnLineItems(app, ownerOf(req)) }),
+    async (req) => ({
+      items: await listOwnLineItems(app, ownerOf(req)),
+      limit: ownAdLimit(app),
+    }),
   );
 
   app.patch<{ Params: LineItemParams; Body: LineItemPatchBody }>(
@@ -224,7 +228,7 @@ const routes: FastifyPluginAsync = async (app) => {
         tags: TAGS,
         summary: "Create a line item with an HTML creative or an existing creativeId",
         body: lineItemBody,
-        response: { 201: CreatedLineItem, ...errorResponses(400, 401, 404, 409, 429) },
+        response: { 201: CreatedLineItem, ...errorResponses(400, 401, 404, 409, 429, 503) },
       },
       config: { rateLimit: createLimit },
     },
@@ -241,7 +245,7 @@ const routes: FastifyPluginAsync = async (app) => {
       schema: {
         tags: TAGS,
         summary: "Create a line item from the «Create ad» form (multipart, optional image)",
-        response: { 201: CreatedLineItem, ...errorResponses(400, 401, 404, 409, 413, 429) },
+        response: { 201: CreatedLineItem, ...errorResponses(400, 401, 404, 409, 413, 429, 503) },
       },
       config: { rateLimit: createLimit },
     },

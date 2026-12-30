@@ -510,8 +510,8 @@ describe("request log", () => {
         assert.equal(byMessage("nested")?.request?.headers[name], "[Redacted]", name);
       }
       const incoming = byMessage("incoming request")?.req;
-      assert.equal(incoming?.clientIp, VISITOR_A);
-      assert.equal(incoming?.remoteAddress, egress);
+      assert.equal(incoming?.clientIp, "93.184.216.0");
+      assert.equal(incoming?.remoteAddress, "76.76.21.0");
       assert.equal(incoming?.url, "/logs-headers", "the query string is never logged");
       assert.equal(
         incoming?.forwardedShape,
@@ -530,7 +530,13 @@ describe("request log", () => {
       for (const value of values) {
         assert.doesNotMatch(value, /\d{1,3}(?:\.\d{1,3}){3}|:/, value);
       }
-      for (const spelling of [...FORWARDED_SPELLINGS, "93.184.216.43", "fe80::1"]) {
+      for (const spelling of [
+        ...FORWARDED_SPELLINGS,
+        "93.184.216.43",
+        "fe80::1",
+        VISITOR_A,
+        egress,
+      ]) {
         assert.ok(!requestLine.includes(spelling), `${spelling} is not in the request line`);
       }
     } finally {

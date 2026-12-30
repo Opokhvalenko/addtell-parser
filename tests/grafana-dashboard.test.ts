@@ -43,7 +43,7 @@ const MEMORY = "memory_usage_bytes";
 /** Series with a `path` label: every selector on them leaves health checks and the scrape out. */
 const HTTP_SERIES = new Set([REQUESTS, DURATION_BUCKETS]);
 const ALLOWED_SERIES = new Set([...HTTP_SERIES, MEMORY]);
-const UNWATCHED_PATHS = ["/health", "/api/health", "/metrics"];
+const UNWATCHED_PATHS = ["/health", "/health/db", "/api/health", "/metrics"];
 
 /** A Grafana Cloud host or stack, an access token, an email or an IP address. */
 const FORBIDDEN_TEXT = /grafana\.net|grafanacloud|glc_|glsa_|@|\b\d{1,3}(?:\.\d{1,3}){3}\b/;

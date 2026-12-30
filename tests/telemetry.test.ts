@@ -150,13 +150,14 @@ describe("telemetry labels", () => {
   });
 
   test("health checks and the metrics scrape get no span, with or without a query", () => {
-    for (const url of ["/health", "/api/health", "/metrics", "/health?x=1", "/api/health?"]) {
+    const paths = ["/health", "/health/db", "/api/health", "/metrics"];
+    for (const url of [...paths, "/health?x=1", "/health/db?x=1", "/api/health?"]) {
       assert.equal(untracedRequest({ url }), true, url);
     }
   });
 
   test("every other request is traced, including look-alike paths", () => {
-    for (const url of ["/api/feed", "/healthz", "/api/health/x", "/health/", "/", "", undefined]) {
+    for (const url of ["/api/feed", "/healthz", "/api/health/db", "/health/", "/", "", undefined]) {
       assert.equal(untracedRequest({ url }), false, String(url));
     }
   });

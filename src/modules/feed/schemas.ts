@@ -54,13 +54,3 @@ export const ArticleParamsSchema = Type.Object(
   { additionalProperties: false },
 );
 export type ArticleParams = Static<typeof ArticleParamsSchema>;
-
-export const ArticleResponseSchema = Type.Object(
-  {
-    url: Type.String({ format: "uri" }),
-    title: Type.String(),
-    content: Type.String(),
-  },
-  { additionalProperties: false },
-);
-export type ArticleResponse = Static<typeof ArticleResponseSchema>;

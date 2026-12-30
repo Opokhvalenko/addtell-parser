@@ -19,6 +19,8 @@ declare module "fastify" {
     analyticsReporter: ReturnType<typeof createReporter>;
     /** Only on `ANALYTICS_STORE=tinybird`: `/health` reads it instead of calling Tinybird. */
     analyticsWriteHealth?: WriteHealth;
+    /** `failed`: a TTL index could not be made at this start; `/health` shows it as `checks.ttl`. */
+    ttlIndexes: { failed: boolean };
     /** Only on `ANALYTICS_STORE=tinybird`: today's counted reads, for `/metrics`. */
     analyticsReadBudget?: ReadBudget;
     metrics?: {
