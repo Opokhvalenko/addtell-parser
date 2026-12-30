@@ -151,17 +151,19 @@ const routes: FastifyPluginAsync = async (app) => {
       schema: {
         tags: TAGS,
         summary: "Renew the session from the refresh cookie",
-        response: { 200: SessionUserSchema, ...errorResponses(401, 429) },
+        response: { 200: SessionUserSchema, ...errorResponses(401, 409, 429) },
       },
     },
     async (req, reply) => {
       const refreshToken = readRefreshCookie(req.cookies?.[REFRESH_COOKIE]);
-      const user = refreshToken ? await rotateSession(app, reply, refreshToken) : null;
-      if (!user) {
-        clearSessionCookies(app, reply);
-        return reply.unauthorized();
+      const result = refreshToken ? await rotateSession(app, reply, refreshToken) : undefined;
+      if (result?.outcome === "renewed") return result.user;
+      // Not a 401: the session most likely goes on, and a 401 would make the site forget it
+      if (result?.outcome === "lost_race") {
+        return reply.conflict("The refresh token was used a moment ago, try again");
       }
-      return user;
+      clearSessionCookies(app, reply);
+      return reply.unauthorized();
     },
   );
 

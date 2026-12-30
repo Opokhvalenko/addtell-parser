@@ -19,8 +19,9 @@ export const REFRESH_COOKIE_PATH = "/api/auth";
 const REFRESH_TOKEN_BYTES = 32;
 /**
  * Two tabs of one browser may refresh at the same moment with the same cookie: the loser
- * presents a token revoked a few seconds ago. That is not theft, so it only fails (the browser
- * already holds the winner's new cookies) instead of revoking every session.
+ * presents a token revoked a few seconds ago. That is not theft, so it only fails and leaves the
+ * cookies alone (the browser already holds the winner's new ones) instead of revoking every
+ * session.
  */
 const REUSE_GRACE_SECONDS = 30;
 const MS_PER_SECOND = 1000;
@@ -127,6 +128,14 @@ async function revokeAllSessions(app: FastifyInstance, userId: string): Promise<
 }
 
 /**
+ * `lost_race`: the token was revoked a moment ago, as a rule by a parallel refresh, so the
+ * cookies in the browser may already be the new ones and must stay (a sign-out moments ago looks
+ * the same). `refused`: the token gives no session any more.
+ */
+export type RotateResult =
+  { outcome: "renewed"; user: SessionUser } | { outcome: "lost_race" } | { outcome: "refused" };
+
+/**
  * Exchanges a refresh token for a new session. The old token is revoked with a conditional
  * update, so of two parallel requests with the same token only one succeeds. Presenting a
  * token revoked earlier than the grace period means it was stolen or replayed: every session
@@ -138,31 +147,32 @@ export async function rotateSession(
   app: FastifyInstance,
   reply: FastifyReply,
   refreshToken: string,
-): Promise<SessionUser | null> {
+): Promise<RotateResult> {
   const stored = await app.prisma.refreshToken.findUnique({
     where: { tokenHash: hashRefreshToken(refreshToken) },
     include: { user: { select: { id: true, email: true } } },
   });
-  if (!stored) return null;
+  if (!stored) return { outcome: "refused" };
   const isDemo = isDemoAccount(app, stored.user.email);
 
   if (stored.revokedAt) {
+    if (isDemo) return { outcome: "refused" };
     const revokedFor = Date.now() - stored.revokedAt.getTime();
-    if (!isDemo && revokedFor > REUSE_GRACE_SECONDS * MS_PER_SECOND) {
-      await revokeAllSessions(app, stored.userId);
-    }
-    return null;
+    if (revokedFor <= REUSE_GRACE_SECONDS * MS_PER_SECOND) return { outcome: "lost_race" };
+    await revokeAllSessions(app, stored.userId);
+    return { outcome: "refused" };
   }
-  if (stored.expiresAt.getTime() <= Date.now()) return null;
+  if (stored.expiresAt.getTime() <= Date.now()) return { outcome: "refused" };
 
   const { count } = await app.prisma.refreshToken.updateMany({
     where: { id: stored.id, revokedAt: null },
     data: { revokedAt: new Date() },
   });
-  if (count !== 1 || isDemo) return null;
+  if (isDemo) return { outcome: "refused" };
+  if (count !== 1) return { outcome: "lost_race" };
 
   await startSession(app, reply, stored.user);
-  return stored.user;
+  return { outcome: "renewed", user: stored.user };
 }
 
 /** Revokes the refresh token (if any) and clears both cookies. */

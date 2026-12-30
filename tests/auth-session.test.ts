@@ -14,6 +14,8 @@ const REGULAR_REFRESH_SECONDS = 604_800;
 let app: FastifyInstance;
 
 type Jar = Record<string, string>;
+/** What `cookiesFrom` shows of an answer that clears both session cookies. */
+const CLEARED: Jar = { token: "", [REFRESH_COOKIE]: "" };
 
 function cookiesFrom(res: LightMyRequestResponse): Jar {
   return Object.fromEntries(res.cookies.map((c) => [c.name, c.value]));
@@ -161,8 +163,10 @@ describe("auth session", () => {
     assert.notEqual(second[REFRESH_COOKIE], first[REFRESH_COOKIE]);
     assert.equal((await me(second)).statusCode, 200);
 
-    // Within the grace period an old token just fails, without logging the user out
-    assert.equal((await refresh(first)).statusCode, 401);
+    // Within the grace period an old token just fails: the browser holds the new cookies
+    const late = await refresh(first);
+    assert.equal(late.statusCode, 409);
+    assert.deepEqual(late.cookies, [], "the new cookies are not touched");
     assert.equal((await refresh(second)).statusCode, 200);
   });
 
@@ -174,12 +178,27 @@ describe("auth session", () => {
       data: { revokedAt: new Date(Date.now() - GRACE_EXPIRED_MS) },
     });
 
-    assert.equal((await refresh(first)).statusCode, 401);
-    assert.equal(
-      (await refresh(second)).statusCode,
-      401,
-      "the thief's replay must kill all sessions",
-    );
+    const replay = await refresh(first);
+    assert.equal(replay.statusCode, 401);
+    assert.deepEqual(cookiesFrom(replay), CLEARED);
+    const killed = await refresh(second);
+    assert.equal(killed.statusCode, 409, "the thief's replay must kill all sessions");
+    assert.deepEqual(killed.cookies, [], "revoked a moment ago: looks like a lost race");
+  });
+
+  test("a reused token is a lost race for 30 s, then a stolen one", async () => {
+    const { jar } = await register();
+    await refresh(jar);
+    for (const [seconds, status] of [
+      [25, 409],
+      [35, 401],
+    ] as const) {
+      await app.prisma.refreshToken.updateMany({
+        where: { revokedAt: { not: null } },
+        data: { revokedAt: new Date(Date.now() - seconds * 1000) },
+      });
+      assert.equal((await refresh(jar)).statusCode, status, `${seconds} s after the refresh`);
+    }
   });
 
   test("parallel refreshes with the same token: exactly one succeeds", async () => {
@@ -187,8 +206,27 @@ describe("auth session", () => {
     const results = await Promise.all(
       Array.from({ length: PARALLEL_REFRESHES }, () => refresh(jar)),
     );
-    const succeeded = results.filter((r) => r.statusCode === 200).length;
-    assert.equal(succeeded, 1);
+    const winners = results.filter((r) => r.statusCode === 200);
+    assert.equal(winners.length, 1);
+    for (const lost of results.filter((r) => r.statusCode !== 200)) {
+      assert.equal(lost.statusCode, 409);
+      assert.deepEqual(lost.cookies, [], "a lost race sets and clears nothing");
+    }
+    const winner = winners[0];
+    assert.ok(winner, "one refresh won");
+    assert.equal((await me(cookiesFrom(winner))).statusCode, 200);
+    assert.equal((await refresh(cookiesFrom(winner))).statusCode, 200);
+  });
+
+  test("a refresh without a cookie, with an unknown or an expired token clears the cookies", async () => {
+    const { jar } = await register();
+    await app.prisma.refreshToken.updateMany({ data: { expiresAt: new Date(Date.now() - 1) } });
+    const unknown = { [REFRESH_COOKIE]: app.signCookie("made-up-token") };
+    for (const [label, sent] of Object.entries({ none: {}, unknown, expired: jar })) {
+      const res = await refresh(sent);
+      assert.equal(res.statusCode, 401, label);
+      assert.deepEqual(cookiesFrom(res), CLEARED, label);
+    }
   });
 
   test("logout revokes the refresh token", async () => {
@@ -199,7 +237,9 @@ describe("auth session", () => {
       headers: { cookie: cookieHeader(jar) },
     });
     assert.equal(out.statusCode, 200);
-    assert.equal((await refresh(jar)).statusCode, 401);
+    const late = await refresh(jar);
+    assert.equal(late.statusCode, 409);
+    assert.deepEqual(late.cookies, [], "no session comes back");
   });
 
   test("CORS allows only the exact configured origins", async () => {
