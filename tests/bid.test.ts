@@ -146,6 +146,36 @@ describe("own ad server: GET /api/bid", () => {
     }
   });
 
+  test("order: the dearest bid price wins, also when only minCpm is set; equal → the newer", async () => {
+    await createdId({ name: "Only min", minCpm: 50 });
+    await createdId({ name: "Low max", maxCpm: 1 });
+    assert.equal((await bid()).json().cpm, 50, "minCpm 50 beats maxCpm 1");
+
+    await createdId({ name: "Older 50", minCpm: 10, maxCpm: 50 });
+    const newest = await createdId({ name: "Newest 50", minCpm: 50 });
+    assert.equal((await bid()).json().lineItemId, newest, "the newest of the ads at 50");
+  });
+
+  test("order: the cut to 50 candidates keeps the dearest ad, even the oldest one", async () => {
+    const dearest = await createdId({ name: "Dearest", minCpm: 50 });
+    const {
+      id: _id,
+      createdAt: _createdAt,
+      ...template
+    } = await app.prisma.lineItem.findUniqueOrThrow({
+      where: { id: dearest },
+    });
+    await app.prisma.lineItem.createMany({
+      data: Array.from({ length: 50 }, (_, i) => ({
+        ...template,
+        name: `Cheap ${i}`,
+        minCpm: null,
+        maxCpm: 1,
+      })),
+    });
+    assert.equal((await bid()).json().lineItemId, dearest);
+  });
+
   test("floor: compared with the bid price (maxCpm, else minCpm, else 0)", async () => {
     /** Status and served cpm of a bid for this slot size with this floor ("" = no floor). */
     const withFloor = async (size: string, floor: string) => {
