@@ -1,8 +1,11 @@
 import type { FastifyInstance } from "fastify";
 import { isServableCreative } from "../creative.js";
+import { resolveCpm } from "../service/bid-response.js";
 
+/** Line items one bid reads at most, newest first: far above what the served accounts can hold. */
+const SCAN_LIMIT = 500;
 /**
- * Line items one bid may choose from: no more than this, highest price first. Geo, floor and
+ * Line items one bid may choose from: no more than this, highest bid price first. Geo, floor and
  * frequency cap are applied after this cut (by the bid pipeline), so with many eligible items a
  * cheaper matching one can be missed; with 20 items per account and a few operators it never binds.
  */
@@ -18,17 +21,22 @@ export function lineItemRepo(app: FastifyInstance) {
      * the pick, so they never hide a valid ad of the same size.
      */
     findCandidates: async (opts: { size: string; adType: string; ownerIds: readonly string[] }) => {
-      const items = await app.prisma.lineItem.findMany({
+      const matching = await app.prisma.lineItem.findMany({
         where: {
           ownerId: { in: [...opts.ownerIds] },
           active: true,
           adType: opts.adType,
           sizes: { has: opts.size },
         },
-        orderBy: [{ maxCpm: "desc" }, { createdAt: "desc" }, { id: "desc" }],
-        take: CANDIDATE_LIMIT,
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        take: SCAN_LIMIT,
       });
-      if (items.length === 0) return [];
+      if (matching.length === 0) return [];
+      // Sorted here: the bid price is `maxCpm`, else `minCpm`, which a Prisma order cannot say.
+      // The sort is stable, so equal prices stay newest first
+      const items = matching
+        .sort((a, b) => resolveCpm(b) - resolveCpm(a))
+        .slice(0, CANDIDATE_LIMIT);
       const creatives = await app.prisma.creative.findMany({
         where: { id: { in: [...new Set(items.map((item) => item.creativeId))] } },
       });

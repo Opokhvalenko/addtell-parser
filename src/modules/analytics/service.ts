@@ -51,6 +51,11 @@ export function isAnalyticsEvent(name: string): boolean {
   return KNOWN_EVENTS.has(name);
 }
 
+/** An address without its query and fragment: they may carry an e-mail or a token. */
+function withoutQuery(address: string | null | undefined): string | undefined {
+  return address?.split(/[?#]/, 1)[0];
+}
+
 /**
  * Server time, not the client's: a client timestamp could be anything (and broke inserts).
  * Every string is cut to its stored byte budget, so a row has a known maximum size.
@@ -69,8 +74,8 @@ export function toRow(e: IncomingEvent, now = new Date()): AnalyticsRow {
     cur: e.cur ?? "USD",
     uid: cut(e.uid, STORED_BYTES.id),
     sid: cut(e.sid, STORED_BYTES.id),
-    page: cut(e.page, STORED_BYTES.url),
-    ref: cut(e.ref, STORED_BYTES.url),
+    page: cut(withoutQuery(e.page), STORED_BYTES.url),
+    ref: cut(withoutQuery(e.ref), STORED_BYTES.url),
     adomain: (e.adomain ?? [])
       .slice(0, STORED_ADOMAINS)
       .map((d) => cutUtf8(d, STORED_BYTES.domain)),

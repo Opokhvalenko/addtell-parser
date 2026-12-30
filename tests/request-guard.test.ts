@@ -1,6 +1,9 @@
 import { strict as assert } from "node:assert";
 import { after, before, describe, test } from "node:test";
-import type { FastifyInstance } from "fastify";
+import rateLimit from "@fastify/rate-limit";
+import sensible from "@fastify/sensible";
+import Fastify, { type FastifyInstance } from "fastify";
+import { loginPerEmailLimit } from "../src/plugins/rate-limit.plugin.js";
 import { closeTestApp, createTestApp, createTestAppWithEnv, signInAs, stubQuery } from "./setup.js";
 
 /** A request that hangs is the bug this guards against; anything slower than this is a failure. */
@@ -35,6 +38,12 @@ describe("request guard", () => {
   });
   after(async () => {
     await closeTestApp(app);
+  });
+
+  test("a request has 60 s to arrive, and its headers no longer than that", () => {
+    assert.equal(app.server.requestTimeout, 60_000);
+    // Node swaps the two limits when the one for headers is the larger
+    assert.ok(app.server.headersTimeout <= app.server.requestTimeout, "headers limit is larger");
   });
 
   test("unknown paths answer 404 at once instead of hanging", async () => {
@@ -137,6 +146,27 @@ describe("request guard", () => {
       );
     } finally {
       await closeTestApp(limited);
+    }
+  });
+
+  test("5000 made-up e-mails do not push a locked account out of the login counter", async () => {
+    // 5000 is what the limiter keeps when no size is set. Only the limit runs: nothing is hashed
+    const madeUpEmails = 5000;
+    const small = Fastify();
+    small.decorate("config", { ...app.config, AUTH_EMAIL_RATE_LIMIT_MAX: TEST_AUTH_LIMIT });
+    await small.register(sensible);
+    await small.register(rateLimit, { global: false });
+    const limit = loginPerEmailLimit(small, (req) => String(req.headers["x-email"]));
+    small.get("/login", { onRequest: limit }, async () => "ok");
+    const attempt = async (email: string) =>
+      (await small.inject({ url: "/login", headers: { "x-email": email } })).statusCode;
+    try {
+      for (let i = 0; i < TEST_AUTH_LIMIT; i++) assert.equal(await attempt("victim"), 200);
+      assert.equal(await attempt("victim"), 429, "locked");
+      for (let i = 0; i < madeUpEmails; i++) await attempt(`made-up-${i}`);
+      assert.equal(await attempt("victim"), 429, "still locked");
+    } finally {
+      await small.close();
     }
   });
 

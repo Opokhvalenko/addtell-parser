@@ -32,8 +32,8 @@ const TOO_MANY_REQUESTS = 429;
 const DEFAULT_MAX = 60;
 const DEFAULT_WINDOW = "1 minute";
 
-/** The key every per-address limit uses (IPv6 per /64). */
-function clientKey(req: FastifyRequest): string {
+/** The key every per-address limit and share uses (IPv6 per /64). */
+export function clientKey(req: FastifyRequest): string {
   return rateLimitKey(req.clientIp);
 }
 

@@ -1,11 +1,11 @@
 import type { FastifyBaseLogger, FastifyInstance, FastifyRequest } from "fastify";
 import { STATS_CACHE_MAX_KEYS } from "../../config/analytics.js";
-import type { LimitHook } from "../../plugins/rate-limit.plugin.js";
+import { clientKey, type LimitHook } from "../../plugins/rate-limit.plugin.js";
 import { described, errorResponses } from "../../utils/api-docs.js";
 import type { RedisCache } from "../../utils/redis-cache.js";
 import { exportColumns, exportFileName, statsToCsv } from "./csv.js";
 import { createLoadCache } from "./load-cache.js";
-import { ReadBudgetExceededError } from "./read-budget.js";
+import { ClientShareExceededError, ReadBudgetExceededError } from "./read-budget.js";
 import { isStatRowsFor, statsRedisKey, statsRedisPolicy } from "./redis-values.js";
 import {
   STATS_NUMBER_FILTERS,
@@ -71,31 +71,47 @@ function createStatsReader(app: FastifyInstance, deps: StatsRouteDeps) {
     maxKeys: STATS_CACHE_MAX_KEYS,
   });
 
-  /** The store rows of one request, through the memory cache and, on Tinybird, Redis. */
-  function cachedRows(query: StatsRequest): Promise<StatRow[]> {
-    const loadRows = () => store.stats(query, "stats");
-    return statsCache.get(statsCacheKey(query), () =>
-      redis
-        ? redis.cache.through(
-            statsRedisKey(query),
-            loadRows,
-            isStatRowsFor(query),
-            undefined,
-            statsRedisPolicy(query, redis.freshness),
-          )
-        : loadRows(),
+  /** The store rows of one request; on Tinybird through Redis. `client` pays for the read. */
+  function loadRows(query: StatsRequest, client: string): Promise<StatRow[]> {
+    const readStore = () => store.stats(query, "stats", client);
+    if (!redis) return readStore();
+    return redis.cache.through(
+      statsRedisKey(query),
+      readStore,
+      isStatRowsFor(query),
+      undefined,
+      statsRedisPolicy(query, redis.freshness),
     );
   }
 
+  /**
+   * The same through the memory cache, where equal queries share one load. The client that
+   * started it pays; when that one is over its share, a client that only joined asks again, so
+   * nobody is refused for another's reads.
+   */
+  async function cachedRows(query: StatsRequest, client: string): Promise<StatRow[]> {
+    for (;;) {
+      let isOwnLoad = false;
+      try {
+        return await statsCache.get(statsCacheKey(query), () => {
+          isOwnLoad = true;
+          return loadRows(query, client);
+        });
+      } catch (error) {
+        if (isOwnLoad || !(error instanceof ClientShareExceededError)) throw error;
+      }
+    }
+  }
+
   /** The old answer (rows) or a page with its totals. */
-  async function readStats(raw: StatsQueryString): Promise<StatRow[] | StatsPage> {
+  async function readStats(raw: StatsQueryString, client: string): Promise<StatRow[] | StatsPage> {
     const query = parseStatsQuery(raw);
-    const rows = await cachedRows(query);
+    const rows = await cachedRows(query, client);
     if (query.page === undefined) return rows;
     // A page past the end has no row to carry the totals: read them from the first page
     const totalsFrom =
       rows.length === 0 && query.page > 1
-        ? await cachedRows({ ...query, page: 1, limit: 1 })
+        ? await cachedRows({ ...query, page: 1, limit: 1 }, client)
         : rows;
     return toStatsPage({ ...query, page: query.page }, rows, totalsFrom);
   }
@@ -103,9 +119,10 @@ function createStatsReader(app: FastifyInstance, deps: StatsRouteDeps) {
   /** The export's rows: never paged (its schema has no paging keys). */
   async function readExport(
     raw: StatsExportQueryString,
+    client: string,
   ): Promise<{ query: StatsRequest; rows: StatRow[] }> {
     const query = parseStatsQuery(raw);
-    return { query, rows: await cachedRows(query) };
+    return { query, rows: await cachedRows(query, client) };
   }
 
   /** Runs a stats read with every failure mapped to 400 / 503. */
@@ -153,7 +170,7 @@ export function registerStatsRoutes(app: FastifyInstance, deps: StatsRouteDeps):
       preValidation: knownKeysOnly(app, StatsQuerySchema.properties),
       ...statsHooks,
     },
-    async (req) => guarded(req.log, () => readStats(req.query)),
+    async (req) => guarded(req.log, () => readStats(req.query, clientKey(req))),
   );
 
   // The same query as a CSV file. Same cache key as `/stats`, so exporting what is on screen
@@ -179,7 +196,7 @@ export function registerStatsRoutes(app: FastifyInstance, deps: StatsRouteDeps):
     },
     async (req, reply) => {
       // `format` has one value today (the schema refuses others); `parseStatsQuery` ignores it
-      const { query, rows } = await guarded(req.log, () => readExport(req.query));
+      const { query, rows } = await guarded(req.log, () => readExport(req.query, clientKey(req)));
       const body = UTF8_BOM + statsToCsv(rows, exportColumns(query));
       return (
         reply

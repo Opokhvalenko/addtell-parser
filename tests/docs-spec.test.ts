@@ -20,7 +20,7 @@ const EXPECTED: Record<string, number[]> = {
   "POST /api/auth/register": [201, 400, 409, 429, 503],
   "POST /api/auth/login": [200, 400, 401, 429, 503],
   "POST /api/auth/demo": [200, 400, 404, 429],
-  "POST /api/auth/refresh": [200, 401, 429],
+  "POST /api/auth/refresh": [200, 401, 409, 429],
   "GET /api/auth/me": [200, 401, 429],
   "POST /api/auth/logout": [200, 429],
   "GET /api/analytics/stats": [200, 400, 401, 429, 503],

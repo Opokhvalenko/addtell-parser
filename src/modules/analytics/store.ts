@@ -39,8 +39,11 @@ export type AnalyticsRow = {
 export interface AnalyticsStore {
   readonly name: "mongo" | "clickhouse" | "tinybird";
   insert(rows: AnalyticsRow[]): Promise<void>;
-  /** `share` says who spends the read; only the Tinybird store counts it. */
-  stats(query: StatsRequest, share: ReadShare): Promise<StatRow[]>;
+  /**
+   * `share` says which budget the read spends, `client` (an address) whose part of it; only the
+   * Tinybird store counts them.
+   */
+  stats(query: StatsRequest, share: ReadShare, client?: string): Promise<StatRow[]>;
   /** How many events the store holds; a store without it has no stored cap. */
   countStored?(): Promise<number>;
 }
@@ -179,7 +182,7 @@ export function tinybirdStore(
         throw new Error(`tinybird insert: ${quarantined} of ${rows.length} rows quarantined`);
       }
     },
-    async stats(q, share) {
+    async stats(q, share, client) {
       const { sql, params } = clickhouseStatsQuery(q, table);
       const url = new URL(options.sqlUrl);
       url.searchParams.set("output_format_json_quote_64bit_integers", "0");
@@ -187,7 +190,7 @@ export function tinybirdStore(
         url.searchParams.set(`param_${name}`, formatQueryParam(value));
       }
       // Taken right before the call: Tinybird counts every attempt, failed ones too
-      budget.take(share);
+      budget.take(share, client);
       let res: Response;
       try {
         res = await call("stats", url, {
