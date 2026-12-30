@@ -224,7 +224,7 @@ const routes: FastifyPluginAsync = async (app) => {
         tags: TAGS,
         summary: "Create a line item with an HTML creative or an existing creativeId",
         body: lineItemBody,
-        response: { 201: CreatedLineItem, ...errorResponses(400, 401, 404, 409, 429) },
+        response: { 201: CreatedLineItem, ...errorResponses(400, 401, 404, 409, 429, 503) },
       },
       config: { rateLimit: createLimit },
     },
@@ -241,7 +241,7 @@ const routes: FastifyPluginAsync = async (app) => {
       schema: {
         tags: TAGS,
         summary: "Create a line item from the «Create ad» form (multipart, optional image)",
-        response: { 201: CreatedLineItem, ...errorResponses(400, 401, 404, 409, 413, 429) },
+        response: { 201: CreatedLineItem, ...errorResponses(400, 401, 404, 409, 413, 429, 503) },
       },
       config: { rateLimit: createLimit },
     },
