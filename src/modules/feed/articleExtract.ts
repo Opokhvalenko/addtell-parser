@@ -9,6 +9,7 @@ import {
   topLevelElements,
 } from "../../utils/html-limits.js";
 import { prepareBlocks, rebuildWithBreaks, standsApart, textWithBreaks } from "./articleBlocks.js";
+import { keepStoryBody } from "./articleBody.js";
 import { boilerplateIn } from "./articleBoilerplate.js";
 import {
   type Absolutize,
@@ -271,7 +272,9 @@ function readContent($: CheerioAPI, baseUrl: URL): { html: string; content: stri
   let html = "";
   let content = "";
 
-  if (main && main.length > 0) {
+  const container = main?.get(0);
+  if (main && container && isTag(container)) {
+    keepStoryBody(container);
     // A reparse can nest deeper than its source (and `<template>` content is reparsed too)
     const clone = sanitizedClone(containerHtml($, main), baseUrl);
     html = clone(CLONE_ROOT).html() ?? "";

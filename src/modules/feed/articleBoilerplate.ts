@@ -3,8 +3,8 @@ import { descendantElements } from "../../utils/html-limits.js";
 import { isDropped } from "./articleFates.js";
 
 /**
- * What a page puts around a story and a reader does not need: navigation, breadcrumbs and
- * «Edit this page» links (ABE-R63).
+ * What a page puts around a story and a reader does not need: navigation, breadcrumbs,
+ * «Edit this page» and «reply» links, and the source of a diagram.
  */
 
 /** A breadcrumb is short; a wrapper named `has-breadcrumbs` holds the story. */
@@ -72,13 +72,37 @@ function isBreadcrumb(el: Element): boolean {
  */
 function belongsToText(el: Element): boolean {
   if (el.parent && isTag(el.parent) && /^h[1-6]$/.test(el.parent.name)) return true;
-  return [el.prev, el.next].some((node) => node && isText(node) && /\p{L}/u.test(node.data));
+  // Only the text next to it: links nested in each other all look at the same neighbours
+  const before = el.prev && isText(el.prev) ? el.prev.data.slice(-MAX_READ_CHARS) : "";
+  const after = el.next && isText(el.next) ? el.next.data.slice(0, MAX_READ_CHARS) : "";
+  return /\p{L}/u.test(before) || /\p{L}/u.test(after);
 }
 
 function isEditLink(el: Element): boolean {
   if ((el.name !== "a" && el.name !== "button") || belongsToText(el)) return false;
   const text = shortText(el);
   return text !== undefined && EDIT_PHRASES.has(text.toLowerCase());
+}
+
+/**
+ * The block GitHub draws a diagram in: its source, and a «Loading» for screen readers. A sample
+ * in ordinary code has no such mark and stays.
+ */
+function isDiagramSource(el: Element): boolean {
+  return el.attribs["data-type"] === "mermaid";
+}
+
+/** The outermost element that holds `el` and nothing else, such as the `<u>` around a link. */
+function outermostWrapper(el: Element): Element {
+  let at = el;
+  while (at.parent && isTag(at.parent) && at.parent.children.length === 1) at = at.parent;
+  return at;
+}
+
+/** The «reply» link under a Hacker News comment. */
+function isReplyLink(el: Element): boolean {
+  if (!el.attribs.href?.startsWith("reply?") || shortText(el) !== "reply") return false;
+  return !belongsToText(outermostWrapper(el));
 }
 
 /** The story elements below `root` and everything around them. Each element is marked once. */
@@ -94,5 +118,6 @@ function storyElements(root: AnyNode): Set<AnyNode> {
 /** A test for the elements of the page `root` that leave it with their content. */
 export function boilerplateIn(root: AnyNode): (el: Element) => boolean {
   const story = storyElements(root);
-  return (el) => !story.has(el) && (isNavigation(el) || isBreadcrumb(el) || isEditLink(el));
+  const tests = [isNavigation, isBreadcrumb, isEditLink, isDiagramSource, isReplyLink];
+  return (el) => !story.has(el) && tests.some((matches) => matches(el));
 }

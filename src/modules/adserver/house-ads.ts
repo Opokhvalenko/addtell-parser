@@ -1,4 +1,4 @@
-import { type HexColor, type SlotCreativeSpec, slotCreativeHtml } from "./slot-creative.js";
+import { type HexColor, slotCreativeHtml } from "./slot-creative.js";
 
 /**
  * The operator's house ads (DES14-8), published by `npm run seed:demo-ads`: they fill every slot
@@ -22,31 +22,26 @@ export const HOUSE_AD_CPM = 1;
 /** Plain text only: `escapeHtml` writes `'` as `&#39;`, which the sanitiser would rewrite. */
 export const HOUSE_AD_COPY = {
   headline: "AdTell",
-  /**
-   * Broken on purpose into two lines: as one line it is 302px of Arial 13px in the 266px of a 300x250,
-   * so it wrapped and left «server» alone on the second line.
-   */
-  about: ["Header bidding demo:", "Prebid and our own ad server"],
-  served: `This slot was filled by the AdTell ad server at ${HOUSE_AD_CPM.toFixed(2)} CPM`,
+  sidebar: ["This is our own ad.", "AdTell is a demo of online ads"],
+  wide: "This is our own ad, nobody paid for it",
+  /** Two lines: as one it does not fit beside the headline and the label. */
+  phone: ["This is our own ad,", "nobody paid for it"],
   label: "House ad",
 } as const;
 
-type Tagline = keyof Pick<typeof HOUSE_AD_COPY, "about" | "served">;
+type Tagline = keyof Pick<typeof HOUSE_AD_COPY, "sidebar" | "wide" | "phone">;
 
 /** One house ad per slot size; the site requests all but 300x600 today, which is kept ready. */
 export const HOUSE_AD_SIZES = ["300x250", "300x600", "728x90", "970x90", "320x50"] as const;
 export type HouseAdSize = (typeof HOUSE_AD_SIZES)[number];
 
-/**
- * The wide banners and the 300x250 sidebar are on screen together, so they say different
- * things; the 320x50 phone banner has room for the headline and the label only.
- */
-const TAGLINE_BY_SIZE: Readonly<Record<HouseAdSize, Tagline | null>> = {
-  "300x250": "about",
-  "300x600": "about",
-  "728x90": "served",
-  "970x90": "served",
-  "320x50": null,
+/** The wide banners and the 300x250 sidebar are on screen together, so they say different things. */
+const TAGLINE_BY_SIZE: Readonly<Record<HouseAdSize, Tagline>> = {
+  "300x250": "sidebar",
+  "300x600": "sidebar",
+  "728x90": "wide",
+  "970x90": "wide",
+  "320x50": "phone",
 };
 
 /**
@@ -56,18 +51,15 @@ const TAGLINE_BY_SIZE: Readonly<Record<HouseAdSize, Tagline | null>> = {
 const LABEL_STYLE = `color:${HOUSE_AD_PALETTE.label};white-space:nowrap;font-size:12px`;
 
 export function houseAdHtml(size: HouseAdSize): string {
-  const spec: SlotCreativeSpec = {
+  return slotCreativeHtml({
     size,
     background: HOUSE_AD_PALETTE.background,
     border: HOUSE_AD_PALETTE.border,
     text: HOUSE_AD_PALETTE.tagline,
     headline: HOUSE_AD_COPY.headline,
     headlineColor: HOUSE_AD_PALETTE.headline,
+    tagline: HOUSE_AD_COPY[TAGLINE_BY_SIZE[size]],
     label: HOUSE_AD_COPY.label,
     labelStyle: LABEL_STYLE,
-  };
-  const tagline = TAGLINE_BY_SIZE[size];
-  // Absent, not `undefined`: the phone banner has no tagline at all
-  if (tagline !== null) spec.tagline = HOUSE_AD_COPY[tagline];
-  return slotCreativeHtml(spec);
+  });
 }

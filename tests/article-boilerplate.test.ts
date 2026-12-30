@@ -201,6 +201,12 @@ test("text inside an <svg> is not part of the story", () => {
 });
 
 describe("wide and deep pages stay within the bound", () => {
+  test("500 nested reply links next to a million characters without a letter", () => {
+    const open = '<span href="reply?1">'.repeat(500);
+    const page = `<body><div>${open}reply${"</span>".repeat(500)}${"\u0300".repeat(1_000_000)}z</div></body>`;
+    withinBound(page);
+  });
+
   test("tens of thousands of empty list items", () => {
     const { html } = withinBound(
       `<body><article><p>${LONG}</p><ul>${"<li></li>".repeat(WIDE)}</ul></article></body>`,
@@ -232,5 +238,69 @@ describe("wide and deep pages stay within the bound", () => {
 
   test("500 nested breadcrumbs over one very long whitespace text", () => {
     assertKept(withinBound(deep(`${" ".repeat(1_900_000)}Zebra`)), "Zebra");
+  });
+});
+
+// The markup of a GitHub README: the diagram's source, and a «Loading» only a screen reader sees
+const DIAGRAM =
+  '<section class="js-render-needs-enrichment" data-type="mermaid" aria-label="mermaid rendered output container">' +
+  '<div class="js-render-enrichment-target"><pre lang="mermaid" aria-label="Raw mermaid code">flowchart LR\n  P["Prompt"] --&gt; L1</pre></div>' +
+  '<span class="js-render-enrichment-loader"><svg></svg><span class="sr-only">Loading</span></span></section>';
+// The markup of a Hacker News comment
+const REPLY =
+  '<div class="reply"><p><font size="1"><u><a href="reply?id=51108663&amp;goto=item%3Fid%3D51108165%2351108663" rel="nofollow">reply</a></u></font></p></div>';
+
+describe("diagram sources and reply links leave the story", () => {
+  test("a GitHub diagram goes with its source and its loading text", () => {
+    const article = story(`<p>before</p>${DIAGRAM}<p>after</p>`);
+    for (const word of ["flowchart", "Prompt", "Loading"]) assertGone(article, word);
+    assertKept(article, "before");
+    assertKept(article, "after");
+  });
+
+  test("a Hacker News reply link goes", () => {
+    const article = story(`<p>The comment.</p>${REPLY}`);
+    assertGone(article, "reply");
+    assertKept(article, "The comment.");
+  });
+
+  const kept: Array<[string, string, string]> = [
+    [
+      "a mermaid sample in ordinary code",
+      '<pre><code class="language-mermaid">flowchart TD</code></pre>',
+      "flowchart TD",
+    ],
+    ["a <pre lang=mermaid> alone", '<pre lang="mermaid">flowchart TD</pre>', "flowchart TD"],
+    ["another data-type", '<section data-type="note">Zebra</section>', "Zebra"],
+    ["«Loading» in code", "<pre><code><span>Loading</span>: state</code></pre>", "Loading"],
+    [
+      "«Loading» in a table cell",
+      "<table><tr><td><p>Loading</p></td><td>x</td></tr></table>",
+      "Loading",
+    ],
+    ["«reply» with another address", '<li><a href="/reference/reply">reply</a></li>', "reply"],
+    ["a longer link text", '<p><a href="reply?id=1">reply to Ann</a></p>', "reply to Ann"],
+    ["«reply» inside a sentence", '<p>You can <a href="reply?id=1">reply</a> here</p>', "reply"],
+    ["«reply» at the end of a quote", '<p>“You can <a href="reply?id=1">reply</a></p>', "reply"],
+    [
+      "a wrapped «reply» inside a sentence",
+      '<p>You can <u><a href="reply?id=1">reply</a></u> here</p>',
+      "reply",
+    ],
+    ["«reply» in code", '<p>Type <code><a href="reply?id=1">reply</a></code> now</p>', "reply"],
+    ["a longer page name", '<p><a href="reply-guide">reply</a></p>', "reply"],
+    ["a reply address in a folder", '<p><a href="/forum/reply?id=1">reply</a></p>', "reply"],
+    ["«Reply» with a capital", '<p><a href="reply?id=1">Reply</a></p>', "Reply"],
+    ["a reply button", "<p><button>reply</button></p>", "reply"],
+  ];
+  for (const [name, markup, word] of kept) {
+    test(`${name} stays`, () => assertKept(story(markup), word));
+  }
+
+  test("a page that is itself inside the diagram marker is not lost", () => {
+    const article = extract(
+      `<body data-type="mermaid"><article><p>Zebra ${LONG}</p></article></body>`,
+    );
+    assertKept(article, "Zebra");
   });
 });

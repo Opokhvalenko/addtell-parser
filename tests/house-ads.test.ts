@@ -14,9 +14,9 @@ const PALETTE = ["#1c1a2e", "#3a3566", "#ffffff", "#c9cbd6", "#b4a5ff"];
 const OLD_COLORS = ["#1f6f50", "#24507a", "#5b3f8c", "#8a4b16", "#7a2440"];
 const SIGN_IN_TEXT = /sign[\s-]?(in|up)|signing in|signed in|log[\s-]?in|create your own/i;
 
-/** Broken on purpose into two lines: as one line it wraps in 300x250 and leaves «server» alone. */
-const ABOUT = "Header bidding demo:<br>Prebid and our own ad server";
-const SERVED = "This slot was filled by the AdTell ad server at 1.00 CPM";
+const SIDEBAR = "This is our own ad.<br>AdTell is a demo of online ads";
+const WIDE = "This is our own ad, nobody paid for it";
+const PHONE = "This is our own ad,<br>nobody paid for it";
 
 const ONE_LINE = "flex-direction:row;justify-content:space-between;gap:12px;padding:0 16px";
 const STACKED = "flex-direction:column;justify-content:center;gap:10px;padding:16px";
@@ -30,13 +30,13 @@ const tagline = (text: string) => `<span style="font-size:13px">${text}</span>`;
 const LABEL = '<span style="color:#b4a5ff;white-space:nowrap;font-size:12px">House ad</span>';
 const BUTTON_LOOK = /border|padding|background/;
 
-/** Exact output per size: layout, headline size and which tagline (none on the phone banner). */
+/** Exact output per size: layout, headline size and which tagline. */
 const EXPECTED: Record<HouseAdSize, string> = {
-  "300x250": `<div style="${box(300, 250, STACKED)}">${headline(20)}${tagline(ABOUT)}${LABEL}</div>`,
-  "300x600": `<div style="${box(300, 600, STACKED)}">${headline(20)}${tagline(ABOUT)}${LABEL}</div>`,
-  "728x90": `<div style="${box(728, 90, ONE_LINE)}">${headline(16)}${tagline(SERVED)}${LABEL}</div>`,
-  "970x90": `<div style="${box(970, 90, ONE_LINE)}">${headline(16)}${tagline(SERVED)}${LABEL}</div>`,
-  "320x50": `<div style="${box(320, 50, ONE_LINE)}">${headline(16)}${LABEL}</div>`,
+  "300x250": `<div style="${box(300, 250, STACKED)}">${headline(20)}${tagline(SIDEBAR)}${LABEL}</div>`,
+  "300x600": `<div style="${box(300, 600, STACKED)}">${headline(20)}${tagline(SIDEBAR)}${LABEL}</div>`,
+  "728x90": `<div style="${box(728, 90, ONE_LINE)}">${headline(16)}${tagline(WIDE)}${LABEL}</div>`,
+  "970x90": `<div style="${box(970, 90, ONE_LINE)}">${headline(16)}${tagline(WIDE)}${LABEL}</div>`,
+  "320x50": `<div style="${box(320, 50, ONE_LINE)}">${headline(16)}${tagline(PHONE)}${LABEL}</div>`,
 };
 
 /** The text a visitor reads: the markup with its tags removed. */
@@ -54,6 +54,11 @@ describe("house ads (DES14-8)", () => {
       test("says nothing about signing in and links nowhere", () => {
         assert.doesNotMatch(visibleText(html), SIGN_IN_TEXT);
         assert.ok(!html.includes("<a"), `a link in the ${size} house ad: ${html}`);
+      });
+
+      test("says in plain words whose ad it is", () => {
+        assert.match(visibleText(html), /This is our own ad/);
+        assert.doesNotMatch(visibleText(html), /bidding|prebid|cpm|server|slot/i);
       });
 
       test("the outer box is the slot size, border included", () => {
@@ -106,10 +111,7 @@ describe("house ads (DES14-8)", () => {
 });
 
 describe("slotCreativeHtml tagline lines", () => {
-  const spec = (
-    size: string,
-    tagline: NonNullable<SlotCreativeSpec["tagline"]>,
-  ): SlotCreativeSpec => ({
+  const spec = (size: string, tagline: SlotCreativeSpec["tagline"]): SlotCreativeSpec => ({
     size,
     background: "#000000",
     text: "#ffffff",
