@@ -209,6 +209,25 @@ describe("safeFetch", () => {
     assert.ok(Date.now() - startedAt < SHORT_TIMEOUT_MS * TIMEOUT_TOLERANCE);
   });
 
+  test("every fetch opens its own connection: no kept socket skips the address check", async () => {
+    let connections = 0;
+    const keepAlive = createServer((_req, res) => res.end("ok"));
+    keepAlive.on("connection", () => {
+      connections += 1;
+    });
+    await new Promise<void>((resolve) => keepAlive.listen(0, LOOPBACK, resolve));
+    try {
+      const { port } = keepAlive.address() as AddressInfo;
+      for (let i = 0; i < 2; i++) {
+        await safeFetch(`http://${LOOPBACK}:${port}/`, { isAllowedAddress: allowLoopbackOnly });
+      }
+      assert.equal(connections, 2);
+    } finally {
+      keepAlive.closeAllConnections();
+      await new Promise((resolve) => keepAlive.close(resolve));
+    }
+  });
+
   test("one deadline covers the whole redirect chain, not each hop", async () => {
     slowAfterHopHits = 0;
     const startedAt = Date.now();

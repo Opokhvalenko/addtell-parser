@@ -91,6 +91,12 @@ function trustInternalProxies(hops: number) {
 /** Fastify options with the trust-proxy callback typed as the function it is (tests call it). */
 type ServerOptions = AppOptions & { trustProxy: (address: string, hop: number) => boolean };
 
+/**
+ * How long a request, body included, may take to arrive; then 408. Fastify's default is no limit.
+ * Not below Node's 60 s for the headers: Node swaps the two when the headers limit is larger.
+ */
+const REQUEST_TIMEOUT_MS = 60_000;
+
 /** Options Fastify fixes at construction, from the validated config (`.env` included). */
 export function serverOptions(config: Config): ServerOptions {
   const isProd = config.NODE_ENV === "production";
@@ -100,6 +106,7 @@ export function serverOptions(config: Config): ServerOptions {
     logger: makeLogger(usePretty, config.LOG_LEVEL),
     logController: new LogController({ disableRequestLogging: !isProd }),
     pluginTimeout: 30000,
+    requestTimeout: REQUEST_TIMEOUT_MS,
     // Schemas use type unions such as ["string", "null"] (fields the browser may send as null)
     ajv: { customOptions: { allowUnionTypes: true } },
   };
