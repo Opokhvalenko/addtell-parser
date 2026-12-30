@@ -4,6 +4,7 @@ import { normalizeError } from "../../utils/errors.js";
 import { getPrisma } from "../../utils/prisma.js";
 import { withRetry } from "../../utils/retry.js";
 import { UpstreamError } from "../../utils/safe-fetch.js";
+import { hasLoneSurrogate } from "../../utils/unicode.js";
 import { parseFeed } from "./feedParser.js";
 import { feedTextHtml } from "./feedText.js";
 import { storyImageOf } from "./storyImage.js";
@@ -137,9 +138,12 @@ export async function findServedItemByUrl(
   return items.find((item) => canonicalHref(item.link) === wanted) ?? null;
 }
 
-/** Only an `http` or `https` address: the site shows it as a link and the article is read from it. */
+/**
+ * Only an `http` or `https` address: the site shows it as a link and the article is read from it.
+ * Prisma refuses half of a surrogate pair: such a link in an undated story stopped the feed.
+ */
 function isWebLink(value: string): boolean {
-  if (value.length > MAX_LINK_LENGTH) return false;
+  if (value.length > MAX_LINK_LENGTH || hasLoneSurrogate(value)) return false;
   const href = canonicalHref(value);
   return href !== null && /^https?:/.test(href);
 }

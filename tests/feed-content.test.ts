@@ -36,6 +36,8 @@ describe("links of stored feed items", () => {
     "/story",
     "not an address",
     "https://",
+    "https://news.example/a\uD800b",
+    "https://news.example/a\uDC00b",
   ]) {
     test(`${JSON.stringify(link)} is not stored`, () => {
       const kept = toItemData({ items: [{ link }, { link: LINK }] }, KEEP, NO_CUTOFF);
@@ -46,7 +48,11 @@ describe("links of stored feed items", () => {
     });
   }
 
-  for (const link of ["http://news.example/story", "HTTPS://News.example/story?a=1#b"]) {
+  for (const link of [
+    "http://news.example/story",
+    "HTTPS://News.example/story?a=1#b",
+    "https://news.example/\u{1F600}",
+  ]) {
     test(`${link} is stored as it is`, () => {
       const kept = toItemData({ items: [{ link }] }, KEEP, NO_CUTOFF);
       assert.deepEqual(

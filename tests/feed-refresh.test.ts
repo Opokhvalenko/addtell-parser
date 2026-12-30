@@ -164,6 +164,23 @@ describe("Feed refresh", () => {
     });
   });
 
+  test("an undated story whose link has half a character is left out, the rest is stored", async () => {
+    const url = "https://feeds.example/rss";
+    const xml = `<rss version="2.0"><channel><title>News</title>
+      <item><title>Bad</title><link>https://news.example/a&#xD800;b</link></item>
+      <item><title>Good</title><link>https://news.example/good</link></item></channel></rss>`;
+    await syncFeed(app, url, () => parseFeedXml(xml));
+    const feed = await app.prisma.feed.findUniqueOrThrow({
+      where: { url },
+      include: { items: true },
+    });
+    assert.notEqual(feed.updatedAt.getTime(), NEVER_SYNCED.getTime(), "the feed is synced");
+    assert.deepEqual(
+      feed.items.map((item) => item.title),
+      ["Good"],
+    );
+  });
+
   test("only the newest `keep` items of a large feed are written, undated ones last", () => {
     const keep = 10;
     const many = items("big", keep * 3, new Date(Date.UTC(2026, 11, 1)));
