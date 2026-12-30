@@ -12,7 +12,7 @@ import { join } from "node:path";
 
 const BACKEND_ROOT = join(import.meta.dirname, "..", "..");
 const POLL_MS = 200;
-/** Below the 20 s file timeout of `npm test`, so a slow start fails with the server's output. */
+/** Below the 60 s file timeout of `npm test`, so a slow start fails with the server's output. */
 const START_DEADLINE_MS = 15_000;
 
 /** A free port from the OS (PORT must be >= 1 in the schema). */

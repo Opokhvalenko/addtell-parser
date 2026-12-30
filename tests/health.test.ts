@@ -155,6 +155,8 @@ test("Health Endpoints - platform checks write no access log line, failures stil
 /** Short, so the test waits for it; production keeps the default 2 s. */
 const TEST_HEALTH_CACHE_MS = 300;
 const BURST = 20;
+/** Far past the time limit its test sets. */
+const SLOW_PING_MS = 1_000;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 test("Health Endpoints - a burst of checks pings the database once per cache time", async () => {
@@ -241,6 +243,22 @@ test("Health Endpoints - /health/db is 503 without the error text when the ping 
     const { timestamp, ...rest } = res.json();
     assert.deepStrictEqual(rest, { status: "down" });
     assert.ok(timestamp, "timestamp");
+  } finally {
+    restore();
+    await closeTestApp(app);
+  }
+});
+
+test("Health Endpoints - a database slower than the time limit is down", async () => {
+  app = await createTestAppWithEnv({ HEALTH_TIMEOUT_MS: "100" });
+  const restore = stubQuery(app.prisma, "$runCommandRaw", async () => {
+    await sleep(SLOW_PING_MS);
+    return { ok: 1 };
+  });
+  try {
+    const res = await app.inject({ method: "GET", url: "/health/db" });
+    assert.strictEqual(res.statusCode, 503);
+    assert.strictEqual(res.json().status, "down");
   } finally {
     restore();
     await closeTestApp(app);

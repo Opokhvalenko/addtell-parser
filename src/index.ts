@@ -3,6 +3,7 @@ import "./telemetry/start.js";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "./app.js";
 import { shutdownTelemetry } from "./telemetry/index.js";
+import { withTimeout } from "./utils/with-timeout.js";
 
 /** A shutdown that hangs (open keep-alive, stuck driver) exits anyway; Render waits 30 s. */
 const CLOSE_TIMEOUT_MS = 10_000;
@@ -20,24 +21,6 @@ function errorText(error: unknown): string {
 }
 
 /**
- * Rejects when `promise` takes longer than `ms`. The timer is not unref'd on purpose: a close
- * stuck on a promise with nothing else pending would otherwise end the process with code 0.
- */
-async function withTimeout(promise: Promise<unknown>, ms: number, label: string): Promise<void> {
-  let timer: NodeJS.Timeout | undefined;
-  try {
-    await Promise.race([
-      promise,
-      new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms} ms`)), ms);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-/**
  * The only signal handlers in the app, registered before the app is built: Render may stop a
  * deploy that is still starting. A second signal while closing is ignored.
  */
@@ -50,13 +33,13 @@ async function close(sig: string): Promise<void> {
   let failed = false;
   try {
     // The server first: stop taking requests, so spans of the last ones still reach the exporter
-    if (app) await withTimeout(app.close(), STEP_TIMEOUT_MS, "server close");
+    if (app) await withTimeout(app.close(), STEP_TIMEOUT_MS);
   } catch (error) {
     failed = true;
     app?.log.error(error, "error while closing the server");
   } finally {
     try {
-      await withTimeout(shutdownTelemetry(), STEP_TIMEOUT_MS, "telemetry shutdown");
+      await withTimeout(shutdownTelemetry(), STEP_TIMEOUT_MS);
     } catch (error) {
       // Lost spans are not a failed stop: the server closed, so the exit code stays as it is
       process.stderr.write(`error while stopping telemetry: ${errorText(error)}\n`);

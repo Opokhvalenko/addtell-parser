@@ -33,6 +33,9 @@ const IPV6_GROUP_BITS = 16;
 /** One home or mobile line owns a whole /64: a full address would give it 2^64 keys. */
 const IPV6_KEY_PREFIX_BITS = 64;
 const IPV6_KEY_PREFIX_GROUPS = IPV6_KEY_PREFIX_BITS / IPV6_GROUP_BITS;
+/** What the log keeps of an IPv6 address: its /48, usually one site. */
+const IPV6_LOG_PREFIX_BITS = 48;
+const IPV6_LOG_PREFIX_GROUPS = IPV6_LOG_PREFIX_BITS / IPV6_GROUP_BITS;
 const IPV4_MAPPED_MARKER = 0xffff;
 const IPV4_MAPPED_MARKER_GROUP = 5;
 const BYTE_BITS = 8;
@@ -130,6 +133,18 @@ export function rateLimitKey(ip: string): string {
   if (!canonical.includes(":")) return canonical;
   const prefix = canonical.split(":").slice(0, IPV6_KEY_PREFIX_GROUPS).join(":");
   return `${prefix}::/${IPV6_KEY_PREFIX_BITS}`;
+}
+
+/**
+ * The network of an address, for the log: IPv4 as its /24 (`203.0.113.0`), IPv6 as its /48. It
+ * shows one network behind a flood, not one person. Limits count the full address. A closed
+ * socket has no address, whatever the types say: a log line must not throw for it.
+ */
+export function networkOf(ip: string | undefined): string {
+  const canonical = ip === undefined ? undefined : canonicalIp(ip);
+  if (canonical === undefined) return "unknown";
+  if (!canonical.includes(":")) return canonical.replace(/\d+$/, "0");
+  return `${canonical.split(":").slice(0, IPV6_LOG_PREFIX_GROUPS).join(":")}::`;
 }
 
 /** A single header value that is a public address, in canonical form. */

@@ -7,6 +7,7 @@ import fp from "fastify-plugin";
 import { deployedVersion } from "../config/version.js";
 import { createLoadCache } from "../modules/analytics/load-cache.js";
 import { described } from "../utils/api-docs.js";
+import { withTimeout } from "../utils/with-timeout.js";
 
 /* helpers */
 function hasClickHouse(
@@ -20,39 +21,33 @@ function errorToString(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-function withTimeout<T>(p: Promise<T>, ms: number) {
-  return new Promise<{ ok: boolean; error?: string }>((resolve) => {
-    const t = setTimeout(() => resolve({ ok: false, error: `timeout ${ms}ms` }), ms);
-    p.then(() => {
-      clearTimeout(t);
-      resolve({ ok: true });
-    }).catch((e) => {
-      clearTimeout(t);
-      resolve({ ok: false, error: errorToString(e) });
-    });
-  });
-}
-
 type Check = { ok: boolean; error?: string };
+
+function checkOf(answer: Promise<unknown>, timeoutMs: number): Promise<Check> {
+  return withTimeout(answer, timeoutMs).then(
+    () => ({ ok: true }),
+    (error: unknown) => ({ ok: false, error: errorToString(error) }),
+  );
+}
 
 function getPrisma(app: FastifyInstance): PrismaClient | undefined {
   const a = app as FastifyInstance & { prisma?: PrismaClient };
   return a.prisma;
 }
 
-async function probePrisma(app: FastifyInstance, timeoutMs: number) {
+async function probePrisma(app: FastifyInstance, timeoutMs: number): Promise<Check> {
   const prisma = getPrisma(app);
   if (!prisma) return { ok: false, error: "missing" };
 
   // MongoDB only: the client has no SQL `$queryRaw`. Called inside `then`, so a synchronous
   // throw from the client is a failed check (503), not an unhandled 500
-  return withTimeout(
+  return checkOf(
     Promise.resolve().then(() => prisma.$runCommandRaw({ ping: 1 })),
     timeoutMs,
   );
 }
 
-function tinybirdWrites(app: FastifyInstance): { ok: boolean; error?: string } {
+function tinybirdWrites(app: FastifyInstance): Check {
   const writes = app.analyticsWriteHealth;
   if (!writes) return { ok: false, error: "missing" };
   if (!writes.ok()) return { ok: false, error: "last write failed" };
@@ -68,7 +63,7 @@ async function probe(app: FastifyInstance) {
   // Only a store the app actually writes to is a dependency
   if (app.config.ANALYTICS_STORE === "clickhouse") {
     checks.clickhouse = hasClickHouse(app)
-      ? await withTimeout(app.clickhouse.ping(), timeoutMs)
+      ? await checkOf(app.clickhouse.ping(), timeoutMs)
       : { ok: false, error: "missing" };
   }
   // No live call: each Tinybird request counts against the daily limit, and this route is

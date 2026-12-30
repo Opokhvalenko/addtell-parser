@@ -5,6 +5,7 @@ import {
   canonicalIp,
   EDGE_SECRET_HEADER,
   edgeSecretDigests,
+  networkOf,
   rateLimitKey,
   resolveClientIp,
   VISITOR_IP_HEADER,
@@ -352,4 +353,22 @@ describe("resolveClientIp: requests through the site", () => {
       rejected: "edge-secret",
     });
   });
+});
+
+describe("networkOf: an address for the log", () => {
+  const CASES: Array<[string, string | undefined, string]> = [
+    ["IPv4 is its /24", "93.184.216.34", "93.184.216.0"],
+    ["an IPv4 that is a network already", "93.184.216.0", "93.184.216.0"],
+    ["IPv6 is its /48", "2606:4700:12:3456:789a:bcde:f012:3456", "2606:4700:12::"],
+    ["a shortened IPv6", "2606:4700::1", "2606:4700:0::"],
+    ["IPv4 inside IPv6, dotted", "::ffff:93.184.216.34", "93.184.216.0"],
+    ["IPv4 inside IPv6, hex", "::ffff:5db8:d822", "93.184.216.0"],
+    ["a zone id is dropped", "fe80::1%eth0", "fe80:0:0::"],
+    ["not an address", "93.184.216.34:443", "unknown"],
+    ["empty", "", "unknown"],
+    ["no address: the socket is closed", undefined, "unknown"],
+  ];
+  for (const [name, raw, expected] of CASES) {
+    test(name, () => assert.equal(networkOf(raw), expected));
+  }
 });
