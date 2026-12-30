@@ -8,7 +8,7 @@ import { createReadBudget } from "../src/modules/analytics/read-budget.js";
 import { pickStore } from "../src/modules/analytics/routes.js";
 import { createReporter, toRow } from "../src/modules/analytics/service.js";
 import { type AnalyticsStore, tinybirdStore } from "../src/modules/analytics/store.js";
-import { closeTestApp, createTestAppWithEnv } from "./setup.js";
+import { closeTestApp, createTestAppWithEnv, throughRender } from "./setup.js";
 
 /**
  * The analytics routes on `ANALYTICS_STORE=tinybird`, with `fetch` stubbed: no test calls the
@@ -103,8 +103,9 @@ describe("/stats on Tinybird: cache and read share", () => {
   });
 
   test("a spent stats share is a 503 and does not touch the summary share", async () => {
-    assert.equal((await getAs(app, cookie, statsUrl(11))).statusCode, HTTP_OK);
-    const spent = await getAs(app, cookie, statsUrl(12));
+    // Each address may use one of the two reads, so the third address meets the spent total
+    assert.equal((await getAs(app, cookie, statsUrl(11), "198.51.100.21")).statusCode, HTTP_OK);
+    const spent = await getAs(app, cookie, statsUrl(12), "198.51.100.22");
     assert.equal(spent.statusCode, 503);
     // The error handler sends no 5xx text: nothing about budgets or Tinybird
     assert.deepEqual(spent.json(), { error: "Service Unavailable", statusCode: 503 });
@@ -115,13 +116,74 @@ describe("/stats on Tinybird: cache and read share", () => {
   });
 });
 
+describe("/stats on Tinybird: one address's share of the day", () => {
+  const SPENT = "198.51.100.40";
+  const FRESH = "198.51.100.41";
+  let app: FastifyInstance;
+  let cookie: string;
+  before(async () => {
+    // A third for one address: 2 reads
+    app = await tinybirdApp({ TINYBIRD_DAILY_STATS_READS: "6" });
+    cookie = await signIn(app, `tb-client-${Date.now()}@example.com`);
+  });
+  after(async () => closeTinybirdApp(app));
+
+  test("/stats and the export spend one share; cached views and other addresses go on", async () => {
+    assert.equal((await getAs(app, cookie, statsUrl(20), SPENT)).statusCode, HTTP_OK);
+    assert.equal((await getAs(app, cookie, exportUrl(21), SPENT)).statusCode, HTTP_OK);
+    const refused = await getAs(app, cookie, statsUrl(22), SPENT);
+    assert.equal(refused.statusCode, 503);
+    assert.deepEqual(refused.json(), { error: "Service Unavailable", statusCode: 503 });
+    assert.equal((await getAs(app, cookie, exportUrl(23), SPENT)).statusCode, 503);
+    assert.equal(sqlCalls, 2, "a refused read never reaches Tinybird");
+    assert.equal((await getAs(app, cookie, statsUrl(20), SPENT)).statusCode, HTTP_OK, "cached");
+    assert.equal((await getAs(app, cookie, statsUrl(22), FRESH)).statusCode, HTTP_OK);
+    assert.equal(sqlCalls, 3);
+    assert.equal((await getAs(app, cookie, statsUrl(20), FRESH)).statusCode, HTTP_OK);
+    assert.equal(sqlCalls, 3, "a view one address has read is cached for every address");
+  });
+
+  test("the same view at the same moment: the refusal of one address is not another's", async () => {
+    const [refused, served] = await Promise.all([
+      getAs(app, cookie, statsUrl(24), SPENT),
+      getAs(app, cookie, statsUrl(24), FRESH),
+    ]);
+    assert.equal(refused.statusCode, 503);
+    assert.equal(served.statusCode, HTTP_OK);
+  });
+});
+
+describe("/stats on Tinybird: the share behind the proxy", () => {
+  let app: FastifyInstance;
+  let cookie: string;
+  before(async () => {
+    // A third for one address: 1 read
+    app = await tinybirdApp({ TINYBIRD_DAILY_STATS_READS: "5" });
+    cookie = await signIn(app, `tb-proxy-${Date.now()}@example.com`);
+  });
+  after(async () => closeTinybirdApp(app));
+
+  test("it belongs to the visitor, not to the proxy every request comes from", async () => {
+    const statusFor = async (visitor: string, url: string) => {
+      const { headers, remoteAddress } = throughRender(visitor);
+      const res = await app.inject({ url, remoteAddress, headers: { ...headers, cookie } });
+      return res.statusCode;
+    };
+    assert.equal(await statusFor("8.8.8.8", statsUrl(50)), HTTP_OK);
+    assert.equal(await statusFor("8.8.8.8", statsUrl(51)), 503);
+    assert.equal(await statusFor("9.9.9.9", statsUrl(52)), HTTP_OK);
+    assert.equal(await statusFor("8.8.8.8", exportUrl(53)), 503);
+  });
+});
+
 describe("/stats on Tinybird: a page past the end", () => {
   let app: FastifyInstance;
   let cookie: string;
   const pageUrl = (page: number) =>
     `/api/analytics/stats?from=${today()}&to=${today()}&page=${page}`;
   before(async () => {
-    app = await tinybirdApp({ TINYBIRD_DAILY_STATS_READS: "4" });
+    // A third for one address: 4 reads
+    app = await tinybirdApp({ TINYBIRD_DAILY_STATS_READS: "12" });
     cookie = await signIn(app, `tb-page-${Date.now()}@example.com`);
   });
   after(async () => closeTinybirdApp(app));
@@ -742,7 +804,8 @@ describe("/stats/export on Tinybird: a spent stats share", () => {
   let app: FastifyInstance;
   let cookie: string;
   before(async () => {
-    app = await tinybirdApp({ TINYBIRD_DAILY_STATS_READS: String(SHARE) });
+    // SHARE is what one address may read: a third of the day
+    app = await tinybirdApp({ TINYBIRD_DAILY_STATS_READS: String(SHARE * 3) });
     cookie = await signIn(app, `tb-export-spent-${Date.now()}@example.com`);
   });
   after(async () => closeTinybirdApp(app));

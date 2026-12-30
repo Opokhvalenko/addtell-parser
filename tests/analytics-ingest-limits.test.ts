@@ -20,7 +20,7 @@ import {
   STORED_COUNT_REFRESH_MS,
   STORED_COUNT_TIMEOUT_MS,
 } from "../src/utils/write-budget.js";
-import { closeTestApp, createTestAppWithEnv, MINUTE_MS } from "./setup.js";
+import { closeTestApp, createTestAppWithEnv, MINUTE_MS, throughRender } from "./setup.js";
 
 /**
  * ABE-R33: the public ingest must not be able to fill the free database quota. Bounds: an event
@@ -148,6 +148,18 @@ describe("toRow: stored byte budgets", () => {
     );
   });
 
+  for (const [address, stored] of [
+    ["https://x.test/a?email=me@x.test#top", "https://x.test/a"],
+    ["https://x.test/a?q=1", "https://x.test/a"],
+    ["https://x.test/a#token=1?b", "https://x.test/a"],
+    ["https://x.test/a/", "https://x.test/a/"],
+  ] as const) {
+    test(`page and referrer ${address} are stored as ${stored}`, () => {
+      const row = toRow({ event: "pageLoad", page: address, ref: address });
+      assert.deepEqual([row.page, row.ref], [stored, stored]);
+    });
+  }
+
   test("a numeric creative id is stored as text; nulls become empty values", () => {
     const row = toRow({ event: "pageLoad", creativeId: 42, page: null, ref: null });
     assert.equal(row.creativeId, "42");
@@ -214,6 +226,32 @@ describe("createWriteBudget: per-minute window", () => {
     assert.deepEqual(await budget.take(1), { accepted: 0, dropped: 1, reason: "rate" });
     clock.advance(1);
     assert.deepEqual(await budget.take(5), { accepted: 5, dropped: 0 });
+  });
+
+  test("one client gets at most half of the minute, another its own half", async () => {
+    const clock = fakeClock();
+    const budget = createWriteBudget({
+      perMinute: 11,
+      maxStored: 1000,
+      clientsPerMinute: 2,
+      now: clock.now,
+    });
+    assert.deepEqual(await budget.take(4, "a"), { accepted: 4, dropped: 0 });
+    assert.deepEqual(await budget.take(4, "a"), {
+      accepted: 1,
+      dropped: 3,
+      reason: "client_share",
+    });
+    assert.deepEqual(await budget.take(5, "b"), { accepted: 5, dropped: 0 });
+    assert.deepEqual(await budget.take(5, "c"), { accepted: 1, dropped: 4, reason: "rate" });
+
+    clock.advance(MINUTE_MS);
+    assert.deepEqual(await budget.take(5, "a"), { accepted: 5, dropped: 0 }, "a new minute");
+  });
+
+  test("a budget of 1 still lets one client write", async () => {
+    const budget = createWriteBudget({ perMinute: 1, maxStored: 1000, clientsPerMinute: 2 });
+    assert.deepEqual(await budget.take(1, "a"), { accepted: 1, dropped: 0 });
   });
 
   test("a store without a count has no stored cap", async () => {
@@ -401,8 +439,10 @@ describe("createWriteBudget: stored cap", () => {
 
 describe("ingest route: limits", () => {
   let app: FastifyInstance;
-  const PER_MINUTE = 5;
-  const MAX_STORED = 10;
+  const PER_MINUTE = 12;
+  /** One address: half of the minute. */
+  const PER_CLIENT = 6;
+  const MAX_STORED = 20;
 
   const post = (payload: unknown, ip = "198.51.100.20") =>
     app.inject({
@@ -465,10 +505,36 @@ describe("ingest route: limits", () => {
   });
 
   test("the global per-minute budget holds across addresses, and the route still answers 204", async () => {
-    assert.equal((await post(pageLoads(3), "198.51.100.30")).statusCode, 204);
-    assert.equal((await post(pageLoads(3), "198.51.100.31")).statusCode, 204);
+    for (const ip of ["198.51.100.30", "198.51.100.31", "198.51.100.32"]) {
+      assert.equal((await post(pageLoads(5), ip)).statusCode, 204);
+    }
     assert.equal(await stored(), PER_MINUTE);
-    assert.equal(await droppedMetric("rate"), 1);
+    assert.equal(await droppedMetric("rate"), 3);
+    assert.equal(await droppedMetric("client_share"), 0);
+  });
+
+  test("one address stops at its share; another visitor's event is still stored", async () => {
+    for (let i = 0; i < 4; i++) {
+      assert.equal((await post(pageLoads(5), "198.51.100.30")).statusCode, 204);
+    }
+    assert.equal((await post([{ event: "bidWon" }], "198.51.100.31")).statusCode, 204);
+    assert.equal(await stored(), PER_CLIENT + 1);
+    assert.equal(await app.prisma.analyticsEvent.count({ where: { event: "bidWon" } }), 1);
+    assert.equal(await droppedMetric("client_share"), 20 - PER_CLIENT);
+  });
+
+  test("the share belongs to the visitor, not to the proxy every request comes from", async () => {
+    const postFrom = (visitor: string) =>
+      app.inject({
+        method: "POST",
+        url: "/api/analytics/events",
+        payload: pageLoads(PER_MINUTE),
+        ...throughRender(visitor),
+      });
+    assert.equal((await postFrom("8.8.8.8")).statusCode, 204);
+    assert.equal(await stored(), PER_CLIENT);
+    assert.equal((await postFrom("9.9.9.9")).statusCode, 204);
+    assert.equal(await stored(), PER_CLIENT * 2);
   });
 
   test("at the stored cap nothing more is stored", async () => {
@@ -497,8 +563,10 @@ describe("ingest route: limits", () => {
     // Exactly at the limit the body is read; this one is then refused by the schema (page)
     assert.equal((await postRaw(atLimit)).statusCode, 400);
     assert.equal((await postRaw(shell(fill + 1))).statusCode, 413);
-    assert.equal((await post(pageLoads(PER_MINUTE))).statusCode, 204);
-    assert.equal(await stored(), PER_MINUTE);
+    // The address of the two refused bodies still has its whole share
+    const whole = JSON.stringify(pageLoads(PER_CLIENT));
+    assert.equal((await postRaw(whole)).statusCode, 204);
+    assert.equal(await stored(), PER_CLIENT);
   });
 
   test("a lone surrogate in a field is stored as U+FFFD, and the batch with it is stored", async () => {

@@ -1,7 +1,7 @@
 import { withTimeout } from "./with-timeout.js";
 
 /** Why a write budget refused a row. */
-export type BudgetSkipReason = "rate" | "stored_cap";
+export type BudgetSkipReason = "rate" | "stored_cap" | "client_share";
 
 const MINUTE_MS = 60_000;
 /** How often the stored-row count is read again. */
@@ -10,8 +10,14 @@ export const STORED_COUNT_REFRESH_MS = 60_000;
 export const STORED_COUNT_TIMEOUT_MS = 5_000;
 
 export type WriteBudget = {
-  /** How many of `n` rows may be stored now; the rest are dropped for `reason`. */
-  take(n: number): Promise<{ accepted: number; dropped: number; reason?: BudgetSkipReason }>;
+  /**
+   * How many of `n` rows may be stored now; the rest are dropped for `reason`. `client` (an
+   * address) counts against its own share when the budget has `clientsPerMinute`.
+   */
+  take(
+    n: number,
+    client?: string,
+  ): Promise<{ accepted: number; dropped: number; reason?: BudgetSkipReason }>;
 };
 
 /**
@@ -24,10 +30,14 @@ export type WriteBudget = {
  *   is known, or when it failed or took over `countTimeoutMs`, nothing is stored: the bound is
  *   never assumed to be fine. A count does not see rows still in a caller's write buffer, so
  *   the store can pass the cap by at most that buffer (analytics: `MAX_BUFFERED_EVENTS`).
+ * With `clientsPerMinute` one client gets at most that part of the minute (2 = a half, at least
+ * one row), so a single address cannot use it up. Only accepted rows are counted, so the counts
+ * per client are never more than `perMinute`.
  */
 export function createWriteBudget(opts: {
   perMinute: number;
   maxStored: number;
+  clientsPerMinute?: number;
   countStored?: (() => Promise<number>) | undefined;
   onCountError?: (err: unknown) => void;
   refreshMs?: number;
@@ -40,6 +50,8 @@ export function createWriteBudget(opts: {
   const countStored = opts.countStored;
   let windowStart = Number.NEGATIVE_INFINITY;
   let usedInWindow = 0;
+  const perClient = Math.max(1, Math.floor(opts.perMinute / (opts.clientsPerMinute ?? 1)));
+  const usedByClient = new Map<string, number>();
   /** Rows in the store as last counted, plus those accepted since; null = unknown or failed. */
   let stored: number | null = null;
   let countedAt = Number.NEGATIVE_INFINITY;
@@ -69,7 +81,7 @@ export function createWriteBudget(opts: {
   }
 
   return {
-    async take(n) {
+    async take(n, client) {
       let capRoom = Number.POSITIVE_INFINITY;
       if (countStored) {
         firstCount ??= refresh(countStored);
@@ -82,14 +94,22 @@ export function createWriteBudget(opts: {
       if (t - windowStart >= MINUTE_MS) {
         windowStart = t;
         usedInWindow = 0;
+        usedByClient.clear();
       }
       const rateRoom = Math.max(0, opts.perMinute - usedInWindow);
 
-      const accepted = Math.min(n, rateRoom, capRoom);
+      const usedByThis = client === undefined ? 0 : (usedByClient.get(client) ?? 0);
+      const clientRoom = client === undefined ? rateRoom : Math.max(0, perClient - usedByThis);
+
+      const accepted = Math.min(n, rateRoom, capRoom, clientRoom);
       usedInWindow += accepted;
+      if (client !== undefined && accepted > 0) usedByClient.set(client, usedByThis + accepted);
       if (stored !== null) stored += accepted;
       const dropped = n - accepted;
       if (dropped === 0) return { accepted, dropped };
+      if (clientRoom < Math.min(rateRoom, capRoom)) {
+        return { accepted, dropped, reason: "client_share" };
+      }
       return { accepted, dropped, reason: capRoom < rateRoom ? "stored_cap" : "rate" };
     },
   };

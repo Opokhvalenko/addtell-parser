@@ -4,7 +4,7 @@ import {
   TINYBIRD_FAILURE_CACHE_MS,
   TINYBIRD_MIN_SUMMARY_CACHE_MS,
 } from "../../config/analytics.js";
-import { type LimitHook, limitOrThrow } from "../../plugins/rate-limit.plugin.js";
+import { clientKey, type LimitHook, limitOrThrow } from "../../plugins/rate-limit.plugin.js";
 import { errorResponses, noContent } from "../../utils/api-docs.js";
 import { analyticsEventTtl, ensureTtlIndex } from "../../utils/mongo-ttl.js";
 import { createRedisCache, createRedisGuard } from "../../utils/redis-cache.js";
@@ -44,6 +44,11 @@ import { createWriteHealth } from "./write-health.js";
 const RATE_WINDOW = "1 minute";
 const TAGS = ["analytics"];
 const EVENTS_RATE_LIMIT = { max: 120, timeWindow: RATE_WINDOW };
+/**
+ * One address may store a half of the minute's events. A page with ads sends about 13, so on the
+ * smallest budget in use (200) that is 7 page loads a minute.
+ */
+const EVENT_CLIENTS_PER_MINUTE = 2;
 /** Per client IP. The cache, not this limit, bounds the database load. */
 const SUMMARY_RATE_LIMIT = { max: 60, timeWindow: RATE_WINDOW };
 /**
@@ -150,6 +155,7 @@ export default fp(
     const budget = createWriteBudget({
       perMinute: app.config.ANALYTICS_GLOBAL_EVENTS_PER_MINUTE,
       maxStored: app.config.ANALYTICS_MAX_STORED_EVENTS,
+      clientsPerMinute: EVENT_CLIENTS_PER_MINUTE,
       countStored: store.countStored?.bind(store),
       onCountError: (err) =>
         app.log.error({ err }, "analytics: could not count stored events, ingest paused"),
@@ -279,7 +285,7 @@ export default fp(
         const known = req.body.filter((e) => isAnalyticsEvent(e.event));
         recordDropped("unknown_event", req.body.length - known.length);
         if (known.length > 0) {
-          const { accepted, dropped, reason } = await budget.take(known.length);
+          const { accepted, dropped, reason } = await budget.take(known.length, clientKey(req));
           if (reason) recordDropped(reason, dropped);
           const now = new Date();
           reporter.enqueue(known.slice(0, accepted).map((e) => toRow(e, now)));

@@ -142,3 +142,17 @@ export async function clearFrequencyCounters(app: FastifyInstance): Promise<void
     deletes: [{ q: {}, limit: 0 }],
   });
 }
+
+/** Render's internal hop: the peer every production request comes from. */
+const RENDER_PEER = "10.0.0.9";
+
+/** `inject` options of a visitor (a public address) as Render passes the request on. */
+export function throughRender(visitor: string) {
+  return {
+    remoteAddress: RENDER_PEER,
+    headers: {
+      "x-forwarded-for": `${visitor}, 172.68.1.1, ${RENDER_PEER}`,
+      "cf-connecting-ip": visitor,
+    },
+  };
+}

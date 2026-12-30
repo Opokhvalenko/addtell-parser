@@ -1,6 +1,10 @@
 import { strict as assert } from "node:assert";
 import { describe, test } from "node:test";
-import { createReadBudget, ReadBudgetExceededError } from "../src/modules/analytics/read-budget.js";
+import {
+  ClientShareExceededError,
+  createReadBudget,
+  ReadBudgetExceededError,
+} from "../src/modules/analytics/read-budget.js";
 import { isWorthKeeping, readFailureLevel } from "../src/modules/analytics/service.js";
 import { TinybirdHttpError, TinybirdRateLimitedError } from "../src/modules/analytics/store.js";
 
@@ -54,6 +58,45 @@ describe("read budget", () => {
     budget.take("stats");
     time.set("2026-12-15T01:00:00+02:00");
     assert.throws(() => budget.take("stats"), ReadBudgetExceededError);
+  });
+
+  test("one client gets at most a third of the day, and the error does not name it", () => {
+    const time = clock("2026-12-14T08:00:00Z");
+    const budget = createReadBudget({ summary: 1, stats: 7 }, time.now);
+    budget.take("stats", "8.8.8.8");
+    budget.take("stats", "8.8.8.8");
+    assert.throws(
+      () => budget.take("stats", "8.8.8.8"),
+      (error: unknown) =>
+        error instanceof ClientShareExceededError &&
+        error.share === "stats" &&
+        !error.message.includes("8.8.8.8"),
+    );
+    assert.equal(budget.used("stats"), 2, "a refused read is not counted");
+    budget.take("stats", "9.9.9.9");
+
+    time.set("2026-12-15T00:00:00Z");
+    budget.take("stats", "8.8.8.8");
+    assert.equal(budget.used("stats"), 1);
+  });
+
+  test("clients under their share still share the day's total", () => {
+    const budget = createReadBudget({ summary: 1, stats: 6 });
+    for (const client of ["a", "b", "c"]) {
+      budget.take("stats", client);
+      budget.take("stats", client);
+    }
+    assert.throws(
+      () => budget.take("stats", "d"),
+      (error: unknown) =>
+        error instanceof ReadBudgetExceededError && !(error instanceof ClientShareExceededError),
+    );
+  });
+
+  test("a budget of 1 still lets one client read", () => {
+    const budget = createReadBudget({ summary: 1, stats: 1 });
+    budget.take("stats", "a");
+    assert.equal(budget.used("stats"), 1);
   });
 
   test("a NaN limit refuses instead of allowing every read", () => {
