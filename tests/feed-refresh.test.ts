@@ -181,6 +181,27 @@ describe("Feed refresh", () => {
     );
   });
 
+  test("half a character in the title of the feed: synced, and a stored title stays", async () => {
+    const url = "https://feeds.example/rss";
+    const collect = async (title: string) => {
+      const xml = `<rss version="2.0"><channel><title>${title}</title>
+        <item><title>Good</title><link>https://news.example/good</link></item></channel></rss>`;
+      await syncFeed(app, url, () => parseFeedXml(xml));
+      return app.prisma.feed.findUniqueOrThrow({ where: { url }, include: { items: true } });
+    };
+
+    const first = await collect("Ne&#xD800;ws");
+    assert.equal(first.title, null, "an unreadable title counts as missing");
+    assert.notEqual(first.updatedAt.getTime(), NEVER_SYNCED.getTime(), "the feed is synced");
+    assert.equal(first.items.length, 1);
+
+    assert.equal((await collect("News 😀")).title, "News 😀");
+    await app.prisma.feed.update({ where: { url }, data: { updatedAt: NEVER_SYNCED } });
+    const later = await collect("Ne&#xD800;ws");
+    assert.equal(later.title, "News 😀", "the stored title stays");
+    assert.notEqual(later.updatedAt.getTime(), NEVER_SYNCED.getTime(), "the time is updated");
+  });
+
   test("only the newest `keep` items of a large feed are written, undated ones last", () => {
     const keep = 10;
     const many = items("big", keep * 3, new Date(Date.UTC(2026, 11, 1)));

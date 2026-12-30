@@ -318,11 +318,13 @@ export async function syncFeed(
   });
 
   const title = textOf(raw.title);
+  // Half a character cannot be stored: the update would throw and the feed would stay unsynced
+  const readable = title && !hasLoneSurrogate(title);
   await prisma.feed.update({
     where: { id: feed.id },
     // Set explicitly: the stale check reads it even when nothing else changed.
-    // A fetch without a <title> keeps the stored one
-    data: { updatedAt: new Date(), ...(title ? { title } : {}) },
+    // A fetch without a readable <title> keeps the stored one
+    data: { updatedAt: new Date(), ...(readable ? { title } : {}) },
   });
 
   const pruned = await pruneFeed(prisma, feed.id, keep);
