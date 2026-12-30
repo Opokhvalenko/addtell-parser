@@ -1,4 +1,5 @@
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
+import { ownAdLimit } from "../../modules/adserver/service/quota.js";
 import {
   formThemeFrom,
   renderCreateLineItem,
@@ -33,8 +34,7 @@ const pagesRoutes: FastifyPluginAsync = async (app) => {
       maxImageBytes: app.config.MAX_CREATIVE_IMAGE_BYTES,
       maxCpm: app.config.MAX_LINE_ITEM_CPM,
       frequencyWindowHours: app.config.FREQUENCY_WINDOW_HOURS,
-      // Every form submit creates a creative too, so the lower cap is the one users hit
-      adLimit: Math.min(app.config.MAX_LINE_ITEMS_PER_USER, app.config.MAX_CREATIVES_PER_USER),
+      adLimit: ownAdLimit(app),
       theme: formThemeFrom(query?.theme),
       nonce: reply.cspNonce,
     });

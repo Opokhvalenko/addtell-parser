@@ -26,6 +26,11 @@ function limitReached(app: FastifyInstance, cap: number, what: string): Error {
   );
 }
 
+/** The form makes an ad and a creative at every submit, so the lower cap is the one users hit. */
+export function ownAdLimit(app: FastifyInstance): number {
+  return Math.min(app.config.MAX_LINE_ITEMS_PER_USER, app.config.MAX_CREATIVES_PER_USER);
+}
+
 /** `keepCreativeId`: the creative the new line item reuses; pruning must not delete it. */
 export async function makeRoomForLineItem(
   app: FastifyInstance,

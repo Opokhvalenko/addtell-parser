@@ -194,7 +194,7 @@ JSON request bodies: a text that becomes an infinite number in a number field (`
 ### Ad Server
 
 - `POST /api/adserver/line-items` — create a line item (JSON, requires auth)
-- `GET /api/adserver/line-items` — `{ items }`: the caller's own line items, newest first (ties by id), at most 1000 (requires auth)
+- `GET /api/adserver/line-items` — `{ items, limit }`: the caller's own line items, newest first (ties by id), at most 1000, and how many ads an account can have when each has its own creative, as the form makes them: the lower of `MAX_LINE_ITEMS_PER_USER` and `MAX_CREATIVES_PER_USER` (requires auth)
 - `PATCH /api/adserver/line-items/:id` — body `{ active }`: pause or resume one of the caller's line items (requires auth)
 - `DELETE /api/adserver/line-items/:id` — delete one of the caller's line items → `204` (requires auth). For both: another user's id, an unknown id and a malformed id all get the same `404`
 - `POST /api/ads/lineitems` — the same from the "Create ad" form (multipart, optional image, requires auth)
