@@ -174,7 +174,8 @@ JSON request bodies: a text that becomes an infinite number in a number field (`
 
 ### Health
 
-- `GET /health` and `GET /api/health` — one handler: server and database status (Render probes `/api/health`; the Docker `HEALTHCHECK` and the FE deploy check use `/health`); on Tinybird `checks.tinybird` comes from the app's own writes (a failed write marks it down until the next success or 15 min), never from a call to Tinybird
+- `GET /health` and `GET /api/health` — one handler: server and database status (Render probes `/api/health`; the Docker `HEALTHCHECK` and the FE deploy check use `/health`); on Tinybird `checks.tinybird` comes from the app's own writes (a failed write marks it down until the next success or 15 min), never from a call to Tinybird. `checks.ttl` is there only when a TTL index (the automatic deletion of old rows) could not be made or checked at the start: `status` is then `degraded`, still 200. The reason is one ERROR line in the log of that start, and it stays until the next start
+- `GET /health/db` — the database only: `{ status, timestamp }`, 200 or 503. `/health` stays 200 (`degraded`) while anything else works; this one does not. Both read one result, kept `HEALTH_CACHE_MS` (2 s), so calls do not ping the database more often
 
 ### Auth
 
@@ -317,7 +318,7 @@ headers and cookies, user agents, database queries and their values, error messa
 values, URLs or addresses (only the error class and the call sites stay, also for messages logged
 as plain strings), the path of outgoing calls (only scheme and host: the URL may be one a user
 chose), host, OS and process details of the server, spans of health checks (`/health`,
-`/api/health`) and of `/metrics`, traces of queries outside a request (startup, cron). Email and IP
+`/health/db`, `/api/health`) and of `/metrics`, traces of queries outside a request (startup, cron). Email and IP
 addresses (`name@domain.tld`) quoted in any other log string are replaced too; such strings are cut
 to 2048 characters first. Field names are not rewritten. The rules live in
 `src/telemetry/sanitize.ts` and run in front of every exporter.
@@ -358,8 +359,8 @@ To switch the export off in production, remove `OTEL_EXPORTER_OTLP_ENDPOINT` and
 the three metrics above. Panels: **Requests / s**, **5xx share**, **p95 latency**, **RSS now**,
 **Requests / s by status code**, **Latency p50 / p95 / p99**, **Top routes**,
 **Slowest routes (p95)**, **Memory**. **Top routes** hides routes with no requests in the range
-(an `increase()` below 0.5 rounds to 0, so it is hidden too). Health checks and the scrape (`/health`, `/api/health`,
-`/metrics`) are left out of every HTTP panel. Metrics are pushed every 60 s, so rates use at least
+(an `increase()` below 0.5 rounds to 0, so it is hidden too). Health checks and the scrape (`/health`, `/health/db`,
+`/api/health`, `/metrics`) are left out of every HTTP panel. Metrics are pushed every 60 s, so rates use at least
 a 5-minute window; data appears a few minutes after the first requests. Colours: p95 latency
 turns orange at 500 ms and red at 1000 ms, RSS at 300 MiB and 400 MiB, 5xx share at 1 % and 5 %.
 

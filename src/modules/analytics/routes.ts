@@ -6,7 +6,7 @@ import {
 } from "../../config/analytics.js";
 import { clientKey, type LimitHook, limitOrThrow } from "../../plugins/rate-limit.plugin.js";
 import { errorResponses, noContent } from "../../utils/api-docs.js";
-import { analyticsEventTtl, ensureTtlIndex } from "../../utils/mongo-ttl.js";
+import { analyticsEventTtl, ensureTtlIndexAtStart } from "../../utils/mongo-ttl.js";
 import { createRedisCache, createRedisGuard } from "../../utils/redis-cache.js";
 import { createWriteBudget } from "../../utils/write-budget.js";
 import { createReadBudget, type ReadBudget } from "./read-budget.js";
@@ -161,26 +161,7 @@ export default fp(
         app.log.error({ err }, "analytics: could not count stored events, ingest paused"),
     });
 
-    if (store.name === "mongo") {
-      app.addHook("onReady", async () => {
-        const spec = analyticsEventTtl(app.config);
-        try {
-          const outcome = await ensureTtlIndex(app.prisma, spec);
-          const fields = { collection: spec.collection, expireAfterSeconds: spec.seconds };
-          if (outcome.action === "rebuilt") {
-            // Between the drop and the create the collection had no expiry: say so loudly
-            app.log.warn(
-              { ...fields, err: outcome.reason },
-              "analytics: collMod refused, TTL index rebuilt",
-            );
-          } else {
-            app.log.info({ ...fields, action: outcome.action }, "analytics: TTL index ensured");
-          }
-        } catch (err) {
-          app.log.error({ err }, "analytics: could not ensure the TTL index");
-        }
-      });
-    }
+    if (store.name === "mongo") ensureTtlIndexAtStart(app, analyticsEventTtl(app.config));
     app.log.info({ store: store.name }, "analytics store");
     const onTinybird = store.name === "tinybird";
     // Only a counted store keeps failures: on MongoDB/ClickHouse the next request tries again

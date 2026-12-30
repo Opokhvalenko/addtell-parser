@@ -16,6 +16,7 @@ type Spec = { tags?: Array<{ name: string }>; paths: Record<string, Record<strin
 /** The codes each operation documents: the plan's responses table (feat/api-docs-tags, step 1). */
 const EXPECTED: Record<string, number[]> = {
   "GET /health": [200, 503],
+  "GET /health/db": [200, 503],
   "GET /api/health": [200, 503],
   "POST /api/auth/register": [201, 400, 409, 429, 503],
   "POST /api/auth/login": [200, 400, 401, 429, 503],
@@ -45,7 +46,7 @@ const EXPECTED: Record<string, number[]> = {
 };
 
 /** Health answers 503 with its own report, so its 503 is not the error body. */
-const NOT_ERROR_BODY = new Set(["GET /health 503", "GET /api/health 503"]);
+const NOT_ERROR_BODY = new Set(["GET /health 503", "GET /health/db 503", "GET /api/health 503"]);
 
 describe("API docs: tags, summaries and response codes", () => {
   let app: FastifyInstance;

@@ -81,7 +81,7 @@ export const withoutQuery = () => ({ [ATTR_URL_QUERY]: undefined });
  * Requests that get no span: the platform's health checks (Render every few seconds, Docker's
  * HEALTHCHECK) and the Prometheus scrape. Matched on the path, so a query does not get through.
  */
-const UNTRACED_PATHS = new Set(["/health", "/api/health", "/metrics"]);
+const UNTRACED_PATHS = new Set(["/health", "/health/db", "/api/health", "/metrics"]);
 export const untracedRequest = (req: { url?: string | undefined }): boolean =>
   UNTRACED_PATHS.has(pathOf(req.url ?? ""));
 

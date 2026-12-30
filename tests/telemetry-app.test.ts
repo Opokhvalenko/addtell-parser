@@ -54,6 +54,7 @@ describe("telemetry of the running server", () => {
           headers: CALLER,
         });
         await read(`${base}/health?token=${QUERY_SECRET}`, { headers: CALLER });
+        await read(`${base}/health/db?token=${QUERY_SECRET}`, { headers: CALLER });
         // A sign-in that fails: Prisma looks the email up inside the request span
         await read(`${base}/api/auth/login?debug=${QUERY_SECRET}`, {
           method: "POST",
@@ -86,7 +87,7 @@ describe("telemetry of the running server", () => {
     assert.match(exported, /name: 'POST \/api\/auth\/login'/);
     assert.match(exported, /name: 'prisma:client:operation'/);
     assert.match(exported, /'incoming request'/);
-    assert.doesNotMatch(exported, /name: 'GET \/health'/);
+    assert.doesNotMatch(exported, /name: 'GET \/health(\/db)?'/);
 
     // One trace per request: its Prisma spans and its log records carry the request's trace id
     const blocks = exported.split(/\n(?=\{)/);

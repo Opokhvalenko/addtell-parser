@@ -1,4 +1,5 @@
 import type { Prisma } from "@prisma/client";
+import type { FastifyInstance } from "fastify";
 import type { Config } from "../config/schema.js";
 
 type IndexInfo = { name: string; expireAfterSeconds?: number };
@@ -123,4 +124,27 @@ export async function ensureTtlIndex(
     await create();
     return { action: "rebuilt", reason };
   }
+}
+
+/**
+ * `ensureTtlIndex` when the server starts. An error does not stop the start: it is logged here,
+ * once, and `/health` shows `checks.ttl` until the next start. A database that does not answer at
+ * all does stop it: Fastify's `pluginTimeout` (`app.ts`) ends the hook first.
+ */
+export function ensureTtlIndexAtStart(app: FastifyInstance, spec: TtlIndexSpec): void {
+  app.addHook("onReady", async () => {
+    const fields = { collection: spec.collection, expireAfterSeconds: spec.seconds };
+    try {
+      const outcome = await ensureTtlIndex(app.prisma, spec);
+      if (outcome.action === "rebuilt") {
+        // Between the drop and the create the collection had no expiry: say so loudly
+        app.log.warn({ ...fields, err: outcome.reason }, "collMod refused, TTL index rebuilt");
+      } else {
+        app.log.info({ ...fields, action: outcome.action }, "TTL index ensured");
+      }
+    } catch (err) {
+      app.ttlIndexes.failed = true;
+      app.log.error({ ...fields, err }, "could not ensure the TTL index");
+    }
+  });
 }
