@@ -202,6 +202,48 @@ describe("Feed refresh", () => {
     assert.notEqual(later.updatedAt.getTime(), NEVER_SYNCED.getTime(), "the time is updated");
   });
 
+  test("half a character in the title, guid and text of every story: all are stored", async () => {
+    const url = "https://feeds.example/rss";
+    const story = (n: number) => `<item><title>a&#xD800;b</title><guid>g&#xDC00;</guid>
+      <link>https://news.example/${n}</link><description>t&#xD800;</description></item>`;
+    const xml = `<rss version="2.0"><channel><title>News</title>${story(1)}${story(2)}
+      </channel></rss>`;
+    await syncFeed(app, url, () => parseFeedXml(xml));
+    const feed = await app.prisma.feed.findUniqueOrThrow({
+      where: { url },
+      include: { items: { orderBy: { link: "asc" } } },
+    });
+    assert.notEqual(feed.updatedAt.getTime(), NEVER_SYNCED.getTime(), "the feed is synced");
+    assert.deepEqual(
+      feed.items.map(({ link, title, guid, content }) => ({ link, title, guid, content })),
+      [1, 2].map((n) => ({
+        link: `https://news.example/${n}`,
+        title: null,
+        guid: null,
+        content: null,
+      })),
+    );
+  });
+
+  test("half a character written twice escaped, or as an HTML entity, is stored as text", async () => {
+    const url = "https://feeds.example/rss";
+    // Still plain letters after the XML is read: the HTML parser is what turns them into characters
+    const xml = `<rss version="2.0"><channel><title>News</title>
+      <item><title>One</title><link>https://news.example/1</link>
+        <description>a&amp;#xD800;b &amp;#55296; &amp;#xDC00; 😀</description></item>
+      <item><title>Two</title><link>https://news.example/2</link>
+        <description>a&amp;amp;#xD800;b</description></item></channel></rss>`;
+    await syncFeed(app, url, () => parseFeedXml(xml));
+    const feed = await app.prisma.feed.findUniqueOrThrow({
+      where: { url },
+      include: { items: { orderBy: { link: "asc" } } },
+    });
+    assert.deepEqual(
+      feed.items.map((item) => item.content),
+      ["<p>a\uFFFDb \uFFFD \uFFFD 😀</p>", "<p>a&amp;#xD800;b</p>"],
+    );
+  });
+
   test("only the newest `keep` items of a large feed are written, undated ones last", () => {
     const keep = 10;
     const many = items("big", keep * 3, new Date(Date.UTC(2026, 11, 1)));

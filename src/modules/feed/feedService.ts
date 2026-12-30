@@ -138,19 +138,19 @@ export async function findServedItemByUrl(
   return items.find((item) => canonicalHref(item.link) === wanted) ?? null;
 }
 
-/**
- * Only an `http` or `https` address: the site shows it as a link and the article is read from it.
- * Prisma refuses half of a surrogate pair: such a link in an undated story stopped the feed.
- */
+/** Only an `http` or `https` address: the site shows it as a link and the article is read from it. */
 function isWebLink(value: string): boolean {
-  if (value.length > MAX_LINK_LENGTH || hasLoneSurrogate(value)) return false;
+  if (value.length > MAX_LINK_LENGTH) return false;
   const href = canonicalHref(value);
   return href !== null && /^https?:/.test(href);
 }
 
-/** The text of a feed element; one that is not text counts as missing. */
+/**
+ * The text of a feed element; one that is not text counts as missing, and so does one with half of
+ * a surrogate pair: Prisma refuses to store it, and one such value could stop the whole feed.
+ */
 function textOf(value: unknown): string | null {
-  return typeof value === "string" ? value : null;
+  return typeof value === "string" && !hasLoneSurrogate(value) ? value : null;
 }
 
 /** A date from the feed, or null when it is missing or not a date ("Invalid Date" breaks the write). */
@@ -318,13 +318,11 @@ export async function syncFeed(
   });
 
   const title = textOf(raw.title);
-  // Half a character cannot be stored: the update would throw and the feed would stay unsynced
-  const readable = title && !hasLoneSurrogate(title);
   await prisma.feed.update({
     where: { id: feed.id },
     // Set explicitly: the stale check reads it even when nothing else changed.
     // A fetch without a readable <title> keeps the stored one
-    data: { updatedAt: new Date(), ...(readable ? { title } : {}) },
+    data: { updatedAt: new Date(), ...(title ? { title } : {}) },
   });
 
   const pruned = await pruneFeed(prisma, feed.id, keep);

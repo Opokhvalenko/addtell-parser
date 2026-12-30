@@ -26,6 +26,38 @@ function cpuMs(run: () => void): number {
   return process.cpuUsage(start).user / 1000;
 }
 
+describe("a value with half a character counts as missing", () => {
+  const first = (item: Record<string, unknown>) =>
+    toItemData({ items: [{ link: LINK, ...item }] }, KEEP, NO_CUTOFF)[0];
+
+  for (const [name, half] of [
+    ["first half", "a\uD83Db"],
+    ["second half", "a\uDE00b"],
+    ["halves in the wrong order", "a\uDE00\uD83Db"],
+    ["a whole one next to a half", "\u{1F600}\uD83D"],
+  ] as const) {
+    test(`${name}: the story stays without its title, guid and text`, () => {
+      const stored = first({ title: half, guid: half, content: half });
+      assert.equal(stored?.link, LINK);
+      assert.deepEqual([stored.title, stored.guid, stored.content], [null, null, null]);
+    });
+  }
+
+  test("a damaged content:encoded gives way to content", () => {
+    const item = { "content:encoded": "long \uD83D", content: "short" };
+    assert.equal(first(item)?.content, "<p>short</p>");
+  });
+
+  test("whole emoji stay in the title, guid and text", () => {
+    const text = "\u{1F600} news \u{1F468}\u200D\u{1F469}";
+    const stored = first({ title: text, guid: text, content: text });
+    assert.deepEqual(
+      [stored?.title, stored?.guid, stored?.content],
+      [text, text, `<p>${text}</p>`],
+    );
+  });
+});
+
 describe("links of stored feed items", () => {
   for (const link of [
     "javascript:alert(1)",
