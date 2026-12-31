@@ -170,3 +170,42 @@ jobs:
             echo "::error::the image did not answer 200 on /health/db within 60 s"
             exit 1
           fi
+
+  # Render's own auto-deploy is off (render.yaml). Re-running this on an old commit deploys that commit
+  deploy:
+    needs: [lint, test, coverage, docker]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 15 # longer than the wait below
+    permissions: {}
+    steps:
+      # `ref` is the commit that passed the checks: without it Render takes the newest one
+      - name: Ask Render to deploy this commit
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: |
+          curl --fail --silent --show-error --output /dev/null \
+            --proto '=https' --max-time 60 --request POST \
+            "${RENDER_DEPLOY_HOOK_URL}&ref=${GITHUB_SHA}"
+
+      # The old version keeps answering until the new one is ready, and for good if the deploy
+      # fails, so the answer has to come from this commit. `/health` shows a short SHA
+      - name: Wait until this commit answers
+        env:
+          HEALTH_URL: https://adtell-api.onrender.com/health
+          WAIT_SECONDS: 600
+          PAUSE_SECONDS: 10
+        run: |
+          want="${GITHUB_SHA:0:7}"
+          while [ "$SECONDS" -lt "$WAIT_SECONDS" ]; do
+            live="$(curl --fail --silent --max-time 30 "$HEALTH_URL" | jq --raw-output '.version' || true)"
+            if [ "$live" = "$want" ]; then
+              echo "Live after ${SECONDS} s"
+              exit 0
+            fi
+            echo "${SECONDS} s: the API answers with version '${live:-none}'"
+            sleep "$PAUSE_SECONDS"
+          done
+          echo "::error::${want} is not live after ${WAIT_SECONDS} s. See Events of adtell-api on Render."
+          exit 1

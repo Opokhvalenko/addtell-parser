@@ -178,7 +178,7 @@ JSON request bodies: a text that becomes an infinite number in a number field (`
 
 ### Health
 
-- `GET /health` and `GET /api/health` — one handler: server and database status (Render probes `/api/health`; the Docker `HEALTHCHECK` and the FE deploy check use `/health`); on Tinybird `checks.tinybird` comes from the app's own writes (a failed write marks it down until the next success or 15 min), never from a call to Tinybird. `checks.ttl` is there only when a TTL index (the automatic deletion of old rows) could not be made or checked at the start: `status` is then `degraded`, still 200. The reason is one ERROR line in the log of that start, and it stays until the next start
+- `GET /health` and `GET /api/health` — one handler: server and database status (Render probes `/api/health`; the Docker `HEALTHCHECK`, the FE deploy check and the `deploy` job of CI use `/health`); on Tinybird `checks.tinybird` comes from the app's own writes (a failed write marks it down until the next success or 15 min), never from a call to Tinybird. `checks.ttl` is there only when a TTL index (the automatic deletion of old rows) could not be made or checked at the start: `status` is then `degraded`, still 200. The reason is one ERROR line in the log of that start, and it stays until the next start
 - `GET /health/db` — the database only: `{ status, timestamp }`, 200 or 503. `/health` stays 200 (`degraded`) while anything else works; this one does not. Both read one result, kept `HEALTH_CACHE_MS` (2 s), so calls do not ping the database more often
 
 ### Auth
