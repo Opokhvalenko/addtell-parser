@@ -12,8 +12,9 @@ services:
     branch: main
     dockerfilePath: Dockerfile
     healthCheckPath: /api/health
-    # Same as the dashboard setting: deploy a push to main only after its GitHub checks pass
-    autoDeployTrigger: checksPass
+    # Same as the dashboard setting. The `deploy` job of ci.yml starts the deploy after our own
+    # checks: `checksPass` waits for every check of the commit, so a failed Dependabot run stopped it
+    autoDeployTrigger: off
 
     # The variables production sets (names only; meaning and defaults in
     # src/config/schema.ts, those of OTEL_* in the README, Observability).
