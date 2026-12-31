@@ -17,6 +17,7 @@ const NONCE_BYTES = 16;
 
 /** An uploaded ad image: even a mislabelled one can never run as a page on the API origin. */
 const IMAGE_CSP = "default-src 'none'; img-src 'self'; sandbox";
+const API_PREFIX = "/api/";
 const IMAGE_ROUTE = "/api/creative-images/:key";
 /**
  * A key never changes its bytes, but an owner may delete the ad: a day bounds how long a
@@ -90,7 +91,11 @@ export default fp(
       const isDocs = request.url.startsWith("/docs");
       const isHtml = String(reply.getHeader("content-type") ?? "").startsWith("text/html");
 
-      const isImage = request.routeOptions?.url === IMAGE_ROUTE;
+      const route = request.routeOptions?.url;
+      const isImage = route === IMAGE_ROUTE;
+      // The address as sent covers unknown routes; the matched route covers an address with
+      // encoded letters (`/%61pi/feed` is `/api/feed`)
+      const isApi = request.url.startsWith(API_PREFIX) || route?.startsWith(API_PREFIX);
       // /docs gets Swagger UI's own policy from swagger.plugin.ts (`staticCSP`), set after this
       const csp = isImage ? IMAGE_CSP : isHtml ? pageCsp(nonces.get(reply)) : API_CSP;
       reply.header("Content-Security-Policy", csp);
@@ -138,7 +143,7 @@ export default fp(
       // Ad images (and only them, of the API) may be cached; an error answer never is
       if (isImage && reply.statusCode === 200) {
         reply.header("Cache-Control", IMAGE_CACHE);
-      } else if (request.url.startsWith("/api/")) {
+      } else if (isApi) {
         reply.header("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
         reply.header("Pragma", "no-cache");
         reply.header("Expires", "0");

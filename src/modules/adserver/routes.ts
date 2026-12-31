@@ -7,6 +7,7 @@ import { bidPipeline } from "./pipeline/index.js";
 import {
   BidResponse,
   CreatedLineItem,
+  LINE_ITEM_NOT_FOUND,
   type LineItemBody,
   LineItemParams,
   LineItemPatchBody,
@@ -44,7 +45,6 @@ const BidQuerySchema = {
 type ReqWithUid = FastifyRequest & { uid?: string };
 const ANONYMOUS_UID = "anon";
 const CREATE_WINDOW = "1 minute";
-const NOT_FOUND = "Line item not found";
 const GEO_SET_BY_SERVER = "geo is set by the server";
 const TAGS = ["adserver"];
 
@@ -198,7 +198,7 @@ const routes: FastifyPluginAsync = async (app) => {
     async (req) => {
       const item = await setLineItemActive(app, ownerOf(req), req.params.id, req.body.active);
       // Same answer for "does not exist" and "belongs to someone else"
-      if (!item) throw app.httpErrors.notFound(NOT_FOUND);
+      if (!item) throw app.httpErrors.notFound(LINE_ITEM_NOT_FOUND);
       return item;
     },
   );
@@ -215,7 +215,7 @@ const routes: FastifyPluginAsync = async (app) => {
     },
     async (req, reply) => {
       if (!(await deleteOwnLineItem(app, ownerOf(req), req.params.id))) {
-        throw app.httpErrors.notFound(NOT_FOUND);
+        throw app.httpErrors.notFound(LINE_ITEM_NOT_FOUND);
       }
       return reply.code(204).send();
     },

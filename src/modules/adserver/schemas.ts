@@ -42,6 +42,9 @@ export function lineItemBodySchema(maxCpm: number) {
 }
 export type LineItemBody = Static<ReturnType<typeof lineItemBodySchema>>;
 
+/** One answer for a malformed id, an unknown id and another owner's id. */
+export const LINE_ITEM_NOT_FOUND = "Line item not found";
+
 export const LineItemParams = Type.Object(
   // Any short string: a malformed id gets the same 404 as another owner's id
   { id: Type.String({ minLength: 1, maxLength: ID_PARAM_MAX_LENGTH }) },
@@ -68,6 +71,12 @@ export const BidResponse = Type.Object(
     cur: Type.String(),
   },
   { description: "The winning line item" },
+);
+
+/** An own HTML ad, as its owner looks at it. */
+export const AdPreview = Type.Object(
+  { html: Type.String(), w: Type.Integer(), h: Type.Integer() },
+  { description: "The markup and size a bid of this ad has" },
 );
 
 /** The id of a created line item. */
