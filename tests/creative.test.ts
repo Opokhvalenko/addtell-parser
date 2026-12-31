@@ -57,6 +57,11 @@ describe("detectImage", () => {
   test("rejects HTML regardless of the file name it came with", () => {
     assert.equal(detectImage(HTML_BYTES), null);
   });
+  test("never parses SVG: ads do not accept it, and a crafted one is slow to read", () => {
+    const svg = Buffer.from('<svg width="10" height="10"></svg>');
+    assert.throws(() => imageSize(svg), /disabled file type: svg/);
+    assert.equal(detectImage(svg), null);
+  });
   test("rejects a raster type the parser reads but ads do not accept (BMP)", () => {
     // The parser must read it, or this would pass through the parse-error path instead
     assert.equal(imageSize(bmpBytes()).type, "bmp");

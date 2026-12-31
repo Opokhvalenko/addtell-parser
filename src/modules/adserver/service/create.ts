@@ -1,5 +1,9 @@
 import type { FastifyInstance } from "fastify";
-import { assertCreativeHtmlBounds, resolveCreative } from "../creative.js";
+import {
+  assertCreativeHtmlBounds,
+  assertCreativeImageSides,
+  resolveCreative,
+} from "../creative.js";
 import type { LineItemBody } from "../schemas.js";
 import { normalizeGeo, normalizeSizes, validateCpm, validateText } from "../utils/validate.js";
 import { deleteCreativeIfUnused } from "./manage.js";
@@ -26,8 +30,10 @@ export async function createLineItem(
   // Before the cap: a refused request must not prune the demo account's ads or add a creative
   validateText(input);
   validateCpm(input.minCpm, input.maxCpm);
-  // Before the cap too: hostile markup must not prune the demo account's ads (ABE-R48)
+  // Before the cap too: hostile markup or a huge picture must not prune the demo account's ads
   if (input.html !== undefined) assertCreativeHtmlBounds(input.html);
+  // A file next to an existing creative is not used
+  if (input.image && !input.creativeId) assertCreativeImageSides(input.image);
   const sizes = normalizeSizes(input.sizes);
 
   // Ids are stored in lower case; "AB12…" must compare equal to the stored "ab12…" below

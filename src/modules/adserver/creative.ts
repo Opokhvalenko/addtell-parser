@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
-import { imageSize } from "image-size";
+import { disableTypes, imageSize } from "image-size";
 import DOMPurify from "isomorphic-dompurify";
-import { HtmlLimitError, parseBoundedHtml } from "../../utils/html-limits.js";
+import { descendantElements, HtmlLimitError, parseBoundedHtml } from "../../utils/html-limits.js";
 import { OBJECT_ID } from "../../utils/object-id.js";
 import { CREATIVE_IMAGE_PATH, HTML_MIME } from "./creative-preview.js";
 import { makeRoomForCreative } from "./service/quota.js";
@@ -43,6 +43,9 @@ const AD_TAGS = [
 const AD_ATTRS = ["href", "src", "alt", "title", "width", "height", "style", "target", "rel"];
 /** http(s) links and images, plus inline raster images. */
 const SAFE_URI = /^(?:https?:|data:image\/(?:png|jpe?g|gif|webp);base64,)/i;
+
+/** The start of an inline picture's address, up to its bytes; a browser skips the spaces before. */
+const INLINE_IMAGE = /^\s*data:image\/(?:png|jpe?g|gif|webp);base64,/i;
 
 export const MAX_CREATIVE_HTML_LENGTH = 20_000;
 
@@ -111,6 +114,17 @@ const CREATIVE_LIMIT_MESSAGES: Record<HtmlLimitError["limit"], string> = {
   attributes: `HTML has more than ${MAX_CREATIVE_ATTRS} attributes or ${MAX_CREATIVE_ATTR_CHARS} attribute characters once parsed`,
 };
 
+/**
+ * The longest side, in pixels, of a new ad's picture. The highest IAB fixed size is 1050 px, 2100
+ * at double density, and an ordinary 1920 × 1080 picture passes too. A small file can name a huge
+ * picture: 10 000 × 10 000 took 508 MB in Chromium, 2400 × 2400 took 34 MB.
+ */
+export const MAX_CREATIVE_SIDE_PX = 2400;
+
+// Ads never accept SVG, and its reader is slow on a crafted file: 200 KB of open `<svg ` tags took
+// 110 ms of CPU on a Mac core for one read
+disableTypes(["svg"]);
+
 const IMAGE_TYPES: Record<string, { mime: string }> = {
   png: { mime: "image/png" },
   jpg: { mime: "image/jpeg" },
@@ -136,15 +150,26 @@ export function isServableCreative(creative: {
 
 /**
  * 400 when the markup would build more nodes, attributes or attribute characters, or nest
- * deeper, than an ad may have. Parses the markup as DOMPurify (jsdom) will, but stops early,
- * so a hostile string never reaches it.
+ * deeper, than an ad may have, or has an inline picture over the side limit. Parses the markup
+ * as DOMPurify (jsdom) will, but stops early, so a hostile string never reaches it.
  */
 export function assertCreativeHtmlBounds(html: string): void {
   try {
-    parseBoundedHtml(html, CREATIVE_LIMITS);
+    assertInlineImageSides(parseBoundedHtml(html, CREATIVE_LIMITS));
   } catch (error: unknown) {
     if (error instanceof HtmlLimitError) throw badRequest(CREATIVE_LIMIT_MESSAGES[error.limit]);
     throw error;
+  }
+}
+
+/** 400 when an `<img src="data:…">` holds a picture over the side limit. */
+function assertInlineImageSides(document: ReturnType<typeof parseBoundedHtml>): void {
+  for (const { name, attribs } of descendantElements(document)) {
+    const src = attribs.src ?? "";
+    if (name !== "img" || !INLINE_IMAGE.test(src)) continue;
+    if (isOverSideLimit(Buffer.from(src.replace(INLINE_IMAGE, ""), "base64"))) {
+      throw badRequest(`HTML has a picture over ${MAX_CREATIVE_SIDE_PX} px on a side`);
+    }
   }
 }
 
@@ -169,6 +194,19 @@ export function detectImage(buffer: Buffer) {
     return { ...known, width: width ?? 0, height: height ?? 0 };
   } catch {
     return null;
+  }
+}
+
+/** False for bytes that are no picture: what happens to them is decided elsewhere. */
+function isOverSideLimit(bytes: Buffer): boolean {
+  const image = detectImage(bytes);
+  return image !== null && Math.max(image.width, image.height) > MAX_CREATIVE_SIDE_PX;
+}
+
+/** 400 when the uploaded file is a picture over the side limit. */
+export function assertCreativeImageSides(bytes: Buffer): void {
+  if (isOverSideLimit(bytes)) {
+    throw badRequest(`Creative must be at most ${MAX_CREATIVE_SIDE_PX} px on each side`);
   }
 }
 
