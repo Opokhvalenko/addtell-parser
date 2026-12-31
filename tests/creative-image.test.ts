@@ -103,6 +103,10 @@ describe("creative images", () => {
     const res = await app.inject({ method: "GET", url: "/api/health" });
     assert.match(String(res.headers["cache-control"]), /no-store/);
     assert.equal(res.headers["cross-origin-resource-policy"], "same-origin");
+    // An address no route matches is still an API answer
+    const unknown = await app.inject({ method: "GET", url: "/api/no-such-route" });
+    assert.equal(unknown.statusCode, 404);
+    assert.match(String(unknown.headers["cache-control"]), /no-store/);
   });
 
   test("the image survives a restart without any uploads folder", async () => {

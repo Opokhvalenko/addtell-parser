@@ -33,6 +33,7 @@ const EXPECTED: Record<string, number[]> = {
   "POST /api/adserver/line-items": [201, 400, 401, 404, 409, 429, 503],
   "PATCH /api/adserver/line-items/{id}": [200, 400, 401, 404, 429],
   "DELETE /api/adserver/line-items/{id}": [204, 400, 401, 404, 429],
+  "GET /api/adserver/line-items/{id}/preview": [200, 401, 404, 429],
   "POST /api/ads/lineitems": [201, 400, 401, 404, 409, 413, 429, 503],
   "GET /api/creative-images/{key}": [200, 404, 429],
   "GET /api/feed": [200, 400, 429, 502],
