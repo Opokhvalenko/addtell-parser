@@ -109,6 +109,19 @@ export function findServedItem(
   });
 }
 
+/** The stored picture of the served item with this id; null when either is missing. */
+export async function findServedImage(
+  app: FastifyInstance,
+  allowedFeeds: ReadonlySet<string>,
+  id: string,
+): Promise<string | null> {
+  const item = await getPrisma(app).feedItem.findFirst({
+    where: { id, ...servedItemsWhere(app, allowedFeeds, new Date()) },
+    select: { image: true },
+  });
+  return item?.image ?? null;
+}
+
 function canonicalHref(value: string): string | null {
   try {
     return new URL(value).href;
