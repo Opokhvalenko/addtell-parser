@@ -24,6 +24,28 @@ const IMAGE_ROUTE = "/api/creative-images/:key";
  * deleted image can still be served from a browser or proxy cache.
  */
 const IMAGE_CACHE = "public, max-age=86400";
+const STORY_IMAGE_ROUTE = "/api/feed-images/:id";
+/** Short: the story may leave the feed, or its picture may change. */
+const STORY_IMAGE_CACHE = "public, max-age=300";
+const NO_STORE = "no-store, no-cache, must-revalidate, proxy-revalidate";
+
+/**
+ * The cache header of an answer; undefined leaves the route's own. Of the API only a stored ad
+ * image and the redirect to a story's picture may be cached, and never their errors: a picture may
+ * be found later than its story.
+ */
+function cacheControlOf(
+  route: string | undefined,
+  url: string,
+  status: number,
+): string | undefined {
+  if (route === IMAGE_ROUTE && status === 200) return IMAGE_CACHE;
+  if (route === STORY_IMAGE_ROUTE && status === 302) return STORY_IMAGE_CACHE;
+  // The address as sent covers unknown routes; the matched route covers an address with encoded
+  // letters (`/%61pi/feed` is `/api/feed`)
+  if (url.startsWith(API_PREFIX) || route?.startsWith(API_PREFIX)) return NO_STORE;
+  return undefined;
+}
 
 /** JSON, redirects, files: such a response may load or run nothing, and nothing may frame it. */
 const API_CSP = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
@@ -93,9 +115,6 @@ export default fp(
 
       const route = request.routeOptions?.url;
       const isImage = route === IMAGE_ROUTE;
-      // The address as sent covers unknown routes; the matched route covers an address with
-      // encoded letters (`/%61pi/feed` is `/api/feed`)
-      const isApi = request.url.startsWith(API_PREFIX) || route?.startsWith(API_PREFIX);
       // /docs gets Swagger UI's own policy from swagger.plugin.ts (`staticCSP`), set after this
       const csp = isImage ? IMAGE_CSP : isHtml ? pageCsp(nonces.get(reply)) : API_CSP;
       reply.header("Content-Security-Policy", csp);
@@ -140,11 +159,9 @@ export default fp(
       );
       reply.header("X-DNS-Prefetch-Control", "off");
 
-      // Ad images (and only them, of the API) may be cached; an error answer never is
-      if (isImage && reply.statusCode === 200) {
-        reply.header("Cache-Control", IMAGE_CACHE);
-      } else if (isApi) {
-        reply.header("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+      const cacheControl = cacheControlOf(route, request.url, reply.statusCode);
+      if (cacheControl) reply.header("Cache-Control", cacheControl);
+      if (cacheControl === NO_STORE) {
         reply.header("Pragma", "no-cache");
         reply.header("Expires", "0");
       }

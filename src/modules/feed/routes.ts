@@ -6,6 +6,7 @@ import { normalizeError } from "../../utils/errors.js";
 import { UpstreamError } from "../../utils/safe-fetch.js";
 import { forceFeed, getOrParseFeed, isSynced, type StoredFeed } from "./feedService.js";
 import articleRoutes from "./routes.article.js";
+import imageRoutes from "./routes.image.js";
 import {
   type FeedItemResponse,
   type FeedQuery,
@@ -43,6 +44,7 @@ function toFeedResponse(url: string, feed: StoredFeed): FeedResponse {
 
 const feedRoutes: FastifyPluginAsync = async (app) => {
   app.register(articleRoutes);
+  app.register(imageRoutes);
   const allowedFeeds = allowedFeedUrls(app.config);
 
   app.get<{ Querystring: FeedQuery; Reply: FeedResponse }>(

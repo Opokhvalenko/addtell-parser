@@ -37,6 +37,7 @@ const EXPECTED: Record<string, number[]> = {
   "POST /api/ads/lineitems": [201, 400, 401, 404, 409, 413, 429, 503],
   "GET /api/creative-images/{key}": [200, 404, 429],
   "GET /api/feed": [200, 400, 429, 502],
+  "GET /api/feed-images/{id}": [302, 404, 429],
   "GET /api/article/{id}": [200, 400, 404, 429, 502, 503],
   "GET /api/article": [200, 400, 401, 404, 429, 502, 503],
   "GET /create-lineitem": [200, 302, 429],
