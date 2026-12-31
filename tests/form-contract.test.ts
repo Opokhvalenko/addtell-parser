@@ -4,6 +4,7 @@ import { after, before, describe, test } from "node:test";
 import { runInNewContext, Script } from "node:vm";
 import { Value } from "@sinclair/typebox/value";
 import type { FastifyInstance } from "fastify";
+import { MAX_CREATIVE_SIDE_PX } from "../src/modules/adserver/creative.js";
 import { formToBody } from "../src/modules/adserver/routes.js";
 import {
   GEO_CODE_PATTERN,
@@ -11,7 +12,7 @@ import {
   SIZE_PATTERN,
 } from "../src/modules/adserver/schemas.js";
 import { MAX_SIZES_FIELD_LENGTH, validateCpm } from "../src/modules/adserver/utils/validate.js";
-import { multipart, PNG_1X1 } from "./multipart.js";
+import { multipart, PNG_1X1, pngOfSides } from "./multipart.js";
 import { closeTestApp, createTestApp } from "./setup.js";
 
 /**
@@ -136,6 +137,15 @@ describe("the form's limits are the server's", () => {
   });
 
   test("the texts name the same limits", () => {
+    const side = `${MAX_CREATIVE_SIDE_PX} px`;
+    assert.ok(
+      TEMPLATE.includes(`GIF or WebP image, each side up to ${side}, or paste HTML.`),
+      "the largest side in the file message",
+    );
+    assert.ok(
+      TEMPLATE.includes(`has a picture over ${side} on a side`),
+      "the largest side in the HTML message",
+    );
     assert.match(TEMPLATE, new RegExp(`id="hint-sizes">[^<]*Up to ${RULES.sizesMax} sizes`));
     // SIZE_PATTERN allows 1 + {0,N} digits on each side (width, height)
     const [width, height, ...rest] = [...SIZE_PATTERN.matchAll(/\{0,(\d+)\}/g)].map((m) =>
@@ -316,6 +326,7 @@ describe("the form's map of server errors", () => {
     });
   };
 
+  const OVER_SIDE = pngOfSides(MAX_CREATIVE_SIDE_PX + 1, 1);
   // [case, fields, image?, the field the message goes under]
   const cases: Array<[string, Record<string, string>, Buffer | undefined, string]> = [
     ["blank name", { name: "   " }, PNG_1X1, "name"],
@@ -339,6 +350,13 @@ describe("the form's map of server errors", () => {
     ["unknown ad type", { adType: "popup" }, PNG_1X1, "adType"],
     ["no creative", {}, undefined, "creative"],
     ["a file that is not an image", {}, Buffer.from("%PDF-1.4 not an image"), "creative"],
+    ["a file over the side limit", {}, OVER_SIDE, "creative"],
+    [
+      "HTML with a picture over the side limit",
+      { html: `<img src="data:image/png;base64,${OVER_SIDE.toString("base64")}">` },
+      undefined,
+      "html",
+    ],
     ["HTML with nothing allowed", { html: "<script>alert(1)</script>" }, undefined, "html"],
     ["HTML over the length", { html: `<b>${"x".repeat(20_001)}</b>` }, undefined, "html"],
     [

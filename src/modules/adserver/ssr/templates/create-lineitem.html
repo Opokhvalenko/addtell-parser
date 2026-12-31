@@ -294,7 +294,7 @@
         [/^frequencyPerDay\b/, 'frequencyPerDay'],
         [/^adType\b/, 'adType'],
         [/^(?:Creative must be|Either an image)/, 'creative'],
-        [/^(?:html\b|HTML is longer|HTML has no allowed|HTML has more than|HTML is nested)/, 'html'],
+        [/^(?:html\b|HTML is longer|HTML has no allowed|HTML has more than|HTML has a picture|HTML is nested)/, 'html'],
       ];
       // In page order: after a failed submit the first of them takes the focus
       const FIELD_ORDER = ['name', 'adType', 'sizes', 'minCpm', 'maxCpm', 'geo', 'frequencyPerDay', 'creative', 'html'];
@@ -318,8 +318,8 @@
         geo: 'Use two-letter country codes, e.g. US, UA.',
         frequencyPerDay: 'Use a whole number from 0 to ' + RULES.frequencyMax + '.',
         adType: 'Choose an ad type.',
-        creative: 'Choose a PNG, JPEG, GIF or WebP image, or paste HTML.',
-        html: 'The HTML is too long, too complex (too many elements, text pieces, comments or attributes, or too deeply nested) or has nothing that can be shown.',
+        creative: 'Choose a PNG, JPEG, GIF or WebP image, each side up to 2400 px, or paste HTML.',
+        html: 'The HTML is too long, too complex (too many elements, text pieces, comments or attributes, or too deeply nested), has a picture over 2400 px on a side or has nothing that can be shown.',
       };
       const NO_CREATIVE = 'Add an image or paste HTML.';
 
